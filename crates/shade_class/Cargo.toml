@@ -1,0 +1,7 @@
+[package]
+name = "shade_class"
+version.workspace = true
+edition.workspace = true
+description = "Class inheritance for Rust: descriptors with superclass chains, inherited and overridable properties, abstract classes, validated registries and virtual method tables."
+
+[dependencies]

@@ -1,0 +1,33 @@
+[package]
+name = "shade_studio"
+version.workspace = true
+edition.workspace = true
+description = "Shade Studio: the editor."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "shade_studio"
+path = "src/main.rs"
+
+[dependencies]
+shade_core.workspace = true
+bevy.workspace = true
+bevy_egui.workspace = true
+rfd.workspace = true
+rbx_binary = "3.0.1"
+rbx_xml = "3.0.1"
+rbx_dom_weak = "4.2.0"
+rbx_reflection = "7.0.0"
+rbx_reflection_database = "3.0.1"
+open.workspace = true
+shade_extensions.workspace = true
+crossbeam-channel.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+egui-snarl = "0.12.0"
+hex.workspace = true
+tokio.workspace = true
+image = { workspace = true, features = ["png"] }
+winit = { version = "0.30.13", default-features = false }

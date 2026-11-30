@@ -1,0 +1,367 @@
+# Studio
+
+Shade Studio is the editor. This page walks through its window, panels, tools and editors, and lists its keyboard shortcuts.
+
+## The window
+
+| Area | Position | What it does |
+| --- | --- | --- |
+| Menu bar | top | File, Edit, View, Insert, Project and Help menus. |
+| Ribbon | below the menu bar | Tabs with tool buttons. The right side shows the mode (Editing, Playing or Compiling), the open scene and the last status message. |
+| Assets | left | Scenes, the `assets/` folder, scripts and extensions. |
+| Explorer | right, top | The instance trees. |
+| Properties | right, bottom | Properties and attributes of the selected instance. |
+| Output | bottom | Log messages and the command bar. |
+| Viewport | centre | The 3D view of the scene and its GUI. |
+
+The window title shows the project, the scene, a `*` when there are unsaved changes, and `[Playing]` during Play.
+
+Use the **View** menu to show or hide the Assets, Explorer, Properties and Output panels. Drag panel edges to resize them. Studio remembers the sizes. **Settings > Studio > Reset panel layout** restores the defaults.
+
+### Menus
+
+| Menu | Items |
+| --- | --- |
+| File | New Project…, Open Project…, Close Project, Save, New Scene…, Settings…, Compile, Open Project Folder, Exit |
+| Edit | Undo, Redo, Rename, Duplicate, Delete |
+| View | Asset Browser, Explorer, Properties, Output |
+| Insert | The insert menu (see [Inserting objects](#inserting-objects)) |
+| Project | New Extension…, Open Extensions Folder, Open Build Folder |
+| Help | About Shade Studio |
+
+## Ribbon tabs
+
+### Home
+
+| Button | What it does |
+| --- | --- |
+| Play | Starts a play session (F5). During Play, clicking or dragging in the viewport goes to the game and never selects parts; select through the Explorer instead. |
+| Stop | Stops it (Shift+F5). |
+| Save | Saves the scene, Shared, Server and FileStorage (Ctrl+S). |
+| Compile | Builds for the platforms chosen in Settings > Compile. |
+| Compile To… | Builds for Windows, Linux, or both, without changing the settings. |
+| Settings | Opens the Settings window. |
+| Select, Move, Scale, Rotate | Modelling tools (Ctrl+1 to Ctrl+4). |
+| Duplicate | Duplicates the selection (Ctrl+D). |
+| Delete | Deletes the selection (Del). |
+| Freecam / Scriptable | Switches the current camera's `CameraType`. |
+
+Compile is disabled during Play and while a compile runs. See [Building games](building.md).
+
+### Modelling
+
+| Control | What it does |
+| --- | --- |
+| Select, Move, Scale, Rotate | The tools. |
+| Move snap | Snap moves and resizes to a step in studs. On, 1 stud by default. |
+| Rotate snap | Snap rotations to a step in degrees. On, 15 degrees by default. |
+| Snap to Parts | Moved parts line up flush with nearby part faces. On by default. |
+| World / Local | Handle orientation. Ctrl+L toggles it. |
+| Edit Pivot | Move and rotate the Pivot instead of the part. |
+| Reset Pivot | Puts the Pivot back at the part centre. |
+| Union | Combines two or more selected parts into one Union. |
+| Separate | Splits the selected Unions back into parts. |
+| Animate | Opens the [animation editor](#animation-editor) for the selected Model. |
+| Collision Groups | Opens the [Collision Groups window](#collision-groups). |
+
+### Plugins and plugin tabs
+
+The **Plugins** tab has **Reload** (unload every plugin and load the plugins folder again) and **Folder** (open `plugins/`). Plugin toolbars appear next to them. A plugin can also add its own ribbon tab, which shows after Plugins. See [Studio plugins](plugins.md).
+
+## Viewport
+
+### Camera
+
+The camera hint at the bottom left of the viewport shows the current mode.
+
+- **Freecam**: hold the right mouse button to look. W, A, S, D move. Q and E go down and up. Hold Shift to move four times faster. The mouse wheel moves forward and back. Shift and the mouse wheel change the move speed (16 studs per second at the start).
+- **Scriptable**: the camera is locked. Scripts move it.
+
+### Selecting
+
+- Click a part to select it. Ctrl+click or Shift+click adds or removes it.
+- Click empty space to clear the selection.
+- Drag from empty space to box select. Hold Ctrl or Shift to add to the selection.
+- Parts with `Locked` on cannot be picked.
+- The Bones of a selected rig, and of the rig open in the animation editor, are drawn as points. Click one to select the Bone.
+
+Selected parts get a blue outline. Selected Models get a box around their bounds.
+
+### Moving parts
+
+- Drag a part to move it. It follows the surface under the mouse.
+- The **Move** tool shows arrows along each axis.
+- The **Scale** tool shows resize handles. Hold Ctrl to grow both sides at once.
+- The **Rotate** tool shows rings.
+- Snapping uses the steps on the Modelling tab.
+- With **Edit Pivot** on, the handles move the Pivot. A white dot marks it.
+
+The status line shows the amount while you drag. Each drag is one undo step.
+
+### Editing GUI in the viewport
+
+GUI objects can be edited right in the viewport while you are not playing.
+
+- Click a GUI object to select it. Only visible objects can be picked: those with a visible background, a TextLabel with text, an ImageLabel with an image, or a ViewportFrame.
+- Drag the selected object to move it.
+- Drag one of the 8 handles on its edges and corners to resize it. The opposite edge or corner stays in place; Studio adjusts `Position` for the `AnchorPoint`.
+- Hold Ctrl while dragging to move or resize in steps of 8 px.
+- Press the arrow keys to nudge it by 1 px, or 10 px with Shift.
+
+A size or position that only uses scale stays in scale. Otherwise Studio changes the offset. Each drag is one undo step. Objects inside a plugin's PluginGUI cannot be edited this way. See [GUI](api/gui.md).
+
+## Explorer
+
+The Explorer shows three sections:
+
+- the open scene (named after it), with its services;
+- **Shared**, with GameModuleService;
+- **Server**, with ServerScriptService.
+
+Hidden services, such as RunService and NetworkingService, are not shown. Scripts reach them with `game:GetService`. The parts inside a Union are not shown either.
+
+| Action | How |
+| --- | --- |
+| Select | Click a row. |
+| Add or remove from the selection | Ctrl+click. |
+| Select a range | Shift+click. |
+| Move the selection | Arrow Up and Down. Shift extends the selection. |
+| Expand or collapse | Arrow Right and Left. Left on a row that is already collapsed, or has no children, jumps to its parent. |
+| Insert a child | Hover the row and press **+**. |
+| Reparent | Drag rows onto a new parent. Services cannot be moved. |
+| Open a script file | Double-click the script. |
+| Rename | F2, then Enter to confirm or Esc to cancel. |
+
+The right-click menu has **Insert Object**, **Rename**, **Duplicate**, **Delete**, **Export as Model** (writes `assets/<Name>.shademodel`), **Open Source File** for scripts, and **Copy UUID**.
+
+Scripts open in your system's default program for `.luau` files. Studio has no built-in script editor.
+
+### Inserting objects
+
+The insert menu opens from **Insert** in the menu bar, from **+** on an Explorer row, or from **Insert Object** in the right-click menu.
+
+- Type to filter by class name or category. Arrow Up and Down move the highlight. Enter inserts.
+- The new object goes into the selected instance, or the row you pressed **+** on.
+- Classes that need a certain parent are greyed out until a matching instance is selected. Hover one to see what it needs. Classes that belong in the Skybox or LightingService go there on their own.
+- Without a usable parent, a Script goes into GameScriptService, a ModuleScript into GameModuleService, and anything else into Workspace.
+- New parts appear 12 studs in front of the camera.
+- New scripts get a file from a template right away.
+
+## Properties
+
+The Properties panel shows the class of the selected instance and its properties, grouped by category. Each change is one undo step.
+
+| Type | Editor |
+| --- | --- |
+| Boolean | Checkbox |
+| Number | Drag value |
+| String | Text field |
+| Color3 | Colour picker |
+| Vector3, Vector2, UDim, UDim2, Rect | One field per component |
+| Enum | Drop-down |
+| Instance reference | Press the button, then click an instance in the Explorer or the viewport. **×** sets it to nil. |
+| Asset | Press the field, then click a file in the Assets panel. Only matching file types can be clicked. **×** clears it. |
+| ColorSequence | Gradient preview and a list of keypoints, each with a time and a colour |
+| NumberSequence | A list of keypoints, each with a time (T), value (V) and envelope (E) |
+
+Press Esc to cancel an instance or asset pick.
+
+In the sequence editors, the first and last keypoints stay at time 0 and 1. **+ Keypoint** adds one in the widest gap, up to 20. **×** removes one, as long as two remain.
+
+### Attributes
+
+The **Attributes** section lists the instance's attributes with an editor for each value. **×** removes one. To add one, type a name (letters, digits and `_`), pick a type (Boolean, Number, String, Vector3, Color3 or CFrame) and press **+ Add**. Scripts use `SetAttribute` and `GetAttribute`. See [Instances](api/instance.md#baseinstance).
+
+## Assets panel
+
+| Section | Contents |
+| --- | --- |
+| Scenes | Every scene. The start scene has a star. Double-click to open. Right-click for **Open** and **Set as Start Scene**. **+ New Scene** creates one. |
+| Assets | The `assets/` folder. |
+| Scripts | The `scripts/` folder. |
+| Extensions | The `extensions/` folder and **+ New Extension**. |
+
+Double-clicking a file in Assets does this:
+
+| File | Action |
+| --- | --- |
+| `.shad` | Opens the [shader graph editor](#shader-editors). |
+| `.shadsg` | Opens the [sound graph editor](#sound-graph-editor). |
+| `.shadanim` | Opens the [animation editor](#animation-editor). |
+| `.fbx` | Inserts the file as a Model of MeshParts in front of the camera. |
+| Anything else | Opens it in your system's default program. |
+
+The right-click menu on a file has **Open** (or **Edit Graph**, **Edit Animation**), **Show in Folder** and **Delete**. Shader graphs also have **Open as Text**. FBX files have **Insert LoadModel** and an **Insert Part** submenu that inserts a single mesh. Right-click the Assets header or a folder for **New Shader Graph**, **New Code Shader** and **New Sound Graph**.
+
+**Delete** moves the file or folder to `.shade/trash/assets/<timestamp>/` after you confirm.
+
+The refresh button at the top of the panel rescans the project. Studio also rescans every 2 seconds.
+
+While a property is waiting for an asset pick, the panel shows a hint and only files of the right type can be clicked.
+
+## Output and the command bar
+
+The Output panel shows messages from scripts, Studio and the compiler. Tick **Info**, **Warnings** and **Errors** to filter them. **Clear** empties the log.
+
+The command bar at the bottom runs Luau.
+
+- Enter runs. Shift+Enter adds a new line. Up and Down recall earlier commands (up to 100) when the text is one line.
+- The target selector picks where the code runs.
+
+| Mode | Targets |
+| --- | --- |
+| Editing | **Scene** (the open scene), **Shared** (the Shared tree), **Server** (the Server tree) |
+| Playing | **Client** (the running client), **Server** (the local play server) |
+
+While editing, each tree has its own Luau runtime, stepped every frame, so `task.wait` and signals keep working. Studio compares the tree before and after the command and records all changes as one undo step. Destroyed instances cannot be restored by undo; set `Parent` to nil instead if you want to undo a removal.
+
+```lua
+for _, part in workspace:GetDescendants() do
+	if part:IsA("BasePart") then
+		part.Anchored = true
+	end
+end
+```
+
+## Collision groups
+
+**Modelling > Collision Groups** opens the window. If the scene has no PhysicsService yet, press **Create PhysicsService**.
+
+- Type a name and press **+ Add Group**. Names use letters, digits, spaces, `-` and `_`. There can be up to 32 groups. `Default` always exists.
+- Edit a group's name field to rename it. Parts in that group are moved to the new name.
+- **Assign** puts the selected parts in a group. **Select** selects every part in it.
+- **×** deletes a group. Its parts go back to `Default`.
+- The grid below sets which pairs of groups collide. Unticked pairs pass through each other.
+
+Each change is one undo step. See [World](api/world.md).
+
+## Animation editor
+
+**Modelling > Animate** opens the animation editor for the selected Model. A rig is a Model with an anchored PrimaryPart and Bones. Select it and press **Use Selected Rig**.
+
+| Control | What it does |
+| --- | --- |
+| Name | The animation's name. |
+| New | Starts a new 2 second animation. |
+| Open… | Lists the `.shadanim` files in `assets/`. |
+| Save | Writes `assets/animations/<Name>.shadanim`. |
+| Play / Pause | Plays the animation on the rig (Space). |
+| Go to start | Moves the playhead to 0. |
+| Length | Length in seconds, from 0.1 to 600. |
+| Looped | Whether it loops. |
+| Priority | Idle, Movement, Action, Action2, Action3 or Action4. |
+| Add Key | Records the selected Bone's pose at the playhead. |
+| Key All | Records every Bone's pose at the playhead. |
+| Add Event | Adds a named event at the playhead. |
+| Delete | Deletes the selected key or event (also Delete or Backspace). |
+| Curves | Switches between the timeline and the curve view. |
+
+The timeline snaps to 30 frames per second. While the editor is open, the Move and Rotate tools pose the selected Bone instead of moving its offset, and the change is keyed at the playhead. The inspector on the right edits the selected key's easing, direction and overshoot, or the selected event's name and variables. Undo and redo include animation changes. The editor closes when you press Play. See [Animation](api/animation.md).
+
+## Shader editors
+
+**New Shader Graph** (right-click the Assets header or a folder) creates `NewShader.shad` in `assets/shaders/`, or in the folder you right-clicked, and opens it in the shader graph editor.
+
+- Right-click the canvas to add a node. Type to search and press Enter.
+- Drag from a pin into empty space to add a node that is already wired to it.
+- Inputs marked **auto** use the part's or Material's own value. Click one to set a constant. **×** goes back to auto.
+- A Parameter node has a name and a default, which is used until a script calls `SetParameter`.
+- Right-click a node to duplicate or delete it.
+- The header shows whether the graph compiles.
+- **Save** writes the file. Parts that use it update right away.
+
+Custom nodes are `.shadnode` files in `assets/shaders/nodes/`.
+
+**New Code Shader** creates `NewShader.shadcode` in the same places and opens it in your system's default program. A code shader is WGSL with a `surface` function:
+
+```wgsl
+fn surface(input: ShadeInput) -> ShadeOutput {
+    var out = shade_output(input);
+    let pulse = 0.5 + 0.5 * sin(input.time * 2.0);
+    let pattern = shade_fbm(input.uv * 6.0 + vec2<f32>(input.time * 0.1, 0.0), 4);
+    out.color = mix(input.color, vec3<f32>(0.2, 0.6, 1.0), pattern);
+    out.emissive = vec3<f32>(0.1, 0.3, 0.8) * pattern * pulse;
+    return out;
+}
+```
+
+**New Medium Shader** creates `NewMedium.shadcode` with a `medium` function for an [EffectMedium](api/world.md#effectmedium).
+
+Material, Shadable, EffectMedium and PostProcessing use a shader through their `Shader` property. See [Shaders](shaders.md), [Lighting](api/lighting.md) and [World](api/world.md).
+
+A Texture node has a **Name** field. Scripts swap a named texture with `SetTexture`. A Parameter node has a **Type** field that sets the editor the Properties panel uses.
+
+When the selected instance has a shader, the Properties panel shows a **Shader Parameters** section with its parameters and named textures. See [Shaders](shaders.md#editing-in-studio).
+
+## Sound graph editor
+
+**New Sound Graph** creates `NewSound.shadsg` in `assets/sounds/`, or in the folder you right-clicked, and opens it.
+
+- Right-click the canvas to add nodes, or drag a wire into empty space. Right-click a node to duplicate or delete it.
+- The side panel shows a scope of the preview output, a value for each Parameter node that the preview uses (the reset button next to it restores the default), and a log of the events that Event and Marker nodes fire during a preview.
+- Every output takes one wire. Use a Splitter node to send a signal to several places and a Join node to layer streams.
+- A constant 1 on a trigger input fires once when the sound starts.
+- **Preview** plays the graph through your speakers, without the game's effects. **Stop** stops it. The slider sets the preview volume.
+- **Save** writes the file. WiredSounds that are playing pick up the change.
+
+See [Sound](api/sound.md).
+
+## Settings
+
+**Home > Settings** or **File > Settings…** opens the Settings window.
+
+| Tab | Contents |
+| --- | --- |
+| Studio | Interface scale (0.75 to 2), dark theme, the engine source folder used to compile games (empty means the source this Studio was built from), Reset panel layout. |
+| Project | Project name, game name (used for the executable), version, the start scene and the scene list. **Apply** saves them to `project.shade`. |
+| Compile | Platforms, optimized release build, also build the server, ship the environment key with the server, output folder. **Apply** or **Apply and Compile**. |
+| Environment | Environment values. Names are listed with hidden values and a scope picker (Client, Server or Both). Add a value with a name, value and scope, then **Set**. |
+| Plugins | The plugins folder, **Open folder**, **Reload plugins**, the loaded plugins and any load errors. |
+
+Studio keeps its own settings (recent projects, panel layout, interface scale, theme, engine source and window state) in:
+
+| System | File |
+| --- | --- |
+| Windows | `%APPDATA%\ShadeStudio\settings.json` |
+| Linux | `$XDG_CONFIG_HOME/shade-studio/settings.json`, or `~/.config/shade-studio/settings.json` |
+
+Changes are saved about a second after you make them.
+
+## Window state and F11
+
+Studio remembers the window size, position, and whether it was maximized or fullscreen. F11 toggles borderless fullscreen. Runs with `--screenshot` do not change the saved window state.
+
+On Linux, Studio installs `~/.local/share/applications/shade-studio.desktop` and a 256 px icon under `~/.local/share/icons/hicolor/` (or the same paths under `$XDG_DATA_HOME`). Wayland ignores window icons and matches the app id `shade-studio`, so this is how the icon appears.
+
+## Play mode
+
+Press **Play** or F5.
+
+- Studio saves FileStorage models, then copies the scene and the Shared tree into a play game.
+- A local server starts on `127.0.0.1` with a free port. It runs ServerScriptService. The status line shows its address.
+- The client connects to it and runs GameScriptService.
+- The Explorer shows the running client game and the running server tree. Changes there are live but not saved, and they are not undoable.
+- Click the viewport to give the game keyboard and mouse input. Esc gives it back.
+- The animation editor closes and Compile is disabled.
+
+Press **Stop**, F5 or Shift+F5 to end the session. Play also stops when a client or server script calls `RunService:Shutdown()`. Studio waits up to 3 seconds for scripts to close.
+
+## Keyboard shortcuts
+
+| Keys | Action |
+| --- | --- |
+| Ctrl+S | Save |
+| Ctrl+Z | Undo |
+| Ctrl+Y or Ctrl+Shift+Z | Redo |
+| F5 | Play, or stop while playing |
+| Shift+F5 | Stop |
+| Del | Delete the selection |
+| Ctrl+D | Duplicate the selection |
+| F2 | Rename |
+| Ctrl+1 to Ctrl+4 | Select, Move, Scale, Rotate tool |
+| Ctrl+L | Toggle World and Local space |
+| F11 | Toggle fullscreen |
+| Esc | Cancel a pick, or release game input |
+| Space | Play or pause in the animation editor |
+
+Except for Ctrl+S and F11, shortcuts are ignored while you type in a text field.

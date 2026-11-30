@@ -1,0 +1,551 @@
+use std::collections::VecDeque;
+use std::num::NonZero;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use crossbeam_channel::{Receiver, Sender, bounded};
+use parking_lot::Mutex;
+
+use crate::datatypes::CFrame;
+use crate::instance::{Instance, WeakInstance};
+
+const STREAM_CHUNK: usize = 256;
+const STREAM_BUFFER_SECONDS: u32 = 2;
+const TAP_BLOCK_FRAMES: usize = 480;
+const GAIN_SMOOTHING: f32 = 0.002;
+
+struct StreamShared {
+    queue: Mutex<VecDeque<[f32; 2]>>,
+    rate: u32,
+    target: Mutex<[f32; 2]>,
+    volume: AtomicU32,
+    emitter: Mutex<Option<WeakInstance>>,
+    range: Mutex<(f32, f32)>,
+    alive: AtomicBool,
+    attached: AtomicBool,
+    bound: AtomicBool,
+}
+
+struct StreamHandle(Arc<StreamShared>);
+
+impl Drop for StreamHandle {
+    fn drop(&mut self) {
+        self.0.alive.store(false, Ordering::Release);
+    }
+}
+
+#[derive(Clone)]
+pub struct AudioStream(Arc<StreamHandle>);
+
+static STREAMS: Mutex<Vec<Weak<StreamShared>>> = Mutex::new(Vec::new());
+
+impl AudioStream {
+    pub fn new(sample_rate: u32) -> Self {
+        super::start_engine();
+        let shared = Arc::new(StreamShared {
+            queue: Mutex::new(VecDeque::new()),
+            rate: sample_rate.clamp(1_000, 384_000),
+            target: Mutex::new([1.0, 1.0]),
+            volume: AtomicU32::new(1.0f32.to_bits()),
+            emitter: Mutex::new(None),
+            range: Mutex::new((10.0, 100.0)),
+            alive: AtomicBool::new(true),
+            attached: AtomicBool::new(false),
+            bound: AtomicBool::new(false),
+        });
+        STREAMS.lock().push(Arc::downgrade(&shared));
+        attach(&shared);
+        Self(Arc::new(StreamHandle(shared)))
+    }
+
+    fn shared(&self) -> &Arc<StreamShared> {
+        &self.0.0
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.shared().rate
+    }
+
+    pub fn push(&self, samples: &[f32], channels: usize) {
+        let channels = channels.max(1);
+        let capacity = (self.shared().rate * STREAM_BUFFER_SECONDS) as usize;
+        let mut queue = self.shared().queue.lock();
+        for frame in samples.chunks_exact(channels) {
+            let pair = if channels == 1 { [frame[0], frame[0]] } else { [frame[0], frame[1]] };
+            queue.push_back(pair.map(|sample| if sample.is_finite() { sample.clamp(-4.0, 4.0) } else { 0.0 }));
+        }
+        let excess = queue.len().saturating_sub(capacity);
+        queue.drain(..excess);
+    }
+
+    pub fn buffered(&self) -> Duration {
+        Duration::from_secs_f64(self.shared().queue.lock().len() as f64 / self.shared().rate as f64)
+    }
+
+    pub fn clear(&self) {
+        self.shared().queue.lock().clear();
+    }
+
+    pub fn set_volume(&self, volume: f32) {
+        let volume = if volume.is_finite() { volume.clamp(0.0, 10.0) } else { 0.0 };
+        self.shared().volume.store(volume.to_bits(), Ordering::Release);
+    }
+
+    pub fn set_emitter(&self, instance: Option<&Instance>) {
+        *self.shared().emitter.lock() = instance.map(|instance| WeakInstance::from(Some(instance)));
+    }
+
+    pub fn set_range(&self, minimum: f32, maximum: f32) {
+        *self.shared().range.lock() = (minimum.max(0.01), maximum.max(minimum + 0.01));
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.shared().attached.load(Ordering::Acquire) || self.shared().bound.load(Ordering::Acquire)
+    }
+
+    pub fn bind(&self, instance: &Instance) {
+        super::bind_stream(instance, Some(self));
+    }
+
+    pub(crate) fn set_bound(&self, bound: bool) {
+        self.shared().bound.store(bound, Ordering::Release);
+    }
+
+    pub(crate) fn take_frames(&self) -> Vec<[f32; 2]> {
+        self.shared().queue.lock().drain(..).collect()
+    }
+}
+
+pub(crate) struct LiveQueue {
+    shared: Arc<LiveShared>,
+}
+
+struct LiveShared {
+    queue: Mutex<VecDeque<[f32; 2]>>,
+    rate: u32,
+}
+
+impl LiveQueue {
+    pub(crate) fn new(rate: u32) -> Self {
+        Self { shared: Arc::new(LiveShared { queue: Mutex::new(VecDeque::new()), rate }) }
+    }
+
+    pub(crate) fn push(&self, frames: &[[f32; 2]]) {
+        let mut queue = self.shared.queue.lock();
+        queue.extend(frames.iter().copied());
+        let excess = queue.len().saturating_sub((self.shared.rate * STREAM_BUFFER_SECONDS) as usize);
+        queue.drain(..excess);
+    }
+
+    pub(crate) fn clear(&self) {
+        self.shared.queue.lock().clear();
+    }
+
+    pub(crate) fn reader(&self) -> LiveReader {
+        LiveReader { shared: self.shared.clone(), fraction: 0.0, current: [0.0; 2], next: [0.0; 2], local: VecDeque::new() }
+    }
+}
+
+pub(crate) struct LiveReader {
+    shared: Arc<LiveShared>,
+    fraction: f64,
+    current: [f32; 2],
+    next: [f32; 2],
+    local: VecDeque<[f32; 2]>,
+}
+
+impl LiveReader {
+    fn pull(&mut self) -> [f32; 2] {
+        if self.local.is_empty()
+            && let Some(mut queue) = self.shared.queue.try_lock()
+        {
+            let count = queue.len().min(STREAM_CHUNK);
+            self.local.extend(queue.drain(..count));
+        }
+        self.local.pop_front().unwrap_or([0.0; 2])
+    }
+
+    pub(crate) fn next_frame(&mut self, speed: f32, output_rate: f32) -> [f32; 2] {
+        let fraction = self.fraction as f32;
+        let frame = [self.current[0] + (self.next[0] - self.current[0]) * fraction, self.current[1] + (self.next[1] - self.current[1]) * fraction];
+        self.fraction += speed.clamp(0.01, 8.0) as f64 * self.shared.rate as f64 / output_rate.max(1.0) as f64;
+        while self.fraction >= 1.0 {
+            self.fraction -= 1.0;
+            self.current = self.next;
+            self.next = self.pull();
+        }
+        frame
+    }
+}
+
+fn attach(shared: &Arc<StreamShared>) {
+    if shared.attached.load(Ordering::Acquire) || shared.bound.load(Ordering::Acquire) {
+        return;
+    }
+    if let Some(engine) = super::ENGINE.get()
+        && !shared.attached.swap(true, Ordering::AcqRel)
+    {
+        engine.mixer.add(StreamVoice::new(shared.clone(), engine.sample_rate));
+    }
+}
+
+pub(crate) fn update_streams(listener: CFrame) {
+    let live: Vec<Arc<StreamShared>> = {
+        let mut streams = STREAMS.lock();
+        streams.retain(|stream| stream.upgrade().is_some_and(|stream| stream.alive.load(Ordering::Acquire)));
+        streams.iter().filter_map(Weak::upgrade).collect()
+    };
+    for shared in live {
+        attach(&shared);
+        let volume = f32::from_bits(shared.volume.load(Ordering::Acquire));
+        let emitter = shared.emitter.lock().clone().and_then(|emitter| emitter.upgrade());
+        let gains = match emitter {
+            Some(instance) => {
+                let (minimum, maximum) = *shared.range.lock();
+                super::spatial_gains(super::location(&instance), listener, minimum, maximum).map(|gain| gain * volume)
+            }
+            None => [volume; 2],
+        };
+        *shared.target.lock() = gains;
+    }
+}
+
+struct StreamVoice {
+    shared: Arc<StreamShared>,
+    rate: u32,
+    step: f64,
+    fraction: f64,
+    current: [f32; 2],
+    next: [f32; 2],
+    local: VecDeque<[f32; 2]>,
+    gains: [f32; 2],
+    target: [f32; 2],
+    counter: u32,
+    frame: [f32; 2],
+    channel: usize,
+}
+
+impl StreamVoice {
+    fn new(shared: Arc<StreamShared>, rate: u32) -> Self {
+        let step = shared.rate as f64 / rate.max(1) as f64;
+        Self { shared, rate, step, fraction: 0.0, current: [0.0; 2], next: [0.0; 2], local: VecDeque::new(), gains: [0.0; 2], target: [0.0; 2], counter: 0, frame: [0.0; 2], channel: 0 }
+    }
+
+    fn pull(&mut self) -> [f32; 2] {
+        if self.local.is_empty()
+            && let Some(mut queue) = self.shared.queue.try_lock()
+        {
+            let count = queue.len().min(STREAM_CHUNK);
+            self.local.extend(queue.drain(..count));
+        }
+        self.local.pop_front().unwrap_or([0.0; 2])
+    }
+
+    fn next_frame(&mut self) -> [f32; 2] {
+        if self.counter % 256 == 0
+            && let Some(target) = self.shared.target.try_lock()
+        {
+            self.target = *target;
+        }
+        self.counter = self.counter.wrapping_add(1);
+        let fraction = self.fraction as f32;
+        let mut frame = [self.current[0] + (self.next[0] - self.current[0]) * fraction, self.current[1] + (self.next[1] - self.current[1]) * fraction];
+        self.fraction += self.step;
+        while self.fraction >= 1.0 {
+            self.fraction -= 1.0;
+            self.current = self.next;
+            self.next = self.pull();
+        }
+        for channel in 0..2 {
+            self.gains[channel] += (self.target[channel] - self.gains[channel]) * GAIN_SMOOTHING;
+            frame[channel] *= self.gains[channel];
+        }
+        frame
+    }
+}
+
+impl Iterator for StreamVoice {
+    type Item = rodio::Sample;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if !self.shared.alive.load(Ordering::Acquire) {
+            return None;
+        }
+        if self.channel == 0 && self.shared.bound.load(Ordering::Acquire) {
+            self.shared.attached.store(false, Ordering::Release);
+            return None;
+        }
+        if self.channel == 0 {
+            self.frame = self.next_frame();
+        }
+        let sample = self.frame[self.channel];
+        self.channel ^= 1;
+        Some(sample)
+    }
+}
+
+impl rodio::Source for StreamVoice {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> rodio::ChannelCount {
+        NonZero::new(2).expect("two channels")
+    }
+
+    fn sample_rate(&self) -> rodio::SampleRate {
+        NonZero::new(self.rate).unwrap_or(NonZero::new(48_000).expect("non-zero rate"))
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AudioBlock {
+    pub sample_rate: u32,
+    pub samples: Vec<f32>,
+}
+
+struct TapSlot {
+    id: u64,
+    sender: Sender<AudioBlock>,
+}
+
+static TAPS: Mutex<Vec<TapSlot>> = Mutex::new(Vec::new());
+static TAP_COUNT: AtomicUsize = AtomicUsize::new(0);
+static NEXT_TAP: AtomicU64 = AtomicU64::new(1);
+
+pub struct OutputTap {
+    id: u64,
+    receiver: Receiver<AudioBlock>,
+}
+
+impl OutputTap {
+    pub fn receiver(&self) -> &Receiver<AudioBlock> {
+        &self.receiver
+    }
+
+    pub fn drain(&self) -> Vec<AudioBlock> {
+        self.receiver.try_iter().collect()
+    }
+}
+
+impl Drop for OutputTap {
+    fn drop(&mut self) {
+        let mut taps = TAPS.lock();
+        let before = taps.len();
+        taps.retain(|tap| tap.id != self.id);
+        TAP_COUNT.fetch_sub(before - taps.len(), Ordering::AcqRel);
+    }
+}
+
+pub fn tap_output(capacity: usize) -> OutputTap {
+    super::start_engine();
+    let (sender, receiver) = bounded(capacity.max(1));
+    let id = NEXT_TAP.fetch_add(1, Ordering::Relaxed);
+    TAPS.lock().push(TapSlot { id, sender });
+    TAP_COUNT.fetch_add(1, Ordering::AcqRel);
+    OutputTap { id, receiver }
+}
+
+pub(crate) struct TapBuffer {
+    samples: Vec<f32>,
+    rate: u32,
+}
+
+impl TapBuffer {
+    pub(crate) fn new(rate: u32) -> Self {
+        Self { samples: Vec::new(), rate }
+    }
+
+    pub(crate) fn push(&mut self, frame: [f32; 2]) {
+        if TAP_COUNT.load(Ordering::Relaxed) == 0 {
+            self.samples.clear();
+            return;
+        }
+        self.samples.extend_from_slice(&frame);
+        if self.samples.len() < TAP_BLOCK_FRAMES * 2 {
+            return;
+        }
+        let block = std::mem::replace(&mut self.samples, Vec::with_capacity(TAP_BLOCK_FRAMES * 2));
+        if let Some(taps) = TAPS.try_lock() {
+            for tap in taps.iter() {
+                let _ = tap.sender.try_send(AudioBlock { sample_rate: self.rate, samples: block.clone() });
+            }
+        }
+    }
+}
+
+pub fn output_sample_rate() -> Option<u32> {
+    super::ENGINE.get().map(|engine| engine.sample_rate)
+}
+
+pub struct Microphone {
+    receiver: Receiver<Vec<f32>>,
+    sample_rate: u32,
+    channels: u16,
+    name: String,
+    stop: Arc<AtomicBool>,
+    thread: std::thread::Thread,
+}
+
+fn device_name(device: &rodio::cpal::Device) -> Option<String> {
+    use rodio::cpal::traits::DeviceTrait;
+    device.description().ok().map(|description| description.name().to_string())
+}
+
+pub fn input_devices() -> Vec<String> {
+    use rodio::cpal::traits::HostTrait;
+    rodio::cpal::default_host().input_devices().map(|devices| devices.filter_map(|device| device_name(&device)).collect()).unwrap_or_default()
+}
+
+fn open_input(wanted: Option<&str>, sender: Sender<Vec<f32>>) -> Result<(rodio::cpal::Stream, u32, u16, String), String> {
+    use rodio::cpal::SampleFormat;
+    use rodio::cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    let host = rodio::cpal::default_host();
+    let device = match wanted {
+        Some(name) => host
+            .input_devices()
+            .map_err(|error| error.to_string())?
+            .find(|device| device_name(device).as_deref() == Some(name))
+            .ok_or_else(|| format!("no microphone named {name}"))?,
+        None => host.default_input_device().ok_or_else(|| String::from("no microphone found"))?,
+    };
+    let name = device_name(&device).unwrap_or_default();
+    let supported = device.default_input_config().map_err(|error| error.to_string())?;
+    let config = supported.config();
+    let failed = |error: rodio::cpal::StreamError| bevy::log::warn!("microphone error: {error}");
+    let stream = match supported.sample_format() {
+        SampleFormat::F32 => device.build_input_stream(&config, move |data: &[f32], _: &_| drop(sender.try_send(data.to_vec())), failed, None),
+        SampleFormat::I16 => device.build_input_stream(&config, move |data: &[i16], _: &_| drop(sender.try_send(data.iter().map(|sample| *sample as f32 / 32_768.0).collect())), failed, None),
+        SampleFormat::U16 => device.build_input_stream(&config, move |data: &[u16], _: &_| drop(sender.try_send(data.iter().map(|sample| (*sample as f32 - 32_768.0) / 32_768.0).collect())), failed, None),
+        SampleFormat::I32 => device.build_input_stream(&config, move |data: &[i32], _: &_| drop(sender.try_send(data.iter().map(|sample| *sample as f32 / 2_147_483_648.0).collect())), failed, None),
+        other => return Err(format!("unsupported microphone sample format {other:?}")),
+    }
+    .map_err(|error| error.to_string())?;
+    stream.play().map_err(|error| error.to_string())?;
+    Ok((stream, config.sample_rate, config.channels, name))
+}
+
+impl Microphone {
+    pub fn open(device: Option<&str>) -> Result<Self, String> {
+        let (ready_tx, ready_rx) = bounded::<Result<(u32, u16, String), String>>(1);
+        let (sender, receiver) = bounded::<Vec<f32>>(256);
+        let stop = Arc::new(AtomicBool::new(false));
+        let wanted = device.map(str::to_string);
+        let stopping = stop.clone();
+        let handle = std::thread::Builder::new()
+            .name(String::from("shade-microphone"))
+            .spawn(move || match open_input(wanted.as_deref(), sender) {
+                Ok((stream, rate, channels, name)) => {
+                    let _ = ready_tx.send(Ok((rate, channels, name)));
+                    while !stopping.load(Ordering::Acquire) {
+                        std::thread::park_timeout(Duration::from_millis(250));
+                    }
+                    drop(stream);
+                }
+                Err(error) => {
+                    let _ = ready_tx.send(Err(error));
+                }
+            })
+            .map_err(|error| error.to_string())?;
+        let (sample_rate, channels, name) = ready_rx.recv_timeout(Duration::from_secs(5)).map_err(|_| String::from("the microphone did not start"))??;
+        Ok(Self { receiver, sample_rate, channels, name, stop, thread: handle.thread().clone() })
+    }
+
+    pub async fn open_async(device: Option<String>) -> Result<Self, String> {
+        crate::tasks::spawn_blocking(move || Self::open(device.as_deref())).await.map_err(|error| error.to_string())?
+    }
+
+    pub fn receiver(&self) -> &Receiver<Vec<f32>> {
+        &self.receiver
+    }
+
+    pub fn read(&self) -> Vec<f32> {
+        self.receiver.try_iter().flatten().collect()
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    pub fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl Drop for Microphone {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.thread.unpark();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_voices_resample_and_follow_their_gain() {
+        let shared = Arc::new(StreamShared {
+            queue: Mutex::new(VecDeque::new()),
+            rate: 24_000,
+            target: Mutex::new([0.5, 0.5]),
+            volume: AtomicU32::new(1.0f32.to_bits()),
+            emitter: Mutex::new(None),
+            range: Mutex::new((10.0, 100.0)),
+            alive: AtomicBool::new(true),
+            attached: AtomicBool::new(true),
+            bound: AtomicBool::new(false),
+        });
+        shared.queue.lock().extend(std::iter::repeat_n([1.0, -1.0], 2_400));
+        let mut voice = StreamVoice::new(shared.clone(), 48_000);
+        voice.gains = [0.5, 0.5];
+        let samples: Vec<f32> = (&mut voice).take(10_400).collect();
+        assert!(samples[200..9_000].chunks_exact(2).all(|frame| (frame[0] - 0.5).abs() < 1e-3 && (frame[1] + 0.5).abs() < 1e-3));
+        assert!(samples[9_800..].iter().all(|sample| sample.abs() < 1e-3), "silence after the buffer runs out");
+        shared.alive.store(false, Ordering::Release);
+        assert!(voice.next().is_none());
+    }
+
+    #[test]
+    fn live_readers_resample_and_bound_streams_leave_the_bus() {
+        let queue = LiveQueue::new(24_000);
+        queue.push(&[[0.5, -0.5]; 1_000]);
+        let mut reader = queue.reader();
+        let frames: Vec<[f32; 2]> = (0..1_900).map(|_| reader.next_frame(1.0, 48_000.0)).collect();
+        assert!(frames[10..1_900].iter().all(|frame| (frame[0] - 0.5).abs() < 1e-4 && (frame[1] + 0.5).abs() < 1e-4));
+        let stream = AudioStream::new(24_000);
+        stream.set_bound(true);
+        let mut voice = StreamVoice::new(stream.shared().clone(), 48_000);
+        assert!(voice.next().is_none());
+        assert!(stream.is_playing());
+        stream.push(&[0.25, 0.5], 2);
+        assert_eq!(stream.take_frames(), vec![[0.25, 0.5]]);
+    }
+
+    #[test]
+    fn output_taps_receive_blocks_only_while_open() {
+        let mut buffer = TapBuffer::new(48_000);
+        for _ in 0..TAP_BLOCK_FRAMES {
+            buffer.push([0.25, -0.25]);
+        }
+        let tap = tap_output(4);
+        for _ in 0..TAP_BLOCK_FRAMES * 2 {
+            buffer.push([0.25, -0.25]);
+        }
+        let blocks = tap.drain();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].samples.len(), TAP_BLOCK_FRAMES * 2);
+        assert_eq!(blocks[0].samples[1], -0.25);
+        drop(tap);
+        assert_eq!(TAP_COUNT.load(Ordering::Acquire), 0);
+    }
+}

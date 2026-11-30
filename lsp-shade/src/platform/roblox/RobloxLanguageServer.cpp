@@ -1,0 +1,81 @@
+#include <Platform/RobloxPlatform.hpp>
+
+#include "Luau/TimeTrace.h"
+
+#include <LSP/Workspace.hpp>
+
+static const char* kSourcemapWatchingRegistrationId = "sourcemapWatching";
+
+std::string RobloxPlatform::getSourcemapFileName(const ClientConfiguration& config) const
+{
+    return config.sourcemap.sourcemapFile;
+}
+
+std::vector<std::string> RobloxPlatform::getServiceNames() const
+{
+    std::optional<RobloxDefinitionsFileMetadata> metadata = workspaceFolder->definitionsFileMetadata;
+    return metadata.has_value() ? metadata->SERVICES : std::vector<std::string>{};
+}
+
+Luau::LanguageServer::AutoImports::RobloxFindImportsVisitor RobloxPlatform::makeImportsVisitor() const
+{
+    Luau::LanguageServer::AutoImports::RobloxFindImportsVisitor visitor;
+    visitor.serviceGetter = names.serviceGetter;
+    visitor.rootGlobal = names.rootGlobal;
+    return visitor;
+}
+
+void RobloxPlatform::onDidChangeWatchedFiles(const lsp::FileEvent& change)
+{
+    auto config = workspaceFolder->client->getConfiguration(workspaceFolder->rootUri);
+    std::string sourcemapFileName = getSourcemapFileName(config);
+
+    // Flag sourcemap changes
+    if (change.uri == workspaceFolder->rootUri.resolvePath(sourcemapFileName))
+    {
+        workspaceFolder->client->sendLogMessage(lsp::MessageType::Info, "Registering sourcemap changed for workspace " + workspaceFolder->name);
+        updateSourceMap();
+    }
+}
+
+void RobloxPlatform::setupWithConfiguration(const ClientConfiguration& config)
+{
+    LUAU_TIMETRACE_SCOPE("RobloxPlatform::setupWithConfiguration", "LSP");
+    auto client = workspaceFolder->client;
+
+    if (config.sourcemap.enabled)
+    {
+        std::string sourcemapFileName = getSourcemapFileName(config);
+
+        client->sendTrace("workspace: sourcemap enabled");
+        if (!workspaceFolder->isNullWorkspace() && !updateSourceMap())
+        {
+            client->sendWindowMessage(lsp::MessageType::Error, "Failed to load " + sourcemapFileName + " for workspace '" + workspaceFolder->name +
+                                                                   "'. You can use the Studio Plugin for DataModel info instead");
+        }
+
+        if (client->capabilities.workspace && client->capabilities.workspace->didChangeWatchedFiles &&
+            client->capabilities.workspace->didChangeWatchedFiles->dynamicRegistration)
+        {
+            client->sendLogMessage(lsp::MessageType::Info, "registering didChangedWatchedFiles capability");
+
+            // Unregister previous watching if it exists
+            client->unregisterCapability(kSourcemapWatchingRegistrationId, "workspace/didChangeWatchedFiles");
+
+            std::vector<lsp::FileSystemWatcher> watchers{};
+            watchers.push_back(lsp::FileSystemWatcher{"**/" + sourcemapFileName});
+            client->registerCapability(
+                kSourcemapWatchingRegistrationId, "workspace/didChangeWatchedFiles", lsp::DidChangeWatchedFilesRegistrationOptions{watchers});
+        }
+        else
+        {
+            client->sendLogMessage(lsp::MessageType::Warning,
+                "client does not allow didChangeWatchedFiles registration - automatic updating on sourcemap changes disabled");
+        }
+    }
+    else
+    {
+        client->unregisterCapability(kSourcemapWatchingRegistrationId, "workspace/didChangeWatchedFiles");
+        client->sendLogMessage(lsp::MessageType::Info, "sourcemap is disabled - automatic updating on sourcemap changes disabled");
+    }
+}

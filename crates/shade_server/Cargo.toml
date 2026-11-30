@@ -1,0 +1,11 @@
+[package]
+name = "shade_server"
+version.workspace = true
+edition.workspace = true
+description = "Headless Shade server: runs ServerScriptService and NetworkingService without scenes or rendering."
+
+[dependencies]
+shade_core.workspace = true
+shade_extensions.workspace = true
+bevy.workspace = true
+tokio.workspace = true

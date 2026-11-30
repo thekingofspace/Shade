@@ -1,0 +1,10 @@
+[package]
+name = "shade_player"
+version.workspace = true
+edition.workspace = true
+description = "Runs a Shade project as a game."
+
+[dependencies]
+shade_core.workspace = true
+shade_extensions.workspace = true
+bevy.workspace = true

@@ -1,0 +1,11 @@
+[package]
+name = "shade_tween"
+version.workspace = true
+edition.workspace = true
+description = "Example Shade extension: a TweenService that animates any instance property from Rust."
+
+[dependencies]
+shade_core.workspace = true
+bevy.workspace = true
+mlua.workspace = true
+parking_lot.workspace = true

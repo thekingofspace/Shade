@@ -1,0 +1,10 @@
+[package]
+name = "shade_extensions"
+version.workspace = true
+edition.workspace = true
+description = "Every Rust extension compiled into Studio, games and servers. Add your extension crate here."
+
+[dependencies]
+shade_core.workspace = true
+shade_tween.workspace = true
+bevy.workspace = true

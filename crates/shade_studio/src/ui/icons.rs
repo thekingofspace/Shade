@@ -1,0 +1,820 @@
+use bevy_egui::egui::{self, Color32, Pos2, Rect, Shape, Stroke, StrokeKind};
+use shade_core::enums::PartShape;
+use shade_core::instance::{ClassHandle, Instance, Part};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
+    Play,
+    Stop,
+    Save,
+    Package,
+    Target,
+    Gear,
+    Duplicate,
+    Trash,
+    Camera,
+    Lock,
+    Cursor,
+    Move,
+    Scale,
+    Rotate,
+    Pivot,
+    ResetPivot,
+    Union,
+    Separate,
+    Folder,
+    FolderOpen,
+    SyncFolder,
+    Block,
+    Ball,
+    Cylinder,
+    Wedge,
+    Material,
+    Weld,
+    Script,
+    Module,
+    Globe,
+    Drive,
+    Storage,
+    Window,
+    GameUi,
+    Hourglass,
+    Bulb,
+    Speaker,
+    Server,
+    Antenna,
+    Key,
+    Image,
+    Timer,
+    Sky,
+    Clock,
+    Cloud,
+    Fog,
+    Film,
+    Sliders,
+    PointLight,
+    SpotLight,
+    SurfaceLight,
+    PartLight,
+    Game,
+    Shared,
+    File,
+    Mesh,
+    Model,
+    Highlight,
+    Animation,
+    Rig,
+    Animator,
+    Bone,
+    Memory,
+    Input,
+    Tween,
+    Wire,
+    Collision,
+    ServerScripts,
+    ModuleLibrary,
+    GuiFrame,
+    GuiText,
+    GuiScroll,
+    GuiBillboard,
+    GuiSurface,
+    GuiCanvas,
+    GuiViewport,
+    GuiList,
+    GuiGrid,
+    GuiStroke,
+    GuiCorner,
+    GuiGradient,
+    GuiPadding,
+    GuiConstraint,
+    GuiSink,
+    Detector,
+    Generic,
+    Extension,
+}
+
+struct Canvas<'a> {
+    painter: &'a egui::Painter,
+    rect: Rect,
+    color: Color32,
+}
+
+impl Canvas<'_> {
+    fn p(&self, x: f32, y: f32) -> Pos2 {
+        self.rect.min + egui::vec2(x, y) * (self.rect.width() / 16.0)
+    }
+
+    fn unit(&self) -> f32 {
+        self.rect.width() / 16.0
+    }
+
+    fn stroke(&self, width: f32) -> Stroke {
+        Stroke::new(width * self.unit(), self.color)
+    }
+
+    fn line(&self, points: &[(f32, f32)], width: f32) {
+        let points: Vec<Pos2> = points.iter().map(|(x, y)| self.p(*x, *y)).collect();
+        self.painter.add(Shape::line(points, self.stroke(width)));
+    }
+
+    fn closed(&self, points: &[(f32, f32)], width: f32) {
+        let points: Vec<Pos2> = points.iter().map(|(x, y)| self.p(*x, *y)).collect();
+        self.painter.add(Shape::closed_line(points, self.stroke(width)));
+    }
+
+    fn fill(&self, points: &[(f32, f32)], color: Color32) {
+        let points: Vec<Pos2> = points.iter().map(|(x, y)| self.p(*x, *y)).collect();
+        self.painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+    }
+
+    fn circle(&self, x: f32, y: f32, radius: f32, width: f32) {
+        self.painter.circle_stroke(self.p(x, y), radius * self.unit(), self.stroke(width));
+    }
+
+    fn disc(&self, x: f32, y: f32, radius: f32, color: Color32) {
+        self.painter.circle_filled(self.p(x, y), radius * self.unit(), color);
+    }
+
+    fn rect(&self, x0: f32, y0: f32, x1: f32, y1: f32, round: f32, width: f32) {
+        let area = Rect::from_min_max(self.p(x0, y0), self.p(x1, y1));
+        self.painter.rect_stroke(area, round * self.unit(), self.stroke(width), StrokeKind::Middle);
+    }
+
+    fn rect_fill(&self, x0: f32, y0: f32, x1: f32, y1: f32, round: f32, color: Color32) {
+        let area = Rect::from_min_max(self.p(x0, y0), self.p(x1, y1));
+        self.painter.rect_filled(area, round * self.unit(), color);
+    }
+
+    fn arc(&self, x: f32, y: f32, radius: f32, from: f32, to: f32, width: f32) {
+        let steps = 24;
+        let points: Vec<Pos2> = (0..=steps)
+            .map(|step| {
+                let angle = (from + (to - from) * step as f32 / steps as f32).to_radians();
+                self.p(x + radius * angle.cos(), y + radius * angle.sin())
+            })
+            .collect();
+        self.painter.add(Shape::line(points, self.stroke(width)));
+    }
+
+    fn arrow_head(&self, tip: (f32, f32), direction: (f32, f32), size: f32) {
+        let length = (direction.0 * direction.0 + direction.1 * direction.1).sqrt().max(1e-3);
+        let (dx, dy) = (direction.0 / length, direction.1 / length);
+        let base = (tip.0 - dx * size, tip.1 - dy * size);
+        let side = (-dy * size * 0.6, dx * size * 0.6);
+        self.fill(&[tip, (base.0 + side.0, base.1 + side.1), (base.0 - side.0, base.1 - side.1)], self.color);
+    }
+}
+
+fn shade(color: Color32, amount: f32) -> Color32 {
+    let scale = |channel: u8| (channel as f32 * amount).clamp(0.0, 255.0) as u8;
+    Color32::from_rgba_unmultiplied(scale(color.r()), scale(color.g()), scale(color.b()), color.a())
+}
+
+pub fn tint(icon: Icon) -> Option<Color32> {
+    Some(match icon {
+        Icon::Block | Icon::Ball | Icon::Cylinder | Icon::Wedge => Color32::from_rgb(150, 160, 175),
+        Icon::Union => Color32::from_rgb(178, 132, 232),
+        Icon::Folder | Icon::FolderOpen | Icon::SyncFolder => Color32::from_rgb(232, 186, 82),
+        Icon::Script => Color32::from_rgb(98, 160, 240),
+        Icon::Module | Icon::ModuleLibrary => Color32::from_rgb(170, 120, 236),
+        Icon::ServerScripts => Color32::from_rgb(238, 142, 86),
+        Icon::Camera => Color32::from_rgb(196, 200, 210),
+        Icon::Material => Color32::from_rgb(232, 120, 160),
+        Icon::Weld => Color32::from_rgb(170, 176, 186),
+        Icon::Globe => Color32::from_rgb(90, 190, 140),
+        Icon::Bulb | Icon::PointLight | Icon::SpotLight | Icon::SurfaceLight | Icon::PartLight => Color32::from_rgb(250, 208, 80),
+        Icon::Sky | Icon::Cloud | Icon::Fog => Color32::from_rgb(130, 190, 245),
+        Icon::Clock | Icon::Timer => Color32::from_rgb(240, 170, 90),
+        Icon::Film | Icon::Sliders => Color32::from_rgb(210, 140, 240),
+        Icon::Server | Icon::Antenna | Icon::Key => Color32::from_rgb(110, 200, 210),
+        Icon::Drive | Icon::Storage | Icon::Image | Icon::File => Color32::from_rgb(160, 180, 205),
+        Icon::Window | Icon::Speaker | Icon::Gear | Icon::Game | Icon::Shared | Icon::Input => Color32::from_rgb(180, 188, 200),
+        Icon::Mesh => Color32::from_rgb(150, 160, 175),
+        Icon::Model => Color32::from_rgb(120, 196, 232),
+        Icon::Highlight => Color32::from_rgb(255, 204, 70),
+        Icon::Animation | Icon::Rig | Icon::Animator | Icon::Bone => Color32::from_rgb(242, 148, 120),
+        Icon::Memory => Color32::from_rgb(140, 210, 160),
+        Icon::Tween => Color32::from_rgb(210, 140, 240),
+        Icon::Wire => Color32::from_rgb(120, 220, 200),
+        Icon::GuiFrame | Icon::GuiText | Icon::GuiScroll | Icon::GuiBillboard | Icon::GuiSurface | Icon::GuiCanvas | Icon::GuiViewport => {
+            Color32::from_rgb(120, 200, 150)
+        }
+        Icon::GuiList | Icon::GuiGrid | Icon::GuiStroke | Icon::GuiCorner | Icon::GuiGradient | Icon::GuiPadding | Icon::GuiConstraint => {
+            Color32::from_rgb(160, 210, 120)
+        }
+        Icon::GuiSink | Icon::Detector => Color32::from_rgb(250, 180, 90),
+        _ => return None,
+    })
+}
+
+pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
+    let c = Canvas { painter, rect, color };
+    match icon {
+        Icon::Play => c.fill(&[(4.0, 2.5), (13.5, 8.0), (4.0, 13.5)], color),
+        Icon::Stop => c.rect_fill(3.5, 3.5, 12.5, 12.5, 1.5, color),
+        Icon::Save => {
+            c.closed(&[(2.5, 2.5), (11.5, 2.5), (13.5, 4.5), (13.5, 13.5), (2.5, 13.5)], 1.3);
+            c.rect(5.0, 2.5, 10.5, 6.0, 0.3, 1.2);
+            c.rect(4.5, 9.0, 11.5, 13.5, 0.3, 1.2);
+        }
+        Icon::Package => {
+            c.closed(&[(8.0, 1.5), (14.0, 4.5), (14.0, 11.5), (8.0, 14.5), (2.0, 11.5), (2.0, 4.5)], 1.3);
+            c.line(&[(2.0, 4.5), (8.0, 7.5), (14.0, 4.5)], 1.3);
+            c.line(&[(8.0, 7.5), (8.0, 14.5)], 1.3);
+        }
+        Icon::Target => {
+            c.circle(8.0, 8.0, 6.0, 1.3);
+            c.circle(8.0, 8.0, 3.0, 1.3);
+            c.disc(8.0, 8.0, 1.0, color);
+        }
+        Icon::Gear => {
+            for tooth in 0..8 {
+                let angle = (tooth as f32 * 45.0f32).to_radians();
+                c.line(&[(8.0 + 5.0 * angle.cos(), 8.0 + 5.0 * angle.sin()), (8.0 + 7.0 * angle.cos(), 8.0 + 7.0 * angle.sin())], 2.2);
+            }
+            c.circle(8.0, 8.0, 4.6, 1.6);
+            c.circle(8.0, 8.0, 1.8, 1.3);
+        }
+        Icon::Duplicate => {
+            c.rect(2.5, 5.0, 10.5, 13.5, 1.0, 1.3);
+            c.line(&[(5.5, 2.5), (13.5, 2.5), (13.5, 10.5)], 1.3);
+        }
+        Icon::Trash => {
+            c.line(&[(2.5, 4.0), (13.5, 4.0)], 1.4);
+            c.line(&[(6.0, 4.0), (6.5, 2.0), (9.5, 2.0), (10.0, 4.0)], 1.2);
+            c.closed(&[(3.8, 4.0), (12.2, 4.0), (11.3, 14.0), (4.7, 14.0)], 1.3);
+            c.line(&[(6.5, 6.5), (6.8, 11.5)], 1.1);
+            c.line(&[(9.5, 6.5), (9.2, 11.5)], 1.1);
+        }
+        Icon::Camera => {
+            c.rect_fill(1.5, 5.0, 11.0, 12.5, 1.5, color);
+            c.fill(&[(11.0, 7.5), (14.5, 5.5), (14.5, 12.0), (11.0, 10.0)], color);
+            c.disc(4.0, 3.5, 1.8, color);
+            c.disc(8.5, 3.5, 1.8, color);
+        }
+        Icon::Lock => {
+            c.rect_fill(3.0, 7.0, 13.0, 14.0, 1.5, color);
+            c.arc(8.0, 7.0, 3.2, 180.0, 360.0, 1.5);
+        }
+        Icon::Cursor => {
+            c.fill(&[(3.5, 1.5), (12.5, 9.5), (8.0, 9.8), (5.6, 14.0)], color);
+            c.fill(&[(3.5, 1.5), (5.6, 14.0), (3.5, 13.0)], color);
+        }
+        Icon::Move => {
+            c.line(&[(8.0, 2.0), (8.0, 14.0)], 1.4);
+            c.line(&[(2.0, 8.0), (14.0, 8.0)], 1.4);
+            c.arrow_head((8.0, 1.0), (0.0, -1.0), 3.0);
+            c.arrow_head((8.0, 15.0), (0.0, 1.0), 3.0);
+            c.arrow_head((1.0, 8.0), (-1.0, 0.0), 3.0);
+            c.arrow_head((15.0, 8.0), (1.0, 0.0), 3.0);
+        }
+        Icon::Scale => {
+            c.rect(2.0, 6.0, 10.0, 14.0, 0.5, 1.3);
+            c.line(&[(8.0, 8.0), (13.5, 2.5)], 1.4);
+            c.arrow_head((14.5, 1.5), (1.0, -1.0), 3.5);
+        }
+        Icon::Rotate => {
+            c.arc(8.0, 8.0, 5.5, -60.0, 220.0, 1.5);
+            c.arrow_head((11.0, 3.0), (-1.0, -0.6), 3.5);
+        }
+        Icon::Pivot => {
+            c.circle(8.0, 8.0, 3.0, 1.4);
+            c.line(&[(8.0, 1.0), (8.0, 4.5)], 1.4);
+            c.line(&[(8.0, 11.5), (8.0, 15.0)], 1.4);
+            c.line(&[(1.0, 8.0), (4.5, 8.0)], 1.4);
+            c.line(&[(11.5, 8.0), (15.0, 8.0)], 1.4);
+        }
+        Icon::ResetPivot => {
+            c.circle(8.0, 8.0, 5.5, 1.3);
+            c.disc(8.0, 8.0, 2.0, color);
+            c.arrow_head((13.5, 8.0), (0.0, 1.0), 3.0);
+        }
+        Icon::Union => {
+            c.rect_fill(2.0, 2.0, 10.0, 10.0, 1.0, shade(color, 0.85));
+            c.rect_fill(6.0, 6.0, 14.0, 14.0, 1.0, color);
+        }
+        Icon::ServerScripts => {
+            c.fill(&[(2.0, 1.5), (8.5, 1.5), (11.0, 4.0), (11.0, 13.0), (2.0, 13.0)], shade(color, 0.35));
+            c.closed(&[(2.0, 1.5), (8.5, 1.5), (11.0, 4.0), (11.0, 13.0), (2.0, 13.0)], 1.2);
+            for y in [5.5, 8.0] {
+                c.line(&[(4.0, y), (9.0, y)], 1.1);
+            }
+            c.rect_fill(8.5, 9.0, 15.0, 11.8, 0.6, color);
+            c.rect_fill(8.5, 12.4, 15.0, 15.2, 0.6, color);
+            c.disc(13.6, 10.4, 0.6, shade(color, 0.3));
+            c.disc(13.6, 13.8, 0.6, shade(color, 0.3));
+        }
+        Icon::ModuleLibrary => {
+            c.rect_fill(1.5, 4.0, 5.0, 14.5, 0.8, shade(color, 0.75));
+            c.rect_fill(6.0, 2.0, 9.5, 14.5, 0.8, color);
+            c.fill(&[(10.2, 5.0), (13.0, 4.2), (15.2, 13.8), (12.4, 14.6)], shade(color, 0.6));
+            c.line(&[(1.0, 15.0), (15.5, 15.0)], 1.1);
+        }
+        Icon::Collision => {
+            c.rect(1.5, 4.5, 9.0, 12.0, 1.0, 1.3);
+            c.rect_fill(7.0, 2.0, 14.5, 9.5, 1.0, shade(color, 0.85));
+            c.line(&[(10.5, 11.0), (12.5, 13.5)], 1.2);
+            c.line(&[(12.0, 10.5), (14.5, 12.0)], 1.2);
+        }
+        Icon::Separate => {
+            c.rect(1.5, 1.5, 8.0, 8.0, 1.0, 1.3);
+            c.rect(8.0, 8.0, 14.5, 14.5, 1.0, 1.3);
+        }
+        Icon::SyncFolder => {
+            c.fill(&[(1.5, 3.5), (6.0, 3.5), (7.5, 5.0), (14.5, 5.0), (14.5, 13.0), (1.5, 13.0)], shade(color, 0.8));
+            c.rect_fill(1.5, 6.5, 14.5, 13.0, 1.0, color);
+            let dark = Color32::from_rgb(70, 50, 20);
+            let arrows = Canvas { painter: c.painter, rect: c.rect, color: dark };
+            arrows.arc(8.0, 9.8, 2.4, 200.0, 340.0, 1.2);
+            arrows.arc(8.0, 9.8, 2.4, 20.0, 160.0, 1.2);
+            arrows.arrow_head((10.3, 9.0), (0.3, 1.0), 1.4);
+            arrows.arrow_head((5.7, 10.6), (-0.3, -1.0), 1.4);
+        }
+        Icon::Folder | Icon::FolderOpen => {
+            c.fill(&[(1.5, 3.5), (6.0, 3.5), (7.5, 5.0), (14.5, 5.0), (14.5, 13.0), (1.5, 13.0)], shade(color, 0.8));
+            if icon == Icon::FolderOpen {
+                c.fill(&[(3.5, 7.0), (15.5, 7.0), (13.5, 13.0), (1.5, 13.0)], color);
+            } else {
+                c.rect_fill(1.5, 6.5, 14.5, 13.0, 1.0, color);
+            }
+        }
+        Icon::Block => {
+            c.fill(&[(8.0, 1.5), (14.0, 4.5), (8.0, 7.5), (2.0, 4.5)], shade(color, 1.25));
+            c.fill(&[(2.0, 4.5), (8.0, 7.5), (8.0, 14.5), (2.0, 11.5)], shade(color, 0.85));
+            c.fill(&[(8.0, 7.5), (14.0, 4.5), (14.0, 11.5), (8.0, 14.5)], shade(color, 0.6));
+        }
+        Icon::Ball => {
+            c.disc(8.0, 8.0, 6.5, shade(color, 0.7));
+            c.disc(7.0, 7.0, 5.0, color);
+            c.disc(5.5, 5.5, 1.8, shade(color, 1.35));
+        }
+        Icon::Cylinder => {
+            c.rect_fill(3.0, 4.0, 13.0, 12.0, 0.0, shade(color, 0.75));
+            painter.add(Shape::ellipse_filled(c.p(8.0, 12.0), egui::vec2(5.0, 2.0) * c.unit(), shade(color, 0.75)));
+            painter.add(Shape::ellipse_filled(c.p(8.0, 4.0), egui::vec2(5.0, 2.0) * c.unit(), shade(color, 1.2)));
+        }
+        Icon::Wedge => {
+            c.fill(&[(2.0, 13.5), (14.0, 13.5), (14.0, 3.0)], shade(color, 0.7));
+            c.fill(&[(2.0, 13.5), (14.0, 3.0), (11.0, 2.0)], shade(color, 1.2));
+        }
+        Icon::Material => {
+            c.disc(8.0, 8.0, 6.5, shade(color, 0.35));
+            c.disc(5.0, 6.0, 1.8, Color32::from_rgb(240, 90, 90));
+            c.disc(8.5, 4.0, 1.8, Color32::from_rgb(250, 210, 80));
+            c.disc(11.5, 7.0, 1.8, Color32::from_rgb(90, 200, 120));
+            c.disc(9.0, 11.0, 1.8, Color32::from_rgb(90, 150, 250));
+        }
+        Icon::Weld => {
+            c.rect(1.5, 5.5, 9.0, 10.5, 2.5, 1.5);
+            c.rect(7.0, 5.5, 14.5, 10.5, 2.5, 1.5);
+        }
+        Icon::Script | Icon::Module | Icon::File => {
+            c.fill(&[(3.0, 1.5), (10.0, 1.5), (13.0, 4.5), (13.0, 14.5), (3.0, 14.5)], shade(color, 0.35));
+            c.closed(&[(3.0, 1.5), (10.0, 1.5), (13.0, 4.5), (13.0, 14.5), (3.0, 14.5)], 1.2);
+            if icon == Icon::Module {
+                c.line(&[(7.0, 6.0), (5.5, 9.0), (7.0, 12.0)], 1.3);
+                c.line(&[(9.0, 6.0), (10.5, 9.0), (9.0, 12.0)], 1.3);
+            } else if icon == Icon::Script {
+                for y in [6.0, 8.5, 11.0] {
+                    c.line(&[(5.5, y), (10.5, y)], 1.2);
+                }
+            }
+        }
+        Icon::Globe => {
+            c.circle(8.0, 8.0, 6.3, 1.3);
+            painter.add(Shape::ellipse_stroke(c.p(8.0, 8.0), egui::vec2(2.8, 6.3) * c.unit(), c.stroke(1.1)));
+            c.line(&[(1.7, 8.0), (14.3, 8.0)], 1.1);
+        }
+        Icon::Drive | Icon::Storage => {
+            c.rect(2.0, 2.5, 14.0, 7.5, 1.0, 1.3);
+            c.rect(2.0, 8.5, 14.0, 13.5, 1.0, 1.3);
+            c.disc(11.5, 5.0, 0.9, color);
+            c.disc(11.5, 11.0, 0.9, color);
+            if icon == Icon::Storage {
+                c.line(&[(4.0, 5.0), (8.0, 5.0)], 1.2);
+                c.line(&[(4.0, 11.0), (8.0, 11.0)], 1.2);
+            }
+        }
+        Icon::Window => {
+            c.rect(1.5, 2.5, 14.5, 13.5, 1.0, 1.3);
+            c.line(&[(1.5, 5.5), (14.5, 5.5)], 1.2);
+        }
+        Icon::Hourglass => {
+            c.line(&[(4.0, 2.5), (12.0, 2.5)], 1.3);
+            c.line(&[(4.0, 13.5), (12.0, 13.5)], 1.3);
+            c.line(&[(5.0, 2.5), (5.0, 4.5), (8.0, 8.0), (5.0, 11.5), (5.0, 13.5)], 1.2);
+            c.line(&[(11.0, 2.5), (11.0, 4.5), (8.0, 8.0), (11.0, 11.5), (11.0, 13.5)], 1.2);
+            c.rect_fill(6.2, 11.2, 9.8, 13.0, 0.4, shade(color, 0.7));
+        }
+        Icon::GameUi => {
+            c.rect(1.5, 2.0, 14.5, 11.0, 1.2, 1.3);
+            c.line(&[(8.0, 11.0), (8.0, 13.5)], 1.3);
+            c.line(&[(5.0, 14.0), (11.0, 14.0)], 1.3);
+            c.rect_fill(3.8, 4.3, 9.2, 8.7, 0.6, shade(color, 0.6));
+            c.disc(11.6, 5.6, 1.0, color);
+            c.disc(11.6, 8.0, 1.0, color);
+        }
+        Icon::Bulb | Icon::PointLight => {
+            c.disc(8.0, 6.5, 4.5, color);
+            c.rect_fill(6.0, 10.5, 10.0, 13.5, 0.8, shade(color, 0.6));
+            if icon == Icon::PointLight {
+                for ray in 0..6 {
+                    let angle = (ray as f32 * 60.0 - 90.0f32).to_radians();
+                    c.line(&[(8.0 + 5.8 * angle.cos(), 6.5 + 5.8 * angle.sin()), (8.0 + 7.4 * angle.cos(), 6.5 + 7.4 * angle.sin())], 1.1);
+                }
+            }
+        }
+        Icon::SpotLight => {
+            c.fill(&[(3.0, 2.0), (7.0, 2.0), (6.0, 6.0), (4.0, 6.0)], color);
+            c.fill(&[(4.0, 6.0), (6.0, 6.0), (14.0, 14.5), (1.0, 14.5)], shade(color, 0.55));
+        }
+        Icon::SurfaceLight => {
+            c.rect_fill(2.0, 2.0, 14.0, 5.0, 0.8, color);
+            for x in [4.0, 8.0, 12.0] {
+                c.line(&[(x, 7.0), (x, 13.5)], 1.2);
+            }
+        }
+        Icon::PartLight => {
+            c.disc(8.0, 8.0, 7.0, shade(color, 0.35));
+            c.fill(&[(8.0, 3.0), (12.5, 5.5), (8.0, 8.0), (3.5, 5.5)], shade(color, 1.2));
+            c.fill(&[(3.5, 5.5), (8.0, 8.0), (8.0, 13.0), (3.5, 10.5)], color);
+            c.fill(&[(8.0, 8.0), (12.5, 5.5), (12.5, 10.5), (8.0, 13.0)], shade(color, 0.75));
+        }
+        Icon::Speaker => {
+            c.fill(&[(2.0, 6.0), (5.0, 6.0), (9.0, 2.5), (9.0, 13.5), (5.0, 10.0), (2.0, 10.0)], color);
+            c.arc(9.0, 8.0, 3.0, -50.0, 50.0, 1.2);
+            c.arc(9.0, 8.0, 5.5, -50.0, 50.0, 1.2);
+        }
+        Icon::Server => {
+            for y in [2.0, 6.5, 11.0] {
+                c.rect(2.0, y, 14.0, y + 3.5, 0.8, 1.2);
+                c.disc(11.5, y + 1.75, 0.8, color);
+            }
+        }
+        Icon::Antenna => {
+            c.line(&[(8.0, 6.0), (8.0, 14.5)], 1.4);
+            c.disc(8.0, 5.5, 1.5, color);
+            c.arc(8.0, 5.5, 3.5, 200.0, 340.0, 1.2);
+            c.arc(8.0, 5.5, 6.0, 205.0, 335.0, 1.2);
+        }
+        Icon::Key => {
+            c.circle(5.0, 8.0, 3.2, 1.4);
+            c.line(&[(8.2, 8.0), (14.5, 8.0)], 1.4);
+            c.line(&[(12.5, 8.0), (12.5, 11.0)], 1.4);
+            c.line(&[(10.5, 8.0), (10.5, 10.5)], 1.4);
+        }
+        Icon::Image => {
+            c.rect(1.5, 2.5, 14.5, 13.5, 1.0, 1.3);
+            c.fill(&[(3.0, 12.0), (7.0, 7.0), (10.0, 10.0), (11.5, 8.5), (13.5, 12.0)], color);
+            c.disc(11.0, 5.5, 1.3, color);
+        }
+        Icon::Timer | Icon::Clock => {
+            c.circle(8.0, 8.5, 6.0, 1.4);
+            c.line(&[(8.0, 8.5), (8.0, 5.0)], 1.4);
+            c.line(&[(8.0, 8.5), (10.8, 10.0)], 1.4);
+            if icon == Icon::Timer {
+                c.line(&[(6.5, 1.0), (9.5, 1.0)], 1.4);
+            }
+        }
+        Icon::Sky => {
+            c.arc(8.0, 12.0, 6.5, 180.0, 360.0, 1.4);
+            c.line(&[(1.0, 12.0), (15.0, 12.0)], 1.4);
+            c.disc(8.0, 9.5, 2.2, Color32::from_rgb(250, 208, 80));
+        }
+        Icon::Cloud => {
+            c.disc(5.5, 9.5, 3.2, color);
+            c.disc(9.0, 7.5, 4.0, color);
+            c.disc(12.0, 10.0, 2.8, color);
+            c.rect_fill(3.0, 9.5, 13.5, 12.8, 1.5, color);
+        }
+        Icon::Fog => {
+            for (y, x0, x1) in [(4.0, 3.0, 13.0), (7.0, 1.5, 11.5), (10.0, 4.5, 14.5), (13.0, 2.5, 12.0)] {
+                c.line(&[(x0, y), (x1, y)], 1.5);
+            }
+        }
+        Icon::Film => {
+            c.rect(2.0, 2.0, 14.0, 14.0, 1.0, 1.3);
+            c.line(&[(5.0, 2.0), (5.0, 14.0)], 1.1);
+            c.line(&[(11.0, 2.0), (11.0, 14.0)], 1.1);
+            for y in [4.5, 8.0, 11.5] {
+                c.disc(3.5, y, 0.6, color);
+                c.disc(12.5, y, 0.6, color);
+            }
+        }
+        Icon::Sliders => {
+            for (x, knob) in [(4.0, 10.0), (8.0, 5.0), (12.0, 9.0)] {
+                c.line(&[(x, 2.0), (x, 14.0)], 1.2);
+                c.rect_fill(x - 1.8, knob - 1.2, x + 1.8, knob + 1.2, 0.5, color);
+            }
+        }
+        Icon::Game => {
+            c.rect_fill(1.5, 5.0, 14.5, 12.0, 3.0, shade(color, 0.7));
+            c.line(&[(4.0, 8.5), (7.0, 8.5)], 1.3);
+            c.line(&[(5.5, 7.0), (5.5, 10.0)], 1.3);
+            c.disc(10.5, 7.8, 0.9, color);
+            c.disc(12.0, 9.5, 0.9, color);
+        }
+        Icon::Shared => {
+            c.circle(4.0, 8.0, 2.2, 1.3);
+            c.circle(12.0, 4.0, 2.2, 1.3);
+            c.circle(12.0, 12.0, 2.2, 1.3);
+            c.line(&[(6.0, 7.0), (10.0, 5.0)], 1.2);
+            c.line(&[(6.0, 9.0), (10.0, 11.0)], 1.2);
+        }
+        Icon::Mesh => {
+            let outer = [(8.0, 1.5), (14.0, 5.0), (14.0, 11.0), (8.0, 14.5), (2.0, 11.0), (2.0, 5.0)];
+            c.fill(&outer, shade(color, 0.45));
+            c.closed(&outer, 1.2);
+            for corner in [(8.0, 1.5), (14.0, 11.0), (2.0, 11.0)] {
+                c.line(&[(8.0, 8.0), corner], 1.0);
+            }
+            c.line(&[(2.0, 5.0), (14.0, 5.0)], 0.9);
+            c.disc(8.0, 8.0, 1.0, color);
+        }
+        Icon::Model => {
+            for (x0, y0, x1, y1) in [(1.5, 1.5, 4.5, 1.5), (1.5, 1.5, 1.5, 4.5), (14.5, 1.5, 11.5, 1.5), (14.5, 1.5, 14.5, 4.5), (1.5, 14.5, 4.5, 14.5), (1.5, 14.5, 1.5, 11.5), (14.5, 14.5, 11.5, 14.5), (14.5, 14.5, 14.5, 11.5)] {
+                c.line(&[(x0, y0), (x1, y1)], 1.2);
+            }
+            c.rect_fill(4.0, 7.5, 8.5, 12.0, 0.8, color);
+            c.rect_fill(9.0, 8.5, 12.0, 12.0, 0.8, shade(color, 0.75));
+            c.disc(9.5, 5.5, 2.2, shade(color, 1.2));
+        }
+        Icon::Highlight => {
+            c.rect(1.5, 1.5, 14.5, 14.5, 2.5, 1.6);
+            c.rect_fill(4.5, 4.5, 11.5, 11.5, 1.0, shade(color, 0.55));
+            c.rect(4.5, 4.5, 11.5, 11.5, 1.0, 1.0);
+        }
+        Icon::Animation => {
+            c.line(&[(1.5, 11.0), (14.5, 11.0)], 1.2);
+            for (x, y) in [(3.5, 11.0), (8.0, 11.0), (12.5, 11.0)] {
+                c.fill(&[(x, y - 2.2), (x + 2.2, y), (x, y + 2.2), (x - 2.2, y)], color);
+            }
+            c.line(&[(3.5, 6.0), (6.0, 3.0), (9.5, 6.5), (12.5, 2.5)], 1.3);
+        }
+        Icon::Rig => {
+            c.disc(8.0, 3.0, 1.8, color);
+            c.line(&[(8.0, 5.0), (8.0, 10.0)], 1.5);
+            c.line(&[(3.5, 8.5), (8.0, 6.0), (12.5, 8.5)], 1.4);
+            c.line(&[(5.0, 14.5), (8.0, 10.0), (11.0, 14.5)], 1.4);
+            for (x, y) in [(8.0, 6.0), (8.0, 10.0)] {
+                c.disc(x, y, 1.0, shade(color, 1.3));
+            }
+        }
+        Icon::Animator => {
+            c.circle(8.0, 8.0, 6.3, 1.3);
+            c.fill(&[(6.3, 4.8), (11.5, 8.0), (6.3, 11.2)], color);
+        }
+        Icon::Bone => {
+            c.line(&[(4.5, 11.5), (11.5, 4.5)], 2.2);
+            for (x, y) in [(2.8, 11.2), (4.8, 13.2), (11.2, 2.8), (13.2, 4.8)] {
+                c.disc(x, y, 1.9, color);
+            }
+        }
+        Icon::Memory => {
+            c.rect_fill(3.5, 3.5, 12.5, 12.5, 1.2, shade(color, 0.45));
+            c.rect(3.5, 3.5, 12.5, 12.5, 1.2, 1.2);
+            for offset in [5.5, 8.0, 10.5] {
+                c.line(&[(offset, 1.0), (offset, 3.5)], 1.1);
+                c.line(&[(offset, 12.5), (offset, 15.0)], 1.1);
+                c.line(&[(1.0, offset), (3.5, offset)], 1.1);
+                c.line(&[(12.5, offset), (15.0, offset)], 1.1);
+            }
+            c.rect_fill(6.0, 6.0, 10.0, 10.0, 0.6, color);
+        }
+        Icon::Input => {
+            c.rect(4.0, 1.5, 12.0, 14.5, 4.0, 1.3);
+            c.line(&[(8.0, 1.5), (8.0, 6.5)], 1.2);
+            c.line(&[(4.2, 6.5), (11.8, 6.5)], 1.2);
+            c.rect_fill(6.9, 3.0, 9.1, 5.2, 1.0, color);
+        }
+        Icon::Tween => {
+            c.line(&[(1.5, 14.5), (14.5, 14.5)], 1.0);
+            c.line(&[(1.5, 14.5), (1.5, 1.5)], 1.0);
+            let points: Vec<(f32, f32)> = (0..=16)
+                .map(|step| {
+                    let t = step as f32 / 16.0;
+                    let eased = t * t * (3.0 - 2.0 * t);
+                    (2.5 + t * 11.0, 13.0 - eased * 10.5)
+                })
+                .collect();
+            c.line(&points, 1.4);
+            c.disc(13.5, 2.5, 1.4, color);
+        }
+        Icon::Wire => {
+            let points: Vec<(f32, f32)> = (0..=20)
+                .map(|step| {
+                    let t = step as f32 / 20.0;
+                    (3.0 + t * 10.0, 8.0 + (t * std::f32::consts::TAU).sin() * 3.5)
+                })
+                .collect();
+            c.line(&points, 1.5);
+            c.disc(2.5, 8.0, 2.0, color);
+            c.disc(13.5, 8.0, 2.0, color);
+        }
+        Icon::Generic => {
+            c.rect(2.5, 2.5, 13.5, 13.5, 2.0, 1.4);
+            c.disc(8.0, 8.0, 2.0, color);
+        }
+        Icon::Extension => {
+            c.rect(2.5, 5.5, 11.0, 14.0, 1.5, 1.4);
+            c.disc(6.75, 4.0, 2.1, color);
+            c.disc(12.6, 9.75, 2.1, color);
+            c.disc(6.75, 9.75, 1.3, color);
+        }
+        Icon::GuiFrame => {
+            c.rect(2.0, 3.5, 14.0, 12.5, 1.0, 1.4);
+            c.rect_fill(4.0, 5.5, 9.0, 10.5, 0.8, shade(color, 0.6));
+        }
+        Icon::GuiText => {
+            c.line(&[(3.5, 3.5), (12.5, 3.5)], 1.6);
+            c.line(&[(8.0, 3.5), (8.0, 13.0)], 1.6);
+            c.line(&[(6.0, 13.0), (10.0, 13.0)], 1.2);
+        }
+        Icon::GuiScroll => {
+            c.rect(2.0, 2.5, 14.0, 13.5, 1.0, 1.3);
+            c.rect_fill(11.0, 4.0, 12.8, 8.5, 0.8, color);
+            c.line(&[(4.0, 5.5), (9.0, 5.5)], 1.1);
+            c.line(&[(4.0, 8.0), (9.0, 8.0)], 1.1);
+            c.line(&[(4.0, 10.5), (9.0, 10.5)], 1.1);
+        }
+        Icon::GuiBillboard => {
+            c.rect(2.0, 2.0, 14.0, 9.0, 1.0, 1.3);
+            c.line(&[(8.0, 9.0), (8.0, 14.5)], 1.4);
+            c.line(&[(5.5, 14.5), (10.5, 14.5)], 1.2);
+        }
+        Icon::GuiSurface => {
+            c.closed(&[(2.0, 5.0), (8.0, 2.0), (14.0, 5.0), (14.0, 11.5), (8.0, 14.5), (2.0, 11.5)], 1.2);
+            c.fill(&[(8.0, 8.0), (14.0, 5.0), (14.0, 11.5), (8.0, 14.5)], shade(color, 0.7));
+        }
+        Icon::GuiCanvas => {
+            c.rect(4.5, 2.0, 14.0, 10.0, 1.0, 1.2);
+            c.rect_fill(2.0, 6.0, 11.5, 14.0, 1.0, shade(color, 0.7));
+        }
+        Icon::GuiViewport => {
+            c.rect(1.5, 2.5, 14.5, 13.5, 1.0, 1.3);
+            c.closed(&[(5.0, 6.5), (8.0, 5.0), (11.0, 6.5), (11.0, 10.0), (8.0, 11.5), (5.0, 10.0)], 1.1);
+        }
+        Icon::GuiList => {
+            for y in [4.0, 8.0, 12.0] {
+                c.disc(3.5, y, 1.1, color);
+                c.line(&[(6.0, y), (13.5, y)], 1.4);
+            }
+        }
+        Icon::GuiGrid => {
+            for (x, y) in [(2.5, 2.5), (9.0, 2.5), (2.5, 9.0), (9.0, 9.0)] {
+                c.rect_fill(x, y, x + 4.5, y + 4.5, 0.8, color);
+            }
+        }
+        Icon::GuiStroke => {
+            c.rect(2.5, 2.5, 13.5, 13.5, 2.5, 2.2);
+        }
+        Icon::GuiCorner => {
+            c.arc(13.0, 13.0, 10.0, 180.0, 270.0, 1.8);
+        }
+        Icon::GuiGradient => {
+            for (index, x) in [3.0, 6.0, 9.0, 12.0].into_iter().enumerate() {
+                c.rect_fill(x - 1.5, 3.0, x + 1.5, 13.0, 0.0, shade(color, 1.0 - index as f32 * 0.22));
+            }
+        }
+        Icon::GuiPadding => {
+            c.rect(1.5, 1.5, 14.5, 14.5, 1.0, 1.0);
+            c.rect_fill(4.5, 4.5, 11.5, 11.5, 0.8, shade(color, 0.7));
+        }
+        Icon::GuiConstraint => {
+            c.rect(3.0, 3.0, 13.0, 13.0, 0.5, 1.1);
+            c.arrow_head((14.5, 14.5), (1.0, 1.0), 3.0);
+            c.arrow_head((1.5, 1.5), (-1.0, -1.0), 3.0);
+        }
+        Icon::GuiSink | Icon::Detector => {
+            c.fill(&[(4.0, 2.0), (12.0, 9.5), (8.5, 10.0), (10.5, 14.0), (8.8, 14.8), (6.8, 10.8), (4.0, 13.0)], color);
+            if icon == Icon::Detector {
+                c.circle(4.0, 2.0, 2.0, 1.0);
+            }
+        }
+    }
+}
+
+pub fn for_class(class_name: &str) -> Icon {
+    known(class_name).unwrap_or_else(|| inherited(class_name))
+}
+
+fn inherited(class_name: &str) -> Icon {
+    if let Some(icon) = shade_core::instance::class_registry().get(class_name).and_then(|class| class.ancestry().skip(1).find_map(|ancestor| known(ancestor.name))) {
+        return icon;
+    }
+    if shade_core::extension::is_extension_class(class_name) { Icon::Extension } else { Icon::Generic }
+}
+
+fn known(class_name: &str) -> Option<Icon> {
+    Some(match class_name {
+        "Part" | "BasePart" => Icon::Block,
+        "Union" => Icon::Union,
+        "Material" => Icon::Material,
+        "Weld" => Icon::Weld,
+        "Folder" => Icon::Folder,
+        "SyncFolder" => Icon::SyncFolder,
+        "FileDirectory" => Icon::FolderOpen,
+        "FileAsset" => Icon::File,
+        "Camera" => Icon::Camera,
+        "Script" => Icon::Script,
+        "ModuleScript" => Icon::Module,
+        "Workspace" => Icon::Globe,
+        "FileStorage" => Icon::Drive,
+        "RenderedStorage" => Icon::Storage,
+        "GameUI" => Icon::GameUi,
+        "GameScriptService" => Icon::Gear,
+        "GameModuleService" => Icon::ModuleLibrary,
+        "LightingService" => Icon::Bulb,
+        "SoundService" => Icon::Speaker,
+        "LoadingService" => Icon::Hourglass,
+        "ServerScriptService" => Icon::ServerScripts,
+        "NetworkingService" => Icon::Antenna,
+        "EnvironmentService" => Icon::Key,
+        "AssetService" => Icon::Image,
+        "RunService" => Icon::Timer,
+        "Skybox" => Icon::Sky,
+        "TimeOfDay" => Icon::Clock,
+        "Clouds" => Icon::Cloud,
+        "Atmosphere" | "EffectMedium" | "EffectMedium2D" => Icon::Fog,
+        "PostProcessing" => Icon::Film,
+        "LightManager" => Icon::Sliders,
+        "PointLight" | "Light" => Icon::PointLight,
+        "SpotLight" => Icon::SpotLight,
+        "SurfaceLight" => Icon::SurfaceLight,
+        "PartLight" => Icon::PartLight,
+        "DataModel" => Icon::Game,
+        "MeshPart" => Icon::Mesh,
+        "Model" => Icon::Model,
+        "Highlight" => Icon::Highlight,
+        "Animation" => Icon::Animation,
+        "AnimationController" => Icon::Rig,
+        "Animator" => Icon::Animator,
+        "Bone" => Icon::Bone,
+        "MemoryService" => Icon::Memory,
+        "UserInputService" => Icon::Input,
+        "TweenService" => Icon::Tween,
+        "BaseScript" => Icon::Script,
+        "Sound" | "SoundOutput" | "WiredSound" => Icon::Speaker,
+        "SoundEmitter" => Icon::Antenna,
+        "Wire" => Icon::Wire,
+        "Texture" => Icon::Image,
+        "ScreenGui" | "LayerCollector" | "GuiBase2d" => Icon::Window,
+        "Frame" | "GuiObject" => Icon::GuiFrame,
+        "TextLabel" => Icon::GuiText,
+        "ImageLabel" => Icon::Image,
+        "ScrollingFrame" => Icon::GuiScroll,
+        "BillboardGui" => Icon::GuiBillboard,
+        "SurfaceGui" => Icon::GuiSurface,
+        "CanvasGroup" => Icon::GuiCanvas,
+        "ViewportFrame" => Icon::GuiViewport,
+        "UIListLayout" | "UILayout" => Icon::GuiList,
+        "UIGridLayout" => Icon::GuiGrid,
+        "UIStroke" => Icon::GuiStroke,
+        "UICorner" => Icon::GuiCorner,
+        "UIGradient" => Icon::GuiGradient,
+        "UIPadding" | "UIScale" => Icon::GuiPadding,
+        "UISizeConstraint" | "UIAspectRatioConstraint" | "UITextSizeConstraint" | "UIComponent" => Icon::GuiConstraint,
+        "UISink" => Icon::GuiSink,
+        "InputSinkDetector" => Icon::Detector,
+        "SoundModifier" | "SoundEqualizer" | "SoundLowPass" | "SoundHighPass" | "SoundEcho" | "SoundReverb" | "SoundDistortion" | "SoundGain"
+        | "SoundPitch" | "SoundTremolo" | "SoundChorus" | "SoundPan" | "SoundCompressor" => Icon::Sliders,
+        _ => return None,
+    })
+}
+
+pub fn for_instance(instance: &Instance) -> Icon {
+    if let Some(part) = Part::cast(instance) {
+        return match part.shape() {
+            PartShape::Block => Icon::Block,
+            PartShape::Ball => Icon::Ball,
+            PartShape::Cylinder => Icon::Cylinder,
+            PartShape::Wedge => Icon::Wedge,
+        };
+    }
+    if instance.is_data_model() && instance.name() == shade_core::instance::game::SHARED_NAME {
+        return Icon::Shared;
+    }
+    for_class(instance.class_name())
+}
+
+pub fn color_for(ui: &egui::Ui, icon: Icon) -> Color32 {
+    tint(icon).unwrap_or_else(|| ui.visuals().text_color())
+}
+
+pub fn icon(ui: &mut egui::Ui, icon: Icon, size: f32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let color = color_for(ui, icon);
+    paint(ui.painter(), rect, icon, color);
+    response
+}
+
+pub fn icon_button(ui: &mut egui::Ui, icon: Icon, size: f32, hint: &str, enabled: bool) -> egui::Response {
+    let padding = 6.0;
+    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(size + padding * 2.0, size + padding * 2.0), sense);
+    let visuals = if enabled { ui.style().interact(&response).clone() } else { ui.visuals().widgets.noninteractive.clone() };
+    ui.painter().rect_filled(rect, 5.0, visuals.weak_bg_fill);
+    let color = if enabled { visuals.text_color() } else { ui.visuals().weak_text_color() };
+    paint(ui.painter(), rect.shrink(padding), icon, color);
+    response.on_hover_text(hint)
+}

@@ -1,0 +1,310 @@
+[
+  {
+    "title": "Start",
+    "pages": [
+      {
+        "path": "index",
+        "title": "Home"
+      },
+      {
+        "path": "getting-started",
+        "title": "Getting started"
+      },
+      {
+        "path": "project-files",
+        "title": "Project files"
+      },
+      {
+        "path": "studio",
+        "title": "Studio"
+      }
+    ]
+  },
+  {
+    "title": "Guides",
+    "pages": [
+      {
+        "path": "engine",
+        "title": "Engine overview"
+      },
+      {
+        "path": "server",
+        "title": "Server-side code"
+      },
+      {
+        "path": "shaders",
+        "title": "Shaders"
+      },
+      {
+        "path": "plugins",
+        "title": "Studio plugins"
+      },
+      {
+        "path": "lsp",
+        "title": "Luau LSP"
+      },
+      {
+        "path": "ipc",
+        "title": "Studio IPC"
+      },
+      {
+        "path": "types",
+        "title": "Generated types"
+      },
+      {
+        "path": "models",
+        "title": "Importing and exporting models"
+      },
+      {
+        "path": "building",
+        "title": "Building games"
+      },
+      {
+        "path": "hosting",
+        "title": "Hosting builds (C#, JS, Python)"
+      },
+      {
+        "path": "extensions",
+        "title": "Extension hooks"
+      }
+    ]
+  },
+  {
+    "title": "Scripting basics",
+    "pages": [
+      {
+        "path": "api/globals",
+        "title": "Globals"
+      },
+      {
+        "path": "api/datatypes",
+        "title": "Datatypes"
+      },
+      {
+        "path": "api/signals",
+        "title": "Signals"
+      },
+      {
+        "path": "api/enums",
+        "title": "Enums"
+      }
+    ]
+  },
+  {
+    "title": "Instances",
+    "pages": [
+      {
+        "path": "api/instance",
+        "title": "Instance basics"
+      },
+      {
+        "path": "api/world",
+        "title": "Parts and world"
+      },
+      {
+        "path": "api/lighting",
+        "title": "Lighting"
+      },
+      {
+        "path": "api/animation",
+        "title": "Animation"
+      },
+      {
+        "path": "api/scripts",
+        "title": "Scripts"
+      },
+      {
+        "path": "api/behaviours",
+        "title": "Exposed fields and behaviours"
+      },
+      {
+        "path": "api/sound",
+        "title": "Sound"
+      },
+      {
+        "path": "api/voxels",
+        "title": "Voxels"
+      },
+      {
+        "path": "api/editable",
+        "title": "Editable meshes and images"
+      }
+    ]
+  },
+  {
+    "title": "GUI",
+    "pages": [
+      {
+        "path": "api/gui",
+        "title": "GUI layers"
+      },
+      {
+        "path": "api/gui-objects",
+        "title": "GUI objects"
+      },
+      {
+        "path": "api/gui-modifiers",
+        "title": "GUI modifiers and UISink"
+      }
+    ]
+  },
+  {
+    "title": "Services",
+    "pages": [
+      {
+        "path": "api/services",
+        "title": "All services"
+      },
+      {
+        "path": "api/services/Workspace",
+        "title": "Workspace"
+      },
+      {
+        "path": "api/services/GameUI",
+        "title": "GameUI"
+      },
+      {
+        "path": "api/services/RunService",
+        "title": "RunService"
+      },
+      {
+        "path": "api/services/UserInputService",
+        "title": "UserInputService"
+      },
+      {
+        "path": "api/services/AssetService",
+        "title": "AssetService"
+      },
+      {
+        "path": "api/services/TweenService",
+        "title": "TweenService"
+      },
+      {
+        "path": "api/services/SoundService",
+        "title": "SoundService"
+      },
+      {
+        "path": "api/services/LightingService",
+        "title": "LightingService"
+      },
+      {
+        "path": "api/services/PhysicsService",
+        "title": "PhysicsService"
+      },
+      {
+        "path": "api/services/DebrisService",
+        "title": "DebrisService"
+      },
+      {
+        "path": "api/services/CollectionService",
+        "title": "CollectionService"
+      },
+      {
+        "path": "api/services/BuildService",
+        "title": "BuildService"
+      },
+      {
+        "path": "api/services/VoxelService",
+        "title": "VoxelService"
+      },
+      {
+        "path": "api/services/SceneService",
+        "title": "SceneService"
+      },
+      {
+        "path": "api/services/MemoryService",
+        "title": "MemoryService"
+      },
+      {
+        "path": "api/services/DataStoreService",
+        "title": "DataStoreService"
+      },
+      {
+        "path": "api/services/LoadingService",
+        "title": "LoadingService"
+      },
+      {
+        "path": "api/services/PopupService",
+        "title": "PopupService"
+      },
+      {
+        "path": "api/services/MessagingService",
+        "title": "MessagingService"
+      },
+      {
+        "path": "api/services/NetworkingService",
+        "title": "NetworkingService"
+      },
+      {
+        "path": "api/services/EnvironmentService",
+        "title": "EnvironmentService"
+      },
+      {
+        "path": "api/services/FileStorage",
+        "title": "FileStorage"
+      },
+      {
+        "path": "api/services/RenderedStorage",
+        "title": "RenderedStorage"
+      },
+      {
+        "path": "api/services/GameScriptService",
+        "title": "GameScriptService"
+      },
+      {
+        "path": "api/services/GameModuleService",
+        "title": "GameModuleService"
+      },
+      {
+        "path": "api/services/ServerScriptService",
+        "title": "ServerScriptService"
+      },
+      {
+        "path": "api/services/SelectionService",
+        "title": "SelectionService"
+      },
+      {
+        "path": "api/services/PluginGUI",
+        "title": "PluginGUI"
+      }
+    ]
+  },
+  {
+    "title": "For developers",
+    "pages": [
+      {
+        "path": "dev/index",
+        "title": "Overview"
+      },
+      {
+        "path": "dev/inheritance",
+        "title": "Class inheritance"
+      },
+      {
+        "path": "dev/adding-a-class",
+        "title": "Adding a class"
+      },
+      {
+        "path": "dev/scripting-internals",
+        "title": "Scripting internals"
+      },
+      {
+        "path": "dev/rendering",
+        "title": "Rendering and frame order"
+      },
+      {
+        "path": "dev/testing",
+        "title": "Testing"
+      }
+    ]
+  },
+  {
+    "title": "About",
+    "pages": [
+      {
+        "path": "ai",
+        "title": "AI use"
+      }
+    ]
+  }
+]
