@@ -148,7 +148,39 @@ rock.Anchored = true
 rock.Parent = workspace
 ```
 
-It adds no methods or events.
+### Methods
+
+#### GetTriangles
+
+`GetTriangles(meshSpace: boolean?): { MeshTriangle }`
+
+Returns every triangle of the mesh as a `MeshTriangle`: `{ A: Vector3, B: Vector3, C: Vector3, Normal: Vector3 }`. It works on any MeshPart, including an [EditableMesh](editable.md#editablemesh) (its latest edits included).
+
+- Positions are in world space: the mesh is stretched to `Size` and placed at `CFrame`, exactly as it is drawn and collides.
+- `A`, `B`, `C` keep the mesh's winding. `Normal` is the unit face normal of that winding, pointing out of the front side (where `A`, `B`, `C` go counter-clockwise). A triangle with no area has a zero `Normal`.
+- Pass `true` for mesh space instead: the mesh's own vertex positions before `Size` and `CFrame`, the space `EditableMesh:GetPosition` and `RaycastLocal` use.
+- A MeshPart without a `MeshId` returns an empty table.
+
+It yields while the mesh file loads, if it isn't loaded yet, and while the triangles are gathered on a background thread. It does not change the part: a MeshPart whose `MeshSize` isn't filled in yet and whose `Size` is still the default uses the mesh's own size, the size drawing the part will give it. The table is a copy; it doesn't follow later moves or edits.
+
+```lua
+local island = workspace.Island
+local up = 0
+local centers = {}
+for _, triangle in island:GetTriangles() do
+	if triangle.Normal.Y > 0.7 then
+		up += 1
+	end
+	table.insert(centers, (triangle.A + triangle.B + triangle.C) / 3)
+end
+print(`{up} of {#centers} triangles face up`)
+```
+
+#### ToEditable
+
+`ToEditable(): EditableMesh`
+
+Returns an editable copy. See [MeshPart:ToEditable](editable.md#meshparttoeditable).
 
 ## Union
 

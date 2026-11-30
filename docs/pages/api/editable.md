@@ -66,6 +66,8 @@ A triangle's front face is the side where `a`, `b`, `c` go counter-clockwise.
 
 Returns a new EditableMesh with a copy of the MeshPart's geometry and properties. It is not parented. It yields while the copy is made, and while the mesh file loads if it isn't loaded yet.
 
+To only read the faces, without making a copy, use [MeshPart:GetTriangles](world.md#gettriangles): it returns each triangle's corners and normal in world space.
+
 ```lua
 local editable = workspace.Statue:ToEditable()
 for _, vertex in editable:GetVertices() do

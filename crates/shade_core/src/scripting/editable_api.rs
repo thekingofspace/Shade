@@ -2,12 +2,12 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use bevy::math::{Vec2, Vec3};
-use mlua::{Function, Lua, Thread, Value};
+use mlua::{Function, Lua, MultiValue, Table, Thread, Value};
 use parking_lot::Mutex;
 
 use super::runtime_handle;
 use super::scheduler::ResumeArgs;
-use crate::datatypes::{Color3, Vector2, Vector3};
+use crate::datatypes::{CFrame, Color3, Vector2, Vector3};
 use crate::editable::image::{Combine, Pixels};
 use crate::editable::mesh::Geometry;
 use crate::enums::{ImageCombineType, ShadeEnum};
@@ -28,6 +28,13 @@ pub fn flush_meshes() {
             crate::editable::mesh::commit(&instance);
         }
     }
+}
+
+fn take_pending(instance: &Instance) -> bool {
+    let mut dirty = DIRTY.lock();
+    let before = dirty.len();
+    dirty.retain(|weak| weak.upgrade().is_none_or(|other| other.ptr_id() != instance.ptr_id()));
+    dirty.len() != before
 }
 
 fn touch(instance: &Instance) {
@@ -188,7 +195,77 @@ fn editable_from_mesh(source: &Instance, geometry: Geometry) -> Instance {
     editable
 }
 
+fn triangles_of(data: &crate::mesh::MeshData, placement: Option<(CFrame, Vec3)>) -> Vec<[Vec3; 4]> {
+    let (cframe, scale) = placement.unwrap_or((CFrame::IDENTITY, Vec3::ONE));
+    let corner = |index: u32| data.positions.get(index as usize).map(|position| Vec3::from_array(*position) * scale);
+    data.indices
+        .chunks_exact(3)
+        .filter_map(|triangle| {
+            let [a, b, c] = [corner(triangle[0])?, corner(triangle[1])?, corner(triangle[2])?];
+            let place = |point: Vec3| cframe.position + cframe.rotation * point;
+            Some([place(a), place(b), place(c), (cframe.rotation * (b - a).cross(c - a)).normalize_or_zero()])
+        })
+        .collect()
+}
+
+fn mesh_triangles(this: &Instance, pending: bool, root: Option<&crate::vfs::Vfs>, mesh_space: bool) -> Result<Vec<[Vec3; 4]>, String> {
+    if this.is_a("EditableMesh") {
+        crate::editable::mesh::geometry(this);
+        if pending {
+            crate::editable::mesh::commit(this);
+        }
+    }
+    let mesh_id = this.with_state(|state: &BasePartState| state.mesh_id.clone()).unwrap_or_default();
+    let data = crate::mesh::registered_mesh(&mesh_id)
+        .or_else(|| {
+            let (path, name) = crate::mesh::split_mesh_id(&mesh_id);
+            crate::mesh::load_blocking(&root?.absolute(path)).ok().and_then(|model| crate::mesh::resolve_mesh(&model, name))
+        })
+        .ok_or_else(|| format!("could not load the mesh {mesh_id}"))?;
+    let native = data.size;
+    let placement = this
+        .with_state(|state: &BasePartState| {
+            let natural = state.mesh_size == Vector3::ZERO && state.size == BasePartState::default().size;
+            let size = if natural { native } else { state.size.to_vec3() };
+            (state.cframe, size / native.max(Vec3::splat(1e-4)))
+        })
+        .unwrap_or((CFrame::IDENTITY, Vec3::ONE));
+    Ok(triangles_of(&data, (!mesh_space).then_some(placement)))
+}
+
+fn triangle_list(lua: &Lua, triangles: Vec<[Vec3; 4]>) -> mlua::Result<Table> {
+    let list = lua.create_table_with_capacity(triangles.len(), 0)?;
+    for [a, b, c, normal] in triangles {
+        let entry = lua.create_table_with_capacity(0, 4)?;
+        entry.raw_set("A", v3(a))?;
+        entry.raw_set("B", v3(b))?;
+        entry.raw_set("C", v3(c))?;
+        entry.raw_set("Normal", v3(normal))?;
+        list.raw_push(entry)?;
+    }
+    Ok(list)
+}
+
 pub fn mesh_part_methods(lua: &Lua, wrap_yielding: &Function) -> mlua::Result<Vec<(&'static str, Function)>> {
+    let get_triangles = lua.create_function(|lua, (thread, this, mesh_space): (Thread, Instance, Option<bool>)| {
+        let editable = this.is_a("EditableMesh");
+        let mesh_id = this.with_state(|state: &BasePartState| state.mesh_id.clone()).unwrap_or_default();
+        if !editable && mesh_id.is_empty() {
+            return Ok((true, Some(lua.create_table()?)));
+        }
+        let pending = editable && take_pending(&this);
+        let root = if editable { None } else { Some(super::asset_api::asset_root(lua)?) };
+        let remote = runtime_handle(lua)?.scheduler.remote();
+        let mesh_space = mesh_space.unwrap_or(false);
+        crate::tasks::spawn_blocking(move || {
+            let args = match mesh_triangles(&this, pending, root.as_ref(), mesh_space) {
+                Ok(triangles) => ResumeArgs::success(ResumeArgs::Callback(Box::new(move |lua| Ok(MultiValue::from_vec(vec![Value::Table(triangle_list(lua, triangles)?)]))))),
+                Err(message) => ResumeArgs::Failure(message),
+            };
+            remote.resume(thread, args);
+        });
+        Ok((false, None))
+    })?;
     let to_editable = lua.create_function(|lua, (thread, this): (Thread, Instance)| {
         let mesh_id = this.with_state(|state: &BasePartState| state.mesh_id.clone()).unwrap_or_default();
         if this.class_name() != "EditableMesh" && mesh_id.is_empty() {
@@ -218,7 +295,7 @@ pub fn mesh_part_methods(lua: &Lua, wrap_yielding: &Function) -> mlua::Result<Ve
         });
         Ok((false, None))
     })?;
-    Ok(vec![("ToEditable", wrap_yielding.call(to_editable)?)])
+    Ok(vec![("ToEditable", wrap_yielding.call(to_editable)?), ("GetTriangles", wrap_yielding.call(get_triangles)?)])
 }
 
 fn combine_of(value: Option<Value>) -> mlua::Result<Combine> {
@@ -474,8 +551,18 @@ function GetCenter(self): Vector3
 function ToMesh(self): MeshPart
 "#);
 
+crate::luau_types!(crate::typedefs::TypeSection::Declarations, 52, r#"
+export type MeshTriangle = {
+    A: Vector3,
+    B: Vector3,
+    C: Vector3,
+    Normal: Vector3,
+}
+"#);
+
 crate::luau_types!(crate::typedefs::TypeSection::ClassMembers("MeshPart"), 0, r#"
 function ToEditable(self): EditableMesh
+function GetTriangles(self, meshSpace: boolean?): { MeshTriangle }
 "#);
 
 crate::luau_types!(crate::typedefs::TypeSection::ClassMembers("ImageLabel"), 0, r#"
