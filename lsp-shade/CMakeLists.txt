@@ -199,6 +199,9 @@ set(EXTERN_INCLUDES extern/json/include extern/glob/include extern/argparse/incl
 
 target_compile_features(Luau.LanguageServer PUBLIC cxx_std_17)
 target_compile_options(Luau.LanguageServer PRIVATE ${LUAU_LSP_OPTIONS})
+if(MINGW)
+    set_source_files_properties(src/JsonTomlSyntaxParser.cpp PROPERTIES COMPILE_OPTIONS "-include;intrin.h")
+endif()
 target_compile_definitions(Luau.LanguageServer PUBLIC
     LSP_VERSION="${LSP_VERSION}"
     LSP_NAME="${LSP_NAME}"
