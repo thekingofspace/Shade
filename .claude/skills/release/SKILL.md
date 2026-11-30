@@ -13,7 +13,7 @@ A release has three downloads:
 | `shade-<version>-windows-x64.zip` | the same programs as `.exe` |
 | `luau-lsp-shade-<version>.vsix` | the VS Code extension, with the server for both platforms |
 
-Plus `SHA256SUMS`. No changelog is needed.
+Plus `SHA256SUMS`. No changelog is needed. The one-line installers in `install/` download these files by name from the latest release, so keep the names.
 
 This guide assumes you have push rights to the repository and `gh` is logged in
 (`gh auth status`). Do not push code, tags or releases unless the user asked for

@@ -139,12 +139,21 @@ impl StudioSettings {
         static BUILT_IN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
         BUILT_IN
             .get_or_init(|| {
+                if let Some(installed) = installed_source() {
+                    return installed;
+                }
                 let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
                 let root = manifest.parent().and_then(Path::parent).map(Path::to_path_buf).unwrap_or(manifest);
                 root.canonicalize().unwrap_or(root)
             })
             .clone()
     }
+}
+
+fn installed_source() -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let bin = executable.parent()?;
+    [bin.join("source"), bin.parent()?.join("source")].into_iter().find(|candidate| candidate.join("crates").join("shade_core").join("Cargo.toml").is_file())
 }
 
 pub fn describe_age(opened: u64) -> String {

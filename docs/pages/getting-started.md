@@ -1,14 +1,76 @@
 # Getting started
 
-This page shows how to build Shade Studio from source, open a project, write a first Script and ModuleScript, and run them with Play.
+This page shows how to install Shade Studio (or build it from source), open a project, write a first Script and ModuleScript, and run them with Play.
 
-## What you need
+## Install
+
+Run one command. It downloads the latest release from [GitHub](https://github.com/thekingofspace/Shade/releases), plus the engine source at the same version (with git when it is installed; Studio compiles games from it), and adds Shade Studio to your desktop and app menu.
+
+On Linux, in a terminal:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/thekingofspace/Shade/master/install/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/thekingofspace/Shade/master/install/install.ps1 | iex
+```
+
+On Linux, Shade Studio appears in the app menu and on the desktop, and the `shade-studio` command opens it from a terminal. On Windows, it appears in the Start menu and on the desktop. To pin it to the dock, taskbar or Start, right-click it there and choose pin.
+
+### Update
+
+Close Shade Studio and run the same command again. It replaces the programs and the engine source with the latest release and keeps your projects and settings.
+
+On Linux:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/thekingofspace/Shade/master/install/install.sh | sh
+```
+
+On Windows:
+
+```powershell
+irm https://raw.githubusercontent.com/thekingofspace/Shade/master/install/install.ps1 | iex
+```
+
+### Where it goes
+
+| | Linux | Windows |
+| --- | --- | --- |
+| Programs | `~/.local/share/shade/bin` | `%LOCALAPPDATA%\Shade\bin` |
+| Engine source | `~/.local/share/shade/source` | `%LOCALAPPDATA%\Shade\source` |
+| Shortcuts | `~/.local/share/applications/shade-studio.desktop`, the desktop | Start menu, the desktop |
+
+### Uninstall
+
+On Linux:
+
+```bash
+rm -rf ~/.local/share/shade ~/.local/bin/shade-studio ~/.local/share/applications/shade-studio.desktop ~/.local/share/icons/hicolor/256x256/apps/shade-studio.png "$(xdg-user-dir DESKTOP 2>/dev/null || echo ~/Desktop)/shade-studio.desktop"
+```
+
+On Windows:
+
+```powershell
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Shade", "$([Environment]::GetFolderPath('Desktop'))\Shade Studio.lnk", "$([Environment]::GetFolderPath('Programs'))\Shade Studio.lnk"
+```
+
+Projects and Studio's settings are not removed.
+
+## Build from source
+
+To work on the engine itself, build Studio from the source instead.
+
+### What you need
 
 - A stable Rust toolchain installed with `rustup`. The workspace uses Rust edition 2024.
 - On Linux, the system libraries Bevy needs (the ALSA and udev development packages).
 - The Shade source tree. Studio compiles games from this source later, so keep it on disk.
 
-## Build and run Studio
+### Build and run Studio
 
 From the root of the Shade source tree:
 
@@ -30,7 +92,7 @@ cargo run -p shade_studio -- MyGame
 
 If the folder has no `project.shade`, Studio creates a new project there, named after the folder.
 
-### Command-line options
+#### Command-line options
 
 | Option | What it does |
 | --- | --- |
