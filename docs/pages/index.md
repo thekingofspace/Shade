@@ -3,6 +3,8 @@
 Shade is a game engine with a Roblox-like instance model and Luau scripting.
 You build games in Shade Studio and ship them as standalone Windows and Linux programs.
 
+![A rocky island with palm trees in an open ocean, surrounded by breaking waves and shoreline foam](images/island.jpg)
+
 ## Start here
 
 - [Getting started](getting-started.md): build Studio, make a project, write your first script.
@@ -28,3 +30,17 @@ You build games in Shade Studio and ship them as standalone Windows and Linux pr
 ## For developers
 
 - [For developers](dev/index.md): how the engine is built, how classes inherit, and how to add your own.
+
+## Screenshots
+
+![Shade Studio playing a scene: a boat crosses the ocean and leaves a foam wake](images/studio-ocean.jpg)
+*Studio running a scene in Play mode, with the Explorer and Assets panels.*
+
+![A boat seen from behind, leaving a white wake across blue water](images/boat-wake.jpg)
+*Voxel water with Gerstner waves, buoyancy and foam from the boat's hull and propwash.*
+
+![The shader graph editor showing a lava shader made of noise, gradient and multiply nodes](images/shader-graph.jpg)
+*The shader graph editor. Graph shaders compile as you edit and update the parts that use them.*
+
+![The sound graph editor showing a drum and synth patch with a scope and parameters](images/sound-graph.jpg)
+*The sound graph editor, with live preview, a scope and parameters that scripts can change.*

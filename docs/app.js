@@ -165,7 +165,7 @@
   async function show() {
     const route = parseRoute();
     renderNav(search.value);
-    sidebar.classList.remove("open");
+    setMenu(false);
     let text;
     try {
       const response = await fetch(`pages/${route.page}.md`, { cache: "no-cache" });
@@ -220,9 +220,28 @@
     }
     order = sections.flatMap((section) => section.pages);
     search.addEventListener("input", () => renderNav(search.value));
-    menu.addEventListener("click", () => sidebar.classList.toggle("open"));
+    menu.setAttribute("aria-expanded", "false");
+    menu.addEventListener("click", (event) => {
+      event.stopPropagation();
+      setMenu(!sidebar.classList.contains("open"));
+    });
+    document.addEventListener("click", (event) => {
+      if (sidebar.classList.contains("open") && !sidebar.contains(event.target)) {
+        setMenu(false);
+      }
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        setMenu(false);
+      }
+    });
     window.addEventListener("hashchange", show);
     await show();
+  }
+
+  function setMenu(open) {
+    sidebar.classList.toggle("open", open);
+    menu.setAttribute("aria-expanded", String(open));
   }
 
   start();
