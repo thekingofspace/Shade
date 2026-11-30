@@ -75,6 +75,7 @@ target_sources(Luau.LanguageServer PRIVATE
         src/platform/roblox/RobloxStringRequireSuggester.cpp
         src/platform/roblox/RobloxSourceNode.cpp
         src/platform/custom/CustomPlatform.cpp
+        src/platform/custom/CustomColorProvider.cpp
         src/platform/roblox/RobloxStudioPlugin.cpp
         src/operations/Diagnostics.cpp
         src/operations/Completion.cpp

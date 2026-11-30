@@ -387,9 +387,13 @@ end
 
 crate::luau_types!(crate::typedefs::TypeSection::Globals, 12, r#"
 declare Color3: {
+	--![TakeColor(Unit)]
 	new: (r: number?, g: number?, b: number?) -> Color3,
+	--![TakeColor]
 	fromRGB: (r: number?, g: number?, b: number?) -> Color3,
+	--![TakeColor(HSV)]
 	fromHSV: (h: number, s: number, v: number) -> Color3,
+	--![TakeColor(Hex)]
 	fromHex: (hex: string) -> Color3,
 }
 "#);

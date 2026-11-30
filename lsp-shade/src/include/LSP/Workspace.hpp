@@ -126,6 +126,8 @@ public:
     const Luau::ModulePtr getModule(const Luau::ModuleName& moduleName, bool forAutocomplete = false) const;
 
     /// Loads a single definition file into the frontend globals (and autocomplete globals for old solver).
+    std::vector<std::string> definitionsSources() const;
+
     /// Applies platform mutations and stores the checked module in definitionsFileState.
     /// Callers are responsible for unfreezing/freezing the global type arenas.
     Luau::LoadDefinitionFileResult loadDefinitionFile(

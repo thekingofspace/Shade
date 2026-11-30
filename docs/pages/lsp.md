@@ -10,6 +10,7 @@ Shade ships its own build of [luau-lsp](https://github.com/JohnnyMorganz/luau-ls
 - Children that don't exist are reported as errors.
 - Typed requires. `require(game:GetService("GameModuleService").Greeter)` resolves to the module file and the type it returns.
 - Service names are completed inside `GetService("...")`. The server also auto-imports services and module requires.
+- Color swatches and a color picker on `Color3.new`, `Color3.fromRGB`, `Color3.fromHSV`, `Color3.fromHex` and any function marked with `--![TakeColor]` (see [Color pickers](#color-pickers)).
 - The usual luau-lsp features, such as signature help and go to definition.
 
 ## Install the extension
@@ -235,6 +236,31 @@ The tree file format also allows a `type` field on each node. Studio rewrites `s
 The server watches `fills.lsp` and the tree file. When Studio rewrites `sourcemap.json`, the tree types update on their own.
 
 When you edit `fills.lsp`, the server reloads it. Changes to services or global names only fully apply after you restart the server (**Luau: Reload Language Server**). If the file is not valid, the server shows `fills.lsp is invalid: ...` and keeps the previous settings.
+
+## Color pickers
+
+A function whose declaration has a `--![TakeColor]` comment on the line above it takes a color, so every call to it with constant arguments shows a color swatch. Click the swatch to open VS Code's color picker; picking a color rewrites the call's color arguments in the same format and keeps any arguments after them.
+
+```lua
+--![TakeColor]
+local function setTint(r: number, g: number, b: number, alpha: number)
+end
+
+setTint(255, 120, 0, 0.5)
+```
+
+The attribute works on a `local function`, `function Module.name`, `function Module:name`, a function-typed field in a `type` (called as `object.name(...)` or `object:name(...)`), and in definition files on `declare function`, on a field of a `declare Name: { ... }` table and on a method of a `declare extern type ... with` block. Shade's `types.d.luau` marks the `Color3` constructors this way.
+
+A format in parentheses says how the arguments describe the color:
+
+| Attribute | Arguments |
+| --- | --- |
+| `--![TakeColor]` or `--![TakeColor(RGB)]` | Red, green and blue from 0 to 255 |
+| `--![TakeColor(Unit)]` | Red, green and blue from 0 to 1 |
+| `--![TakeColor(HSV)]` | Hue, saturation and value from 0 to 1 |
+| `--![TakeColor(Hex)]` | One string such as `"#ff8800"` |
+
+Calls are matched by name, so a method attribute applies to every method with that name. Swatches only appear when the color arguments are written as numbers or a string, not variables.
 
 ## VS Code settings
 

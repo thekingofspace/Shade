@@ -723,3 +723,12 @@ void WorkspaceFolder::setupWithConfiguration(const ClientConfiguration& configur
 
     client->sendTrace("workspace: setting up with configuration COMPLETED");
 }
+
+std::vector<std::string> WorkspaceFolder::definitionsSources() const
+{
+    std::vector<std::string> sources;
+    sources.reserve(definitionsFileState.size());
+    for (const auto& [_, state] : definitionsFileState)
+        sources.emplace_back(state.textDocument.getText());
+    return sources;
+}

@@ -22,6 +22,26 @@ private:
     std::string fillsError{};
 
 public:
+    enum class ColorFormat
+    {
+        Rgb,
+        Unit,
+        Hsv,
+        Hex,
+    };
+
+    struct ColorCall
+    {
+        lsp::Range range;
+        ColorFormat format;
+        std::string callee;
+        std::string rest;
+    };
+
+private:
+    std::unordered_map<std::string, std::vector<ColorCall>> colorCalls{};
+
+public:
     CustomPlatform(WorkspaceFileResolver* fileResolver = nullptr, WorkspaceFolder* workspaceFolder = nullptr);
 
     static bool hasFillsFile(const Uri& root);
@@ -43,15 +63,8 @@ public:
     void onDidChangeWatchedFiles(const lsp::FileEvent& change) override;
     void setupWithConfiguration(const ClientConfiguration& config) override;
 
-    lsp::DocumentColorResult documentColor(const TextDocument& textDocument, const Luau::SourceModule& module) override
-    {
-        return {};
-    }
-
-    lsp::ColorPresentationResult colorPresentation(const lsp::ColorPresentationParams& params) override
-    {
-        return {};
-    }
+    lsp::DocumentColorResult documentColor(const TextDocument& textDocument, const Luau::SourceModule& module) override;
+    lsp::ColorPresentationResult colorPresentation(const lsp::ColorPresentationParams& params) override;
 
     bool handleNotification(const std::string& method, std::optional<json> params) override
     {
