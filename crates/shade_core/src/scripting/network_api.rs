@@ -3,12 +3,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use mlua::{AnyUserData, Error, Lua, MetaMethod, MultiValue, Table, UserData, UserDataFields, UserDataMethods, Value};
+use mlua::{AnyUserData, Error, IntoLua, Lua, MetaMethod, MultiValue, Table, UserData, UserDataFields, UserDataMethods, Value};
 use parking_lot::Mutex;
 
 use super::signal_api::LuaSignal;
 use crate::datatypes::{CFrame, Color3, Vector3};
-use crate::enums::{EnumItem, STREAM_MODE, StreamMode, ShadeEnum, registry};
+use crate::enums::{STREAM_MODE, StreamMode, ShadeEnum, registry};
 use crate::extension::attach_network_extensions;
 use crate::instance::{Instance, NetworkingService};
 use crate::net::protocol::{ByteReader, ByteWriter, ProtocolError, encode_stream};
@@ -105,7 +105,7 @@ fn encode_userdata(writer: &mut ByteWriter, userdata: &AnyUserData) -> mlua::Res
         writer.bytes(&asset.0.bytes()[..]);
         return Ok(());
     }
-    if let Ok(item) = userdata.borrow::<EnumItem>() {
+    if let Ok(item) = userdata.borrow::<super::enum_api::LuaEnumItem>().map(|item| item.0) {
         writer.u8(TAG_ENUM);
         writer.string(item.enum_type().name);
         writer.u32(item.value());
@@ -159,7 +159,7 @@ pub fn decode_value(lua: &Lua, reader: &mut ByteReader, depth: usize) -> mlua::R
             let enum_name = reader.string().map_err(protocol_error)?;
             let value = reader.u32().map_err(protocol_error)?;
             match registry().get(&enum_name).and_then(|descriptor| descriptor.item_by_value(value)) {
-                Some(item) => Value::UserData(lua.create_userdata(item)?),
+                Some(item) => item.into_lua(lua)?,
                 None => Value::Nil,
             }
         }
@@ -420,8 +420,8 @@ impl NetworkState {
             if !was_active {
                 return;
             }
-            match lua.create_userdata(LuaNetworkClient(peer)) {
-                Ok(client) => args.push(Value::UserData(client)),
+            match client_value(lua, peer) {
+                Ok(client) => args.push(client),
                 Err(_) => return,
             }
         }
@@ -440,8 +440,8 @@ impl NetworkState {
         if !hub.accept(peer) {
             return false;
         }
-        if let Ok(client) = lua.create_userdata(LuaNetworkClient(peer)) {
-            self.peer_connected.fire_args(SignalArgs::Lua(MultiValue::from_vec(vec![Value::UserData(client)])));
+        if let Ok(client) = client_value(lua, peer) {
+            self.peer_connected.fire_args(SignalArgs::Lua(MultiValue::from_vec(vec![client])));
         }
         true
     }
@@ -519,9 +519,9 @@ impl NetworkState {
                 }
             };
             if self.role() == NetworkRole::Server
-                && let Ok(client) = lua.create_userdata(LuaNetworkClient(peer))
+                && let Ok(client) = client_value(lua, peer)
             {
-                args.push(Value::UserData(client));
+                args.push(client);
             }
             stream.on_data.fire_args(SignalArgs::Lua(MultiValue::from_vec(args)));
         }
@@ -537,7 +537,7 @@ pub struct LuaConnectionRequest {
 impl UserData for LuaConnectionRequest {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
         fields.add_meta_field(MetaMethod::Type, "ConnectionRequest");
-        fields.add_field_method_get("Client", |_, this| Ok(LuaNetworkClient(this.peer)));
+        fields.add_field_method_get("Client", |lua, this| client_value(lua, this.peer));
         fields.add_field_method_get("Decided", |_, this| Ok(this.decided.load(Ordering::SeqCst)));
         fields.add_field_method_get("Data", |lua, this| {
             if this.payload.is_empty() {
@@ -565,6 +565,28 @@ impl UserData for LuaConnectionRequest {
 }
 
 pub struct LuaNetworkClient(pub PeerId);
+
+const CLIENT_CACHE: &str = "shade.network_clients";
+
+pub fn client_value(lua: &Lua, peer: PeerId) -> mlua::Result<Value> {
+    let clients = match lua.named_registry_value::<Table>(CLIENT_CACHE) {
+        Ok(clients) => clients,
+        Err(_) => {
+            let clients = lua.create_table()?;
+            let weak = lua.create_table()?;
+            weak.raw_set("__mode", "v")?;
+            clients.set_metatable(Some(weak))?;
+            lua.set_named_registry_value(CLIENT_CACHE, &clients)?;
+            clients
+        }
+    };
+    if let Value::UserData(existing) = clients.raw_get::<Value>(peer)? {
+        return Ok(Value::UserData(existing));
+    }
+    let value = Value::UserData(lua.create_userdata(LuaNetworkClient(peer))?);
+    clients.raw_set(peer, &value)?;
+    Ok(value)
+}
 
 impl UserData for LuaNetworkClient {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
@@ -635,7 +657,7 @@ fn stream_mode(value: Value) -> mlua::Result<StreamMode> {
     let item = match value {
         Value::Nil => return Ok(StreamMode::Bidirectional),
         Value::String(name) => STREAM_MODE.item_by_name(&name.to_str()?),
-        Value::UserData(userdata) => userdata.borrow::<EnumItem>().ok().map(|item| *item),
+        Value::UserData(userdata) => userdata.borrow::<super::enum_api::LuaEnumItem>().ok().map(|item| item.0),
         _ => None,
     };
     item.and_then(StreamMode::from_item)
@@ -684,7 +706,7 @@ pub fn networking_methods(lua: &Lua) -> mlua::Result<Vec<(&'static str, mlua::Fu
             lua.create_function(|lua, _: Instance| {
                 let network = network(lua)?;
                 let peers = network.hub().map(|hub| hub.peers()).unwrap_or_default();
-                Ok(peers.into_iter().map(LuaNetworkClient).collect::<Vec<_>>())
+                peers.into_iter().map(|peer| client_value(lua, peer)).collect::<mlua::Result<Vec<_>>>()
             })?,
         ),
         (

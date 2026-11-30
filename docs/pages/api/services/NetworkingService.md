@@ -255,7 +255,7 @@ A string that says why a connection ended.
 
 ## NetworkClient
 
-A client as seen by the server. Two NetworkClient values with the same `Id` are equal.
+A client as seen by the server. While a script holds on to a client, every event and `GetClients()` hand back that same object, so it works as a table key (`scores[client]`). Two NetworkClient values with the same `Id` are also equal with `==`.
 
 | Name | Type | Description |
 | --- | --- | --- |

@@ -5,7 +5,6 @@ use mlua::{AnyUserData, Error, FromLua, IntoLua, LightUserData, Lua, MultiValue,
 use super::instance_api::LuaInstance;
 use super::runtime_handle;
 use crate::datatypes::{CFrame, Color3, Vector3};
-use crate::enums::EnumItem;
 use crate::instance::{Instance, Variant};
 
 pub fn variant_to_lua(lua: &Lua, value: Variant) -> mlua::Result<Value> {
@@ -77,8 +76,8 @@ fn userdata_to_variant(userdata: &AnyUserData) -> Variant {
     if let Ok(value) = userdata.borrow::<crate::datatypes::NumberSequence>() {
         return Variant::NumberSequence(value.clone());
     }
-    if let Ok(value) = userdata.borrow::<EnumItem>() {
-        return Variant::Enum(*value);
+    if let Ok(value) = userdata.borrow::<super::enum_api::LuaEnumItem>().map(|item| item.0) {
+        return Variant::Enum(value);
     }
     if let Ok(value) = userdata.borrow::<LuaInstance>() {
         return Variant::Instance(Some(value.0.clone()));
@@ -134,4 +133,3 @@ macro_rules! copy_userdata_from_lua {
 copy_userdata_from_lua!(Vector3, "Vector3");
 copy_userdata_from_lua!(CFrame, "CFrame");
 copy_userdata_from_lua!(Color3, "Color3");
-copy_userdata_from_lua!(EnumItem, "EnumItem");

@@ -27,6 +27,8 @@ An unknown enum errors with `Name is not a valid member of "Enum"`. An unknown i
 
 `tostring(item)` gives the full path, for example `"Enum.PartShape.Cylinder"`. `typeof(item)` is `"EnumItem"`.
 
+Each item is a single object: `Enum.KeyCode.E`, the same item from `GetEnumItems()`, an `InputObject.KeyCode` and a property read all return the same value, so items work as table keys (`bindings[Enum.KeyCode.E]`). Enums are single objects too (`Enum.KeyCode == Enum.KeyCode`).
+
 ```lua
 local shape = part.Shape
 print(shape.Name, shape.Value, shape.EnumType)

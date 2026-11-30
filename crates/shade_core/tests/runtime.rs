@@ -2193,3 +2193,25 @@ end)))"#,
     );
     harness.expect_printed(&["posted true", "async only false", "async false", "got 7"]);
 }
+
+#[test]
+fn enum_items_are_the_same_object_every_time() {
+    let harness = Harness::new();
+    harness.run(
+        r#"local bindings = {}
+bindings[Enum.KeyCode.E] = "interact"
+print("key", bindings[Enum.KeyCode.E], rawequal(Enum.KeyCode.E, Enum.KeyCode.E))
+print("enum", Enum.KeyCode == Enum.KeyCode, rawequal(Enum.KeyCode, Enum.KeyCode), rawequal(Enum.KeyCode.E.EnumType, Enum.KeyCode))
+local listed = false
+for _, item in Enum.KeyCode:GetEnumItems() do
+	if rawequal(item, Enum.KeyCode.E) then
+		listed = true
+	end
+end
+local part = Instance.new("Part")
+part.Shape = Enum.PartShape.Ball
+local shapes = { [Enum.PartShape.Ball] = "ball" }
+print("listed", listed, shapes[part.Shape], Enum.KeyCode.E == Enum.KeyCode.Q)"#,
+    );
+    harness.expect_printed(&["key interact true", "enum true true true", "listed true ball false"]);
+}

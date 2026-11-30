@@ -1,12 +1,12 @@
 use bevy::math::{Vec2, Vec3};
-use mlua::{Function, Lua, MetaMethod, MultiValue, UserData, UserDataFields, UserDataMethods, Value};
+use mlua::{Function, IntoLua, Lua, MetaMethod, MultiValue, UserData, UserDataFields, UserDataMethods, Value};
 use parking_lot::Mutex;
 
 use super::ray_api::Ray;
 use super::runtime_handle;
 use super::signal_api::LuaSignal;
 use crate::datatypes::{CFrame, Vector2, Vector3};
-use crate::enums::{EnumItem, KeyCode, NormalId, ShadeEnum, UserInputState, UserInputType};
+use crate::enums::{KeyCode, NormalId, ShadeEnum, UserInputState, UserInputType};
 use crate::input::{InputMessage, InputObjectData, InputPhase, snapshot, viewport_ray, world_to_viewport};
 use crate::instance::{BasePart, Camera, ClassHandle, DataModel, Instance, WeakInstance};
 use crate::raycast::{RayFilter, raycast};
@@ -297,7 +297,7 @@ impl UserData for LuaInputObject {
 fn enum_name(value: &Value) -> mlua::Result<String> {
     match value {
         Value::String(text) => Ok(text.to_str()?.to_string()),
-        Value::UserData(data) => Ok(data.borrow::<EnumItem>()?.name().to_string()),
+        Value::UserData(data) => Ok(data.borrow::<super::enum_api::LuaEnumItem>()?.0.name().to_string()),
         other => Err(mlua::Error::runtime(format!("expected an Enum item or its name, got {}", other.type_name()))),
     }
 }
@@ -347,7 +347,7 @@ pub fn dispatch(lua: &Lua, signals: &InputSignals, messages: Vec<InputMessage>) 
             }
             InputMessage::GamepadConnected(kind) | InputMessage::GamepadDisconnected(kind) => {
                 let signal = if matches!(message, InputMessage::GamepadConnected(_)) { &signals.gamepad_connected } else { &signals.gamepad_disconnected };
-                signal.fire_args(SignalArgs::Lua(MultiValue::from_vec(vec![lua.create_userdata(kind.to_item()).map(Value::UserData)?])));
+                signal.fire_args(SignalArgs::Lua(MultiValue::from_vec(vec![kind.to_item().into_lua(lua)?])));
             }
             InputMessage::Focus(focused) => {
                 let signal = if focused { &signals.focused } else { &signals.focus_released };

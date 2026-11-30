@@ -3,7 +3,6 @@ use mlua::{Function, Lua, Table, Value};
 
 use super::instance_api::to_lua_error;
 use crate::datatypes::{CFrame, Vector3};
-use crate::enums::EnumItem;
 use crate::instance::{BasePart, ClassHandle, Instance, InstanceError, Model, TimeOfDay};
 use crate::raycast::{FilterMode, RayFilter, raycast};
 
@@ -11,7 +10,7 @@ fn filter_mode(value: Value) -> mlua::Result<FilterMode> {
     let name = match &value {
         Value::Nil => return Ok(FilterMode::Exclude),
         Value::String(text) => text.to_str()?.to_string(),
-        Value::UserData(data) => data.borrow::<EnumItem>()?.name().to_string(),
+        Value::UserData(data) => data.borrow::<super::enum_api::LuaEnumItem>()?.0.name().to_string(),
         other => return Err(mlua::Error::runtime(format!("FilterType must be \"Include\" or \"Exclude\", got {}", other.type_name()))),
     };
     match name.as_str() {
