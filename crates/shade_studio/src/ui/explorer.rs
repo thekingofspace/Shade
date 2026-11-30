@@ -263,8 +263,12 @@ fn row(ui: &mut egui::Ui, state: &StudioState, instance: &Instance, actions: &mu
             actions.push(Action::Select(Some(instance.clone())));
         }
     }
-    if response.double_clicked() && instance.is_a("BaseScript") {
-        actions.push(Action::OpenScript(instance.clone()));
+    if response.double_clicked() && state.picking.is_none() {
+        if instance.is_a("BaseScript") {
+            actions.push(Action::OpenScript(instance.clone()));
+        } else if !instance.is_identity_locked() {
+            actions.push(Action::BeginRename(instance.clone()));
+        }
     }
     if movable {
         response.dnd_set_drag_payload(DraggedInstance(instance.clone()));

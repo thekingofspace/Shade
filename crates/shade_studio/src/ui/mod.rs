@@ -380,7 +380,7 @@ fn shortcuts(ctx: &egui::Context, state: &StudioState, save_pressed: bool, actio
         if pressed(Modifiers::COMMAND, Key::D) {
             actions.push(Action::Duplicate(selection.clone()));
         }
-        if pressed(Modifiers::NONE, Key::F2) {
+        if pressed(Modifiers::NONE, Key::F2) || pressed(Modifiers::COMMAND, Key::R) {
             actions.push(Action::BeginRename(selection));
         }
     }

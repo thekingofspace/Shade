@@ -197,7 +197,22 @@ for index = 1, 5 do
 end
 ```
 
-The run stops, and `script.Destroying` fires, when the instance is destroyed or leaves the game, when `Awake` becomes false, when `Behaviour` changes or is cleared, or when the BehaviourScript itself is destroyed. Stopping releases everything the run made: its connections, its `Update` connections and its threads, including `task.wait` loops and pending `task.delay` calls. Changing `Behaviour` to another script starts the new one.
+The run stops when the instance is destroyed or leaves the game, when `Awake` becomes false, when `Behaviour` changes or is cleared, or when the BehaviourScript itself is destroyed. Stopping releases everything the run made: its connections, its `Update` connections and its threads, including `task.wait` loops and pending `task.delay` calls. Whatever the run already changed in the game stays as it is. Changing `Behaviour` to another script starts the new one, and setting `Awake` back to true starts a fresh run.
+
+Which event fires depends on why the run stopped:
+
+| Why it stopped | Event |
+| --- | --- |
+| The instance or the BehaviourScript was destroyed | `script.Destroying` |
+| `Awake` became false, `Behaviour` changed or was cleared, or the instance left the game | `script.Closed` (`Destroying` does not fire) |
+
+```lua
+script.Closed:BindAction("pause", function()
+	print(script.Container.Name, "was put to sleep")
+end)
+```
+
+Use `instance.Awake = false` to end a behaviour's running code without destroying anything.
 
 Behaviours run in Play and in games, never while editing in Studio (the edit-mode command bar and plugins don't run them).
 

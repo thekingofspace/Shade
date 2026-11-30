@@ -100,6 +100,21 @@ fn editor(ui: &mut egui::Ui, state: &StudioState, instance: &Instance, property:
                 set(Variant::Number(number));
             }
         }
+        (PropertyKind::String, Variant::String(text)) if matches!(property.name, "DefaultPath" | "SourcePath") => {
+            let id = ui.make_persistent_id(("commit_on_enter", instance.uuid(), property.name));
+            let mut draft = ui.data_mut(|data| data.get_temp::<String>(id)).unwrap_or_else(|| text.clone());
+            let response = ui.add(egui::TextEdit::singleline(&mut draft).desired_width(f32::INFINITY)).on_hover_text("Press Enter to apply");
+            if response.lost_focus() {
+                if ui.input(|input| input.key_pressed(egui::Key::Enter)) && draft != text {
+                    set(Variant::String(draft));
+                }
+                ui.data_mut(|data| data.remove::<String>(id));
+            } else if response.has_focus() {
+                ui.data_mut(|data| data.insert_temp(id, draft));
+            } else {
+                ui.data_mut(|data| data.remove::<String>(id));
+            }
+        }
         (PropertyKind::String, Variant::String(mut text)) => {
             if ui.add(egui::TextEdit::singleline(&mut text).desired_width(f32::INFINITY)).changed() {
                 set(Variant::String(text));

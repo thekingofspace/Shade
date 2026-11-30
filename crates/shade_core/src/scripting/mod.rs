@@ -717,6 +717,15 @@ impl ScriptRuntime {
             keys.into_iter().filter_map(|key| attached.remove(&key)).collect()
         };
         for entry in stale {
+            let destroyed = entry.copy.is_destroyed()
+                || entry.container.upgrade().is_none_or(|container| container.is_destroyed())
+                || entry.behaviour.upgrade().is_none_or(|behaviour| behaviour.is_destroyed());
+            if !destroyed {
+                if let Some(closed) = entry.copy.signals().existing("Closed") {
+                    closed.fire(Vec::new());
+                }
+                entry.copy.signals().destroying.disconnect_scripts();
+            }
             let _ = entry.copy.destroy();
             if let Some(container) = entry.container.upgrade() {
                 candidates.push(container);

@@ -146,6 +146,10 @@ impl GameBindableInput {
         self.0.state.lock().slots.clear();
     }
 
+    pub fn disconnect_scripts(&self) {
+        self.0.state.lock().slots.retain(|slot| matches!(slot.handler, Handler::Native(_)));
+    }
+
     pub fn fire(&self, args: Vec<Variant>) {
         dispatch(&self.0, SignalArgs::Variants(args), None);
     }

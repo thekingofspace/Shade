@@ -236,7 +236,7 @@ GameScriptService, ServerScriptService and GameModuleService have a `DefaultPath
 | Script with child scripts | `<DefaultPath>/.../<Name>/init.script.luau` |
 | ModuleScript with child scripts | `<DefaultPath>/.../<Name>/init.luau` |
 
-The innermost SyncFolder or service with a `DefaultPath` wins. `DefaultPath` must be a folder inside the project: Studio turns `\` into `/`, trims slashes, and rejects `..`, `.`, `:` and absolute paths.
+The innermost SyncFolder or service with a `DefaultPath` wins. In the Properties panel, `DefaultPath` (and a script's `SourcePath`) apply when you press Enter, so files only move once you have typed the whole path. `DefaultPath` must be a folder inside the project: Studio turns `\` into `/`, trims slashes, and rejects `..`, `.`, `:` and absolute paths.
 
 These folders sync both ways while you edit:
 

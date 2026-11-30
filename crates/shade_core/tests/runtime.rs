@@ -1909,6 +1909,9 @@ end)
 script.Destroying:BindAction("cleanup", function()
 	print("cleanup", container.Name)
 end)
+script.Closed:BindAction("closed", function()
+	print("closed", container.Name)
+end)
 task.delay(0.02, function()
 	script.Expose = { Speed = 3, Target = Instance, Nested = { Label = "fast" } }
 end)
@@ -1980,7 +1983,9 @@ print("copy stopped", copy:GetAttribute("Alive") == copyStopped)"#,
     assert!(printed.contains(&String::from("first expose 7 custom 3")), "{printed:#?}");
     assert!(printed.contains(&String::from("cleared true")), "{printed:#?}");
     assert!(!printed.iter().any(|line| line.contains("Target")), "{printed:#?}");
-    assert!(printed.contains(&String::from("cleanup First")), "{printed:#?}");
+    assert!(printed.contains(&String::from("closed First")), "{printed:#?}");
+    assert!(!printed.contains(&String::from("cleanup First")), "{printed:#?}");
+    assert!(!printed.contains(&String::from("closed Copy")), "{printed:#?}");
     assert!(printed.contains(&String::from("cleanup Copy")), "{printed:#?}");
     assert!(printed.contains(&String::from("start Copy 2 spin Goal")), "{printed:#?}");
     assert!(printed.contains(&String::from("ticked First")), "{printed:#?}");

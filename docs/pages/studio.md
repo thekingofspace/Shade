@@ -130,7 +130,7 @@ Hidden services, such as RunService and NetworkingService, are not shown. Script
 | Insert a child | Hover the row and press **+**. |
 | Reparent | Drag rows onto a new parent. Services cannot be moved. |
 | Open a script file | Double-click the script. |
-| Rename | F2, then Enter to confirm or Esc to cancel. |
+| Rename | Double-click the row (scripts open their file instead), F2 or Ctrl+R, then Enter to confirm or Esc to cancel. |
 
 The right-click menu has **Insert Object**, **Rename**, **Duplicate**, **Delete**, **Export as Model** (writes `assets/<Name>.shademodel`), **Open Source File** for scripts, and **Copy UUID**.
 

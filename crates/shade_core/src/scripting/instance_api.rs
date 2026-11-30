@@ -90,7 +90,7 @@ fn script_field(lua: &Lua, script: &Instance, key: &str, value: &Value) -> mlua:
             }
             Ok(true)
         }
-        "Update" | "ExposedChanged" | "ExposedUpdate" => Err(Error::runtime(format!("script.{key} is a signal; connect to it with script.{key}:BindAction(...)"))),
+        "Update" | "ExposedChanged" | "ExposedUpdate" | "Closed" => Err(Error::runtime(format!("script.{key} is a signal; connect to it with script.{key}:BindAction(...)"))),
         "Container" => Err(Error::runtime("script.Container is read-only; set Behaviour on an instance instead")),
         _ => Ok(false),
     }
@@ -115,11 +115,11 @@ fn index(lua: &Lua, instance: &Instance, key: Value) -> mlua::Result<Value> {
         super::expose::check_read(lua, &copy)?;
         return runtime.script_value(&copy, "Expose");
     }
-    if matches!(key.as_str(), "Expose" | "Update" | "Container" | "ExposedChanged" | "ExposedUpdate") && instance.is_a("BaseScript") {
+    if matches!(key.as_str(), "Expose" | "Update" | "Container" | "ExposedChanged" | "ExposedUpdate" | "Closed") && instance.is_a("BaseScript") {
         if key == "Update" {
             return lua.create_userdata(LuaSignal(runtime.update_signal(instance))).map(Value::UserData);
         }
-        if key == "ExposedChanged" || key == "ExposedUpdate" {
+        if key == "ExposedChanged" || key == "ExposedUpdate" || key == "Closed" {
             return lua.create_userdata(LuaSignal(instance.signals().named(&key))).map(Value::UserData);
         }
         if key == "Container" {

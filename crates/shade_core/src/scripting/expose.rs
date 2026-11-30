@@ -360,6 +360,7 @@ crate::luau_types!(crate::typedefs::TypeSection::ClassMembers("BaseScript"), 1, 
 function BindGetter(self, getter: ((...any) -> ...any)?): ()
 function BindSetter(self, setter: ((...any) -> ...any)?): ()
 Update: GameBindableInput<number>
+Closed: GameBindableInput<()>
 ExposedChanged: GameBindableInput<string>
 Container: Instance?
 "#);
