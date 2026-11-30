@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <clipPath id="body"><circle cx="256" cy="256" r="208"/></clipPath>
+  </defs>
+  <circle cx="256" cy="256" r="208" fill="#7c5cff"/>
+  <circle cx="196" cy="208" r="208" fill="#eeeaff" clip-path="url(#body)"/>
+</svg>
