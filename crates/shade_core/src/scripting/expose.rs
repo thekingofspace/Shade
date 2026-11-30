@@ -72,6 +72,16 @@ pub fn check_write(lua: &Lua, script: &Instance) -> mlua::Result<()> {
     Ok(())
 }
 
+pub fn check_read(lua: &Lua, script: &Instance) -> mlua::Result<()> {
+    if denies_external(script) && !caller_is(lua, script) {
+        return Err(mlua::Error::runtime(format!(
+            "{} has DenyExternalEditing on, so only its own code can read its Expose; use its :Get(...) instead",
+            script.full_name()
+        )));
+    }
+    Ok(())
+}
+
 pub fn wrap(lua: &Lua, script: &Instance, data: &Value) -> mlua::Result<Value> {
     let Value::Table(table) = data else {
         return Ok(data.clone());
@@ -106,20 +116,33 @@ pub fn script_methods(lua: &Lua) -> mlua::Result<Vec<(&'static str, Function)>> 
     Ok(vec![("BindGetter", bind("Getter")?), ("BindSetter", bind("Setter")?)])
 }
 
+fn behaviour_script(lua: &Lua, target: &Instance, action: &str) -> mlua::Result<Instance> {
+    if target.is_a("BaseScript") {
+        return Ok(target.clone());
+    }
+    crate::scripting::runtime_handle(lua)?
+        .attached
+        .lock()
+        .get(&target.ptr_id())
+        .map(|entry| entry.copy.clone())
+        .ok_or_else(|| mlua::Error::runtime(format!("{} has no running behaviour to {action}", target.full_name())))
+}
+
+pub fn send_update_method(lua: &Lua) -> mlua::Result<Function> {
+    lua.create_function(|lua, (this, args): (Instance, mlua::MultiValue)| {
+        let script = behaviour_script(lua, &this, "send an update from")?;
+        check_write(lua, &script)?;
+        if let Some(signal) = script.signals().existing("ExposedUpdate") {
+            signal.fire_args(crate::signal::SignalArgs::Lua(args));
+        }
+        Ok(())
+    })
+}
+
 pub fn accessor_methods(lua: &Lua) -> mlua::Result<(Function, Function)> {
     let access = lua.create_function(|lua, (target, kind): (Instance, String)| {
-        let runtime = crate::scripting::runtime_handle(lua)?;
-        let script = if target.is_a("BaseScript") {
-            target.clone()
-        } else {
-            runtime
-                .attached
-                .lock()
-                .get(&target.ptr_id())
-                .map(|entry| entry.copy.clone())
-                .ok_or_else(|| mlua::Error::runtime(format!("{} has no running behaviour to {} values on", target.full_name(), if kind == "Getter" { "get" } else { "set" })))?
-        };
-        runtime.script_value(&script, &kind)
+        let script = behaviour_script(lua, &target, if kind == "Getter" { "get values from" } else { "set values on" })?;
+        crate::scripting::runtime_handle(lua)?.script_value(&script, &kind)
     })?;
     prelude_function(lua, "methods")?.call(access)
 }
@@ -334,7 +357,6 @@ mod tests {
 }
 
 crate::luau_types!(crate::typedefs::TypeSection::ClassMembers("BaseScript"), 1, r#"
-Expose: { [any]: any }
 function BindGetter(self, getter: ((...any) -> ...any)?): ()
 function BindSetter(self, setter: ((...any) -> ...any)?): ()
 Update: GameBindableInput<number>

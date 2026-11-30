@@ -90,7 +90,7 @@ fn script_field(lua: &Lua, script: &Instance, key: &str, value: &Value) -> mlua:
             }
             Ok(true)
         }
-        "Update" | "ExposedChanged" => Err(Error::runtime(format!("script.{key} is a signal; connect to it with script.{key}:BindAction(...)"))),
+        "Update" | "ExposedChanged" | "ExposedUpdate" => Err(Error::runtime(format!("script.{key} is a signal; connect to it with script.{key}:BindAction(...)"))),
         "Container" => Err(Error::runtime("script.Container is read-only; set Behaviour on an instance instead")),
         _ => Ok(false),
     }
@@ -106,22 +106,27 @@ fn index(lua: &Lua, instance: &Instance, key: Value) -> mlua::Result<Value> {
     if let Some(method) = runtime.methods.resolve(instance.class_name(), &key) {
         return Ok(Value::Function(method.clone()));
     }
-    if key == "Expose" && !instance.is_a("BaseScript") && instance.behaviour().is_some()
+    if matches!(key.as_str(), "Expose" | "ExposedUpdate") && !instance.is_a("BaseScript") && instance.behaviour().is_some()
         && let Some(copy) = running_behaviour(lua, instance)?
     {
+        if key == "ExposedUpdate" {
+            return lua.create_userdata(LuaSignal(copy.signals().named("ExposedUpdate"))).map(Value::UserData);
+        }
+        super::expose::check_read(lua, &copy)?;
         return runtime.script_value(&copy, "Expose");
     }
-    if matches!(key.as_str(), "Expose" | "Update" | "Container" | "ExposedChanged") && instance.is_a("BaseScript") {
+    if matches!(key.as_str(), "Expose" | "Update" | "Container" | "ExposedChanged" | "ExposedUpdate") && instance.is_a("BaseScript") {
         if key == "Update" {
             return lua.create_userdata(LuaSignal(runtime.update_signal(instance))).map(Value::UserData);
         }
-        if key == "ExposedChanged" {
-            return lua.create_userdata(LuaSignal(instance.signals().named("ExposedChanged"))).map(Value::UserData);
+        if key == "ExposedChanged" || key == "ExposedUpdate" {
+            return lua.create_userdata(LuaSignal(instance.signals().named(&key))).map(Value::UserData);
         }
         if key == "Container" {
             let container = instance.with_state(|state: &crate::instance::classes::ScriptState| state.container.upgrade()).flatten().filter(|container| !container.is_destroyed());
             return container.into_lua(lua);
         }
+        super::expose::check_read(lua, instance)?;
         return runtime.script_value(instance, &key);
     }
     if let Some(property) = instance.class().find_property(&key) {
@@ -636,6 +641,7 @@ pub fn build_method_table(lua: &Lua, wrap_yielding: &Function, memory: &Table) -
                 let (get, set) = super::expose::accessor_methods(lua)?;
                 methods.push(("Get", get));
                 methods.push(("Set", set));
+                methods.push(("SendUpdate", super::expose::send_update_method(lua)?));
                 methods
             }
             "BaseScript" => super::expose::script_methods(lua)?,
@@ -716,6 +722,9 @@ function GetAttributes(self): { [string]: boolean | number | string | Vector3 | 
 function GetAttributeChangedSignal(self, name: string): GameBindableInput<()>
 function Get(self, ...: any): ...any
 function Set(self, ...: any): ...any
+function SendUpdate(self, ...: any): ()
+Expose: { [any]: any }
+ExposedUpdate: GameBindableInput<...any>
 function AddTag(self, tag: string): ()
 function RemoveTag(self, tag: string): boolean
 function HasTag(self, tag: string): boolean

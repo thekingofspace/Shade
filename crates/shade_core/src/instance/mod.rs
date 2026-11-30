@@ -331,7 +331,7 @@ impl Instance {
                 behaviour: None,
                 awake: true,
                 behaviour_expose: String::new(),
-                deny_external_editing: false,
+                deny_external_editing: true,
             }),
             signals: InstanceSignals::new(),
         }))
@@ -380,7 +380,7 @@ impl Instance {
             } else {
                 data.behaviour = behaviour.map(Instance::downgrade);
                 data.behaviour_expose.clear();
-                data.deny_external_editing = false;
+                data.deny_external_editing = true;
                 true
             }
         };

@@ -2051,6 +2051,11 @@ part.Expose.Speed = 4
 task.wait(0.02)
 part.Expose = { Speed = 6 }
 task.wait(0.02)
+part.ExposedUpdate:BindAction("relay", function(...)
+	print("part update", ...)
+end)
+part:SendUpdate("hello", 2)
+task.wait(0.02)
 print("done", part.Expose.Speed)"#,
     );
     harness.pump_until(|harness| harness.printed().iter().any(|line| line.starts_with("done")) || !harness.lines(OutputLevel::Error).is_empty());
@@ -2068,6 +2073,7 @@ print("done", part.Expose.Speed)"#,
     assert_eq!(count("mover Speed 4"), 1, "{printed:#?}");
     assert_eq!(count("mover Speed 6"), 1, "{printed:#?}");
     assert!(printed.contains(&String::from("done 6")), "{printed:#?}");
+    assert_eq!(count("part update hello 2"), 1, "{printed:#?}");
     harness.runtime.set_exposed("scripts/Config.luau", "List/1", "\"z\"");
     harness.run(r#"local list = game:GetService("GameModuleService").Config.Expose.List
 print("live", list[1], list["1"], #list)"#);
@@ -2091,12 +2097,13 @@ end)
 script:BindSetter(function(name, value)
 	if name == "Speed" then
 		script.Expose.Speed = math.clamp(value, 0, 10)
+		script:SendUpdate("Speed", script.Expose.Speed)
 	end
 end)
 return {}"#,
     );
     guarded.instance().set_property("DenyExternalEditing", shade_core::instance::Variant::Bool(true)).unwrap();
-    harness.module(
+    let open = harness.module(
         "Open",
         r##"script.Expose = { Gun = { Damage = 5 } }
 script:BindGetter(function(...)
@@ -2108,6 +2115,7 @@ script:BindSetter(function(first, second, third)
 end)
 return {}"##,
     );
+    open.instance().set_property("DenyExternalEditing", shade_core::instance::Variant::Bool(false)).unwrap();
     harness.module(
         "Intruder",
         r#"local service = game:GetService("GameModuleService")
@@ -2116,6 +2124,9 @@ return {
 	poke = function() guarded.Expose.Speed = 99 end,
 	reassign = function() guarded.Expose = {} end,
 	bind = function() guarded:BindGetter(nil) end,
+	update = function() guarded:SendUpdate("forged") end,
+	peek = function() return guarded.Expose.Speed end,
+	peekOpen = function() return service.Open.Expose.Gun.Damage end,
 	set = function(value) guarded:Set("Speed", value) end,
 	get = function(name) return guarded:Get(name) end,
 	open = function() return service.Open:Set(2, 3, 4), service.Open:Get("a", nil, 3) end,
@@ -2126,6 +2137,11 @@ return {
 require(service.Guarded)
 require(service.Open)
 local intruder = require(service.Intruder)
+service.Guarded.ExposedUpdate:BindAction("watch", function(...)
+	print("update", ...)
+end)
+print("forged", (pcall(intruder.update)))
+print("peek", (pcall(intruder.peek)), intruder.peekOpen())
 local ok, problem = pcall(intruder.poke)
 print("poke", ok, string.find(tostring(problem), "DenyExternalEditing") ~= nil, service.Guarded.Expose.Speed)
 print("reassign", (pcall(intruder.reassign)))
@@ -2140,6 +2156,8 @@ local ok2, problem2 = pcall(function() Instance.new("Script").Behaviour = behavi
 print("script behaviour", ok2, string.find(tostring(problem2), "can't have a Behaviour") ~= nil, (pcall(function() behaviour.Behaviour = behaviour end)))"#,
     );
     harness.expect_printed(&[
+        "forged false",
+        "peek false 5",
         "poke false true 1",
         "reassign false",
         "bind false",
@@ -2148,5 +2166,6 @@ print("script behaviour", ok2, string.find(tostring(problem2), "can't have a Beh
         "damage 9 false",
         "part false",
         "script behaviour false true false",
+        "update Speed 10",
     ]);
 }

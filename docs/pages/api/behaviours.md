@@ -77,7 +77,7 @@ end)
 
 ### Editing at runtime
 
-While the game runs, the script itself and any other script can change exposed values. Every write goes through `script.Expose` and fires `ExposedChanged`:
+While the game runs, the script itself can change its exposed values, and so can any other script once the script's [DenyExternalEditing](#denyexternalediting) is off (it is on by default). Every write goes through `script.Expose` and fires `ExposedChanged`:
 
 ```lua
 local gun = game.GameScriptService.Gun
@@ -92,15 +92,17 @@ Studio's Properties panel keeps showing the values in the file; runtime changes 
 
 ### DenyExternalEditing
 
-Turn on `DenyExternalEditing` (in the script's Expose properties) to stop other code from changing the script's exposed values. The script's own code can still change them, and any script can still read them. A write from outside raises an error, as does reassigning `script.Expose` or binding a getter or setter from outside:
+`DenyExternalEditing` (in the script's Expose properties) is on by default, so other code stays out of the script's exposed values. Only the script's own code can read or change `script.Expose`; reading `Expose` from outside raises an error, as do writing, reassigning it, binding a getter or setter, and `:SendUpdate` from outside. Other code goes through the script's `:Get(...)`, `:Set(...)` and `ExposedUpdate` instead. Turn it off to let any script read and change `Expose` directly. Projects saved before it existed load with it on.
 
 ```lua
 local gun = game.GameScriptService.Gun
+print(gun:Get("Damage"))
 print(gun.Expose.Damage)
-gun.Expose.Damage = 40
 ```
 
-For a BehaviourScript, each run counts as its own script: a behaviour can change its own values, but not those of another instance running the same behaviour. Code counts as the script's own when it is written in the script, or when it runs in one of the script's threads (a helper module the script calls). Turning it on for the BehaviourScript applies to every run. An instance with a Behaviour also has its own `DenyExternalEditing`, for that instance only; changing or clearing its Behaviour turns it off.
+The first line works through the bound getter; the second raises an error. A table the script passes out on purpose (for example as a getter's result) stays readable.
+
+For a BehaviourScript, each run counts as its own script: a behaviour can change its own values, but not those of another instance running the same behaviour. Code counts as the script's own when it is written in the script, or when it runs in one of the script's threads (a helper module the script calls). Turning it on for the BehaviourScript applies to every run. An instance with a Behaviour also has its own `DenyExternalEditing`, on by default, for that instance only; changing or clearing its Behaviour turns it back on.
 
 ## Getters and setters
 
@@ -129,6 +131,25 @@ enemy:Set("Health", 250)
 
 The bound functions run as the script's own code, so they may change its Expose even when `DenyExternalEditing` is on, and they may yield. `BindGetter(nil)` and `BindSetter(nil)` remove them. Only the script itself can bind them. Calling `:Get` or `:Set` on a script or instance with nothing bound, or on an instance whose behaviour isn't running, raises an error.
 
+### Update notices
+
+`:SendUpdate(...)` fires `ExposedUpdate` with whatever you pass. Use it to tell listeners that something changed, for example from a setter. Like `:Get` and `:Set`, it works on a script and on an instance with a running behaviour, where `instance.ExposedUpdate` is that behaviour's signal. With `DenyExternalEditing` on, only the script's own code can send updates.
+
+```lua
+script:BindSetter(function(name, value)
+	script.Expose[name] = value
+	script:SendUpdate(name, value)
+end)
+```
+
+```lua
+local enemy = workspace.Enemy
+enemy.ExposedUpdate:BindAction("healthBar", function(name, value)
+	print(name, "is now", value)
+end)
+enemy:Set("Health", 40)
+```
+
 ## script.Update
 
 `script.Update` is a signal that fires every frame with the time since the last frame, for as long as the script runs. Its connections are released when the script stops.
@@ -147,7 +168,7 @@ A BehaviourScript (file suffix `.b.luau`) never runs on its own. Every instance 
 | --- | --- | --- | --- |
 | Behaviour | BehaviourScript? | `nil` | The behaviour to run for this instance. |
 | Awake | boolean | `true` | Whether the behaviour runs. Set it to `false` on a template, clone the template, and set the clone's `Awake` to `true` to start it. |
-| DenyExternalEditing | boolean | `false` | Only the behaviour's own run can change its exposed values. Shown in Studio while the instance has a Behaviour; cleared when the Behaviour changes. |
+| DenyExternalEditing | boolean | `true` | Only the behaviour's own run can read or change its exposed values; turn it off to allow `instance.Expose` from other scripts. Shown in Studio while the instance has a Behaviour; reset to `true` when the Behaviour changes. |
 
 While an instance is in a running game, has a Behaviour and is Awake, the behaviour runs once for it, as its own script. Inside, `script.Container` is that instance:
 
@@ -184,7 +205,7 @@ Behaviours run in Play and in games, never while editing in Studio (the edit-mod
 
 Selecting an instance that has a Behaviour shows a **Behaviour: Name** section in Properties with the behaviour's exposed fields. Values you change there belong to that instance only. The run starts from the behaviour's values with this instance's values on top, so many instances can share one behaviour with different settings. The **↺** button resets a field to the behaviour's value. Clearing or changing the instance's Behaviour clears its values. They are saved with the scene (in the hidden `BehaviourExpose` property) and copied by `Clone`.
 
-Other scripts read and change an instance's live values with `instance.Expose`. Changes fire that run's `script.ExposedChanged`:
+When the instance's and the behaviour's `DenyExternalEditing` are off, other scripts read and change its live values with `instance.Expose`. Changes fire that run's `script.ExposedChanged`:
 
 ```lua
 local enemy = workspace.Enemy

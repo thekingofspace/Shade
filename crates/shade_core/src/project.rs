@@ -539,7 +539,7 @@ fn serialize_with(instance: &Instance, include_file_storage: bool) -> Option<Ser
             match (property.name, &value) {
                 ("Behaviour", Variant::Instance(None)) | ("Awake", Variant::Bool(true)) => return None,
                 ("BehaviourExpose", Variant::String(text)) if text.is_empty() => return None,
-                ("DenyExternalEditing", Variant::Bool(false)) => return None,
+                ("DenyExternalEditing", Variant::Bool(true)) => return None,
                 _ => {}
             }
             SerializedValue::from_variant(&value).map(|value| (property.name.to_string(), value))
@@ -770,7 +770,7 @@ mod tests {
         brain.set_parent(Some(game.workspace().unwrap().instance())).unwrap();
         folder.instance().set_property("Behaviour", Variant::Instance(Some(brain.clone()))).unwrap();
         folder.instance().set_behaviour_expose(String::from(r#"{"Speed":"7"}"#));
-        folder.instance().set_deny_external_editing(true);
+        folder.instance().set_deny_external_editing(false);
         let script = Script::new();
         script.set_source_path("scripts\\Main.luau");
         script.set_parent(Some(game.script_service().unwrap().instance())).unwrap();
@@ -822,7 +822,7 @@ mod tests {
         assert_eq!(binary_folder.tags(), vec![String::from("Loot"), String::from("Red Team")]);
         assert_eq!(binary_folder.behaviour().map(|behaviour| behaviour.name()), Some(String::from("Brain")));
         assert_eq!(binary_folder.behaviour_expose(), r#"{"Speed":"7"}"#);
-        assert!(binary_folder.deny_external_editing());
+        assert!(!binary_folder.deny_external_editing());
         let binary_gradient = from_binary.game_ui().unwrap().instance().descendants().into_iter().find(|instance| instance.class_name() == "UIGradient").unwrap();
         assert_eq!(binary_gradient.get_property("Color").unwrap(), Variant::ColorSequence(colors.clone()));
         assert_eq!(binary_gradient.get_property("Transparency").unwrap(), Variant::NumberSequence(crate::datatypes::NumberSequence::between(0.0, 0.5)));
@@ -834,6 +834,7 @@ mod tests {
         let loaded_camera = loaded.current_camera().unwrap();
         assert_eq!(loaded_camera.uuid(), camera.uuid());
         assert_eq!(loaded_camera.camera_type(), CameraType::Scriptable);
+        assert!(loaded_camera.deny_external_editing());
         assert_eq!(loaded_camera.cframe(), camera.cframe());
         assert_eq!(loaded.lighting().unwrap().technology(), LightingTechnology::Soft);
         assert_eq!(shader_data(loaded.instance()), expected_shader_data);
@@ -842,9 +843,10 @@ mod tests {
         assert_eq!(loaded_folder.tags(), vec![String::from("Loot"), String::from("Red Team")]);
         assert_eq!(loaded_folder.behaviour().map(|behaviour| behaviour.name()), Some(String::from("Brain")));
         assert_eq!(loaded_folder.behaviour_expose(), r#"{"Speed":"7"}"#);
-        assert!(loaded_folder.deny_external_editing());
+        assert!(!loaded_folder.deny_external_editing());
+        loaded_folder.set_deny_external_editing(false);
         loaded_folder.set_behaviour(None);
-        assert!(!loaded_folder.deny_external_editing() && loaded_folder.behaviour_expose().is_empty());
+        assert!(loaded_folder.deny_external_editing() && loaded_folder.behaviour_expose().is_empty());
         assert_eq!(loaded_folder.attributes(), vec![(String::from("Health"), Variant::Number(75.0)), (String::from("Team"), Variant::String(String::from("Red")))]);
         let loaded_gradient = loaded.game_ui().unwrap().instance().descendants().into_iter().find(|instance| instance.class_name() == "UIGradient").unwrap();
         assert_eq!(loaded_gradient.get_property("Color").unwrap(), Variant::ColorSequence(colors));
