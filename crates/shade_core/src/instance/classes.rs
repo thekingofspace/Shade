@@ -165,7 +165,13 @@ pub struct ScriptState {
 
 impl Default for ScriptState {
     fn default() -> Self {
-        Self { source_path: String::new(), enabled: true, yield_for_instance: false, expose_instances: String::new(), container: WeakInstance::new() }
+        Self {
+            source_path: String::new(),
+            enabled: true,
+            yield_for_instance: false,
+            expose_instances: String::new(),
+            container: WeakInstance::new(),
+        }
     }
 }
 
@@ -290,6 +296,9 @@ pub static BASE_INSTANCE: ClassDescriptor = ClassDescriptor {
                 {
                     return Err(InstanceError::InvalidValue(format!("Behaviour must be a BehaviourScript, got a {}", script.class_name())));
                 }
+                if behaviour.is_some() && instance.is_a("BaseScript") {
+                    return Err(InstanceError::InvalidValue(String::from("scripts, modules and behaviours can't have a Behaviour of their own")));
+                }
                 instance.set_behaviour(behaviour.as_ref());
                 Ok(())
             }),
@@ -303,6 +312,18 @@ pub static BASE_INSTANCE: ClassDescriptor = ClassDescriptor {
             get: |instance| Variant::String(instance.behaviour_expose()),
             set: Some(|instance, value| {
                 instance.set_behaviour_expose(value.string_value()?);
+                Ok(())
+            }),
+        },
+        PropertyDescriptor {
+            name: "DenyExternalEditing",
+            kind: PropertyKind::Bool,
+            category: "Behaviour",
+            read_only: false,
+            serialized: true,
+            get: |instance| Variant::Bool(instance.deny_external_editing()),
+            set: Some(|instance, value| {
+                instance.set_deny_external_editing(value.bool_value()?);
                 Ok(())
             }),
         },
@@ -985,7 +1006,9 @@ pub static BASE_SCRIPT: ClassDescriptor = ClassDescriptor {
     superclass: Some(&BASE_INSTANCE),
     is_abstract: true,
     meta: meta("📄"),
-    properties: &[super::props::bool_property!(ScriptState, "YieldForInstance", "Expose", yield_for_instance), PropertyDescriptor {
+    properties: &[
+        super::props::bool_property!(ScriptState, "YieldForInstance", "Expose", yield_for_instance),
+        PropertyDescriptor {
         name: "ExposeInstances",
         kind: PropertyKind::String,
         category: "Hidden",

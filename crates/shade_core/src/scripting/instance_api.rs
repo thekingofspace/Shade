@@ -73,6 +73,7 @@ fn script_field(lua: &Lua, script: &Instance, key: &str, value: &Value) -> mlua:
                 return Err(Error::runtime("script.Expose must be a table"));
             }
             let runtime = runtime_handle(lua)?;
+            super::expose::check_write(lua, script)?;
             let data = super::expose::unwrap(lua, value)?;
             super::expose::assign(lua, &runtime.game, script, &data)?;
             let previous = runtime.script_value(script, super::expose::DATA_FIELD)?;
@@ -630,7 +631,14 @@ pub fn build_method_table(lua: &Lua, wrap_yielding: &Function, memory: &Table) -
     let mut declared: HashMap<&'static str, Vec<(&'static str, Function)>> = HashMap::new();
     for class in registry.all() {
         let mut methods = match class.name {
-            "BaseInstance" => base_instance_methods(lua, wrap_yielding)?,
+            "BaseInstance" => {
+                let mut methods = base_instance_methods(lua, wrap_yielding)?;
+                let (get, set) = super::expose::accessor_methods(lua)?;
+                methods.push(("Get", get));
+                methods.push(("Set", set));
+                methods
+            }
+            "BaseScript" => super::expose::script_methods(lua)?,
             "DataModel" => data_model_methods(lua)?,
             "PopupService" => super::popup_api::popup_methods(lua)?,
             "MessagingService" => super::messaging_api::messaging_methods(lua)?,
@@ -706,6 +714,8 @@ function SetAttribute(self, name: string, value: (boolean | number | string | Ve
 function GetAttribute(self, name: string): (boolean | number | string | Vector3 | Color3 | CFrame)?
 function GetAttributes(self): { [string]: boolean | number | string | Vector3 | Color3 | CFrame }
 function GetAttributeChangedSignal(self, name: string): GameBindableInput<()>
+function Get(self, ...: any): ...any
+function Set(self, ...: any): ...any
 function AddTag(self, tag: string): ()
 function RemoveTag(self, tag: string): boolean
 function HasTag(self, tag: string): boolean

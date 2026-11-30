@@ -151,77 +151,37 @@ mod tests {
     }
 }
 
-pub const EXPOSE_TYPES_FILE: &str = ".shade/expose.d.luau";
+const EXPOSE_TYPES_FILE: &str = ".shade/expose.d.luau";
 const EXPOSE_PREFIX: &str = "Expose_";
 
-type ExposeCache = std::collections::HashMap<std::path::PathBuf, (Option<std::time::SystemTime>, Option<Vec<crate::scripting::expose_source::ExposeField>>)>;
+static EXPOSE_CLEARED: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashSet<std::path::PathBuf>>> = std::sync::LazyLock::new(Default::default);
 
-static EXPOSE_CACHE: std::sync::LazyLock<parking_lot::Mutex<ExposeCache>> = std::sync::LazyLock::new(Default::default);
-
-fn exposed_fields(path: &Path) -> Option<Vec<crate::scripting::expose_source::ExposeField>> {
-    let modified = std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok();
-    if let Some((stamp, fields)) = EXPOSE_CACHE.lock().get(path)
-        && *stamp == modified
-    {
-        return fields.clone();
+pub fn clear_expose_types(project_root: &Path) -> std::io::Result<bool> {
+    if !EXPOSE_CLEARED.lock().insert(project_root.to_path_buf()) {
+        return Ok(false);
     }
-    let fields = std::fs::read_to_string(path).ok().and_then(|source| crate::scripting::expose_source::parse(&source).ok().flatten()).filter(|fields| !fields.is_empty());
-    EXPOSE_CACHE.lock().insert(path.to_path_buf(), (modified, fields.clone()));
-    fields
-}
-
-fn collect_exposed(project_root: &Path, node: &SourcemapNode, prefix: &str, out: &mut Vec<(String, String, String)>) {
-    let path = if prefix.is_empty() { node.name.clone() } else { format!("{prefix}.{}", node.name) };
-    if node.name.contains('.') {
-        return;
-    }
-    if matches!(node.class_name.as_str(), "Script" | "ModuleScript" | "BehaviourScript")
-        && let Some(file) = node.file_paths.first()
-        && let Some(fields) = exposed_fields(&project_root.join(file))
-    {
-        let name = crate::scripting::expose_source::type_name_for(&path);
-        let declaration = crate::scripting::expose_source::class_declaration(&name, &node.class_name, &fields);
-        out.push((path.clone(), name, declaration));
-    }
-    for child in &node.children {
-        collect_exposed(project_root, child, &path, out);
-    }
-}
-
-pub fn refresh_expose_types(project_root: &Path, root: &SourcemapNode) -> std::io::Result<bool> {
-    let mut exposed = Vec::new();
-    collect_exposed(project_root, root, "", &mut exposed);
-    let declarations: String = exposed.iter().map(|(_, _, declaration)| declaration.as_str()).collect::<Vec<_>>().join("\n");
+    let mut changed = false;
     let types_path = project_root.join(EXPOSE_TYPES_FILE);
-    let types_changed = std::fs::read_to_string(&types_path).unwrap_or_default() != declarations;
-    if types_changed {
-        if let Some(parent) = types_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        crate::project::write_atomic(&types_path, declarations.as_bytes())?;
+    if types_path.exists() {
+        std::fs::remove_file(&types_path)?;
         crate::typedefs::write_to(project_root)?;
+        changed = true;
     }
-    ensure_fills(project_root)?;
     let fills_path = project_root.join(FILLS_FILE);
-    let text = std::fs::read_to_string(&fills_path)?;
+    let Ok(text) = std::fs::read_to_string(&fills_path) else {
+        return Ok(changed);
+    };
     let Ok(mut fills) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return Ok(types_changed);
+        return Ok(changed);
     };
-    let Some(object) = fills.as_object_mut() else {
-        return Ok(types_changed);
+    let Some(types) = fills.get_mut("types").and_then(serde_json::Value::as_object_mut) else {
+        return Ok(changed);
     };
-    let types = object.entry("types").or_insert_with(|| serde_json::json!({}));
-    let Some(types) = types.as_object_mut() else {
-        return Ok(types_changed);
-    };
-    let before = types.clone();
+    let before = types.len();
     types.retain(|_, value| !value.as_str().is_some_and(|name| name.starts_with(EXPOSE_PREFIX)));
-    for (path, name, _) in &exposed {
-        types.insert(path.clone(), serde_json::Value::String(name.clone()));
-    }
-    if *types != before {
+    if types.len() != before {
         crate::project::write_atomic(&fills_path, serde_json::to_string_pretty(&fills).unwrap_or_default().as_bytes())?;
-        return Ok(true);
+        changed = true;
     }
-    Ok(types_changed)
+    Ok(changed)
 }

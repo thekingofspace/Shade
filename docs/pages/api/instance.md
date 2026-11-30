@@ -28,9 +28,22 @@ A few rules apply to every instance:
 | Parent | [BaseInstance](#baseinstance)`?` | `nil` | The instance this one is inside. Set it to move the instance; set it to `nil` to take it out of the tree without destroying it. Parenting an instance to itself or one of its descendants raises an error. After `Destroy`, Parent is locked. |
 | Behaviour | BehaviourScript`?` | `nil` | A [BehaviourScript](behaviours.md#behaviourscripts) to run for this instance while it is in a running game. Changing it clears the instance's own exposed values. |
 | Awake | `boolean` | `true` | Whether the Behaviour runs. |
+| DenyExternalEditing | `boolean` | `false` | On a script: only its own code can change its [Expose](behaviours.md#denyexternalediting) values. On an instance with a Behaviour: only that behaviour's run can change them; cleared when the Behaviour changes. |
 | Archivable | `boolean` | `true` | When `false`, the instance and its descendants are not saved with the scene or model. `Clone` still copies it. Files loaded from [FileStorage](services/FileStorage.md) are not archivable. |
 
 ### Methods
+
+#### Get
+
+`Get(...: any): ...any`
+
+Calls the getter the script bound with `script:BindGetter`, passing the arguments unchanged, and returns its results. On an instance with a running behaviour, it calls that behaviour's getter. See [Getters and setters](behaviours.md#getters-and-setters).
+
+#### Set
+
+`Set(...: any): ...any`
+
+Calls the setter the script bound with `script:BindSetter`, passing the arguments unchanged. On an instance with a running behaviour, it calls that behaviour's setter.
 
 #### AddTag
 

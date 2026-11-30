@@ -26,6 +26,52 @@ pub fn unwrap(lua: &Lua, value: &Value) -> mlua::Result<Value> {
     }
 }
 
+const MAX_STACK_WALK: usize = 64;
+
+fn denies_external(script: &Instance) -> bool {
+    if script.deny_external_editing() {
+        return true;
+    }
+    let container = script.with_state(|state: &ScriptState| state.container.upgrade()).flatten();
+    container.is_some_and(|container| container.deny_external_editing() || container.behaviour().is_some_and(|behaviour| behaviour.deny_external_editing()))
+}
+
+fn calling_script(lua: &Lua) -> Option<Instance> {
+    for level in 1..MAX_STACK_WALK {
+        let function = lua.inspect_stack(level, |debug| debug.function())?;
+        let Some(environment) = function.environment() else {
+            continue;
+        };
+        if let Ok(Some(script)) = environment.raw_get::<Option<Instance>>("script") {
+            return Some(script);
+        }
+    }
+    None
+}
+
+pub fn caller_is(lua: &Lua, script: &Instance) -> bool {
+    let Some(writer) = calling_script(lua) else {
+        return true;
+    };
+    if writer == *script {
+        return true;
+    }
+    crate::scripting::runtime_handle(lua)
+        .ok()
+        .and_then(|runtime| runtime.scheduler.thread_owner(&lua.current_thread()))
+        .is_some_and(|owner| owner == *script)
+}
+
+pub fn check_write(lua: &Lua, script: &Instance) -> mlua::Result<()> {
+    if denies_external(script) && !caller_is(lua, script) {
+        return Err(mlua::Error::runtime(format!(
+            "{} has DenyExternalEditing on, so only its own code can change its Expose; use its :Set(...) instead",
+            script.full_name()
+        )));
+    }
+    Ok(())
+}
+
 pub fn wrap(lua: &Lua, script: &Instance, data: &Value) -> mlua::Result<Value> {
     let Value::Table(table) = data else {
         return Ok(data.clone());
@@ -40,7 +86,42 @@ pub fn wrap(lua: &Lua, script: &Instance, data: &Value) -> mlua::Result<Value> {
         }
         Ok(())
     })?;
-    prelude_function(lua, "wrap")?.call((table, notify))
+    let guarded = script.downgrade();
+    let guard = lua.create_function(move |lua, ()| match guarded.upgrade() {
+        Some(script) => check_write(lua, &script),
+        None => Ok(()),
+    })?;
+    prelude_function(lua, "wrap")?.call((table, notify, guard))
+}
+
+pub fn script_methods(lua: &Lua) -> mlua::Result<Vec<(&'static str, Function)>> {
+    let bind = |kind: &'static str| {
+        lua.create_function(move |lua, (this, callback): (Instance, Option<Function>)| {
+            if !caller_is(lua, &this) {
+                return Err(mlua::Error::runtime(format!("only {}'s own code can bind its {}", this.full_name(), kind.to_ascii_lowercase())));
+            }
+            crate::scripting::runtime_handle(lua)?.set_script_value(lua, &this, kind, callback.map(Value::Function).unwrap_or(Value::Nil))
+        })
+    };
+    Ok(vec![("BindGetter", bind("Getter")?), ("BindSetter", bind("Setter")?)])
+}
+
+pub fn accessor_methods(lua: &Lua) -> mlua::Result<(Function, Function)> {
+    let access = lua.create_function(|lua, (target, kind): (Instance, String)| {
+        let runtime = crate::scripting::runtime_handle(lua)?;
+        let script = if target.is_a("BaseScript") {
+            target.clone()
+        } else {
+            runtime
+                .attached
+                .lock()
+                .get(&target.ptr_id())
+                .map(|entry| entry.copy.clone())
+                .ok_or_else(|| mlua::Error::runtime(format!("{} has no running behaviour to {} values on", target.full_name(), if kind == "Getter" { "get" } else { "set" })))?
+        };
+        runtime.script_value(&script, &kind)
+    })?;
+    prelude_function(lua, "methods")?.call(access)
 }
 
 pub fn set_live(lua: &Lua, target: &Value, key: &str, value: Value) -> mlua::Result<()> {
@@ -92,10 +173,13 @@ fn fill(lua: &Lua, game: &Instance, table: &Table, prefix: &str, references: &BT
     }
     let pairs: Vec<(Value, Value)> = table.clone().pairs::<Value, Value>().collect::<mlua::Result<_>>()?;
     for (key, value) in pairs {
-        let Value::String(name) = &key else {
-            continue;
+        let name = match &key {
+            Value::String(name) => name.to_str()?.to_string(),
+            Value::Integer(index) => index.to_string(),
+            Value::Number(number) if number.fract() == 0.0 => (*number as i64).to_string(),
+            _ => continue,
         };
-        let path = if prefix.is_empty() { name.to_str()?.to_string() } else { format!("{prefix}.{}", name.to_str()?) };
+        let path = if prefix.is_empty() { name } else { format!("{prefix}.{name}") };
         match &value {
             Value::Table(inner) if !marker.equals(&value)? => fill(lua, game, inner, &path, references, marker, depth + 1)?,
             _ if marker.equals(&value)? => {
@@ -177,20 +261,31 @@ pub fn evaluate(lua: &Lua, game: &Instance, literal: &str) -> mlua::Result<Value
     lua.load(chunk).set_mode(mlua::chunk::ChunkMode::Binary).set_environment(literal_environment(lua)?).eval()
 }
 
+fn path_key(lua: &Lua, table: &Table, part: &str) -> mlua::Result<Value> {
+    if let Ok(index) = part.parse::<i64>()
+        && table.raw_get::<Value>(part)?.is_nil()
+    {
+        return Ok(Value::Integer(index));
+    }
+    Ok(Value::String(lua.create_string(part)?))
+}
+
 pub fn set_path(lua: &Lua, table: &Table, key: &str, value: Value) -> mlua::Result<()> {
     let parts: Vec<&str> = key.split('/').collect();
     let mut current = table.clone();
     for part in &parts[..parts.len() - 1] {
-        current = match current.raw_get::<Value>(*part)? {
+        let slot = path_key(lua, &current, part)?;
+        current = match current.raw_get::<Value>(&slot)? {
             Value::Table(inner) => inner,
             _ => {
                 let inner = lua.create_table()?;
-                current.raw_set(*part, &inner)?;
+                current.raw_set(slot, &inner)?;
                 inner
             }
         };
     }
-    current.raw_set(*parts.last().unwrap_or(&key), value)
+    let last = path_key(lua, &current, parts.last().unwrap_or(&key))?;
+    current.raw_set(last, value)
 }
 
 pub fn assign(lua: &Lua, game: &Instance, script: &Instance, value: &Value) -> mlua::Result<()> {
@@ -239,7 +334,9 @@ mod tests {
 }
 
 crate::luau_types!(crate::typedefs::TypeSection::ClassMembers("BaseScript"), 1, r#"
-Expose: any
+Expose: { [any]: any }
+function BindGetter(self, getter: ((...any) -> ...any)?): ()
+function BindSetter(self, setter: ((...any) -> ...any)?): ()
 Update: GameBindableInput<number>
 ExposedChanged: GameBindableInput<string>
 Container: Instance?

@@ -223,6 +223,7 @@ struct InstanceData {
     behaviour: Option<WeakInstance>,
     awake: bool,
     behaviour_expose: String,
+    deny_external_editing: bool,
 }
 
 struct InstanceInner {
@@ -330,6 +331,7 @@ impl Instance {
                 behaviour: None,
                 awake: true,
                 behaviour_expose: String::new(),
+                deny_external_editing: false,
             }),
             signals: InstanceSignals::new(),
         }))
@@ -378,6 +380,7 @@ impl Instance {
             } else {
                 data.behaviour = behaviour.map(Instance::downgrade);
                 data.behaviour_expose.clear();
+                data.deny_external_editing = false;
                 true
             }
         };
@@ -399,6 +402,31 @@ impl Instance {
         if changed {
             self.fire_changed("BehaviourExpose");
         }
+    }
+
+    pub fn deny_external_editing(&self) -> bool {
+        self.0.data.read().deny_external_editing
+    }
+
+    pub fn set_deny_external_editing(&self, deny: bool) {
+        let changed = {
+            let mut data = self.0.data.write();
+            std::mem::replace(&mut data.deny_external_editing, deny) != deny
+        };
+        if changed {
+            self.fire_changed("DenyExternalEditing");
+        }
+    }
+
+    pub fn restore_behaviour(&self, behaviour: Option<&Instance>) {
+        let (expose, deny) = {
+            let data = self.0.data.read();
+            (data.behaviour_expose.clone(), data.deny_external_editing)
+        };
+        self.set_behaviour(behaviour);
+        let mut data = self.0.data.write();
+        data.behaviour_expose = expose;
+        data.deny_external_editing = deny;
     }
 
     pub fn awake(&self) -> bool {
@@ -741,9 +769,9 @@ impl Instance {
     }
 
     fn clone_recursive(&self, clones: &mut HashMap<usize, Instance>) -> Instance {
-        let (name, archivable, state, children, attributes, tags, behaviour, awake, behaviour_expose) = {
+        let (name, archivable, state, children, attributes, tags, behaviour, awake, behaviour_expose, deny_external_editing) = {
             let data = self.0.data.read();
-            (data.name.clone(), data.archivable, data.state.clone_state(), data.children.clone(), data.attributes.clone(), data.tags.clone(), data.behaviour.clone(), data.awake, data.behaviour_expose.clone())
+            (data.name.clone(), data.archivable, data.state.clone_state(), data.children.clone(), data.attributes.clone(), data.tags.clone(), data.behaviour.clone(), data.awake, data.behaviour_expose.clone(), data.deny_external_editing)
         };
         let copy = Self::from_parts(self.class(), Uuid::new_v4(), name, archivable, state);
         {
@@ -753,6 +781,7 @@ impl Instance {
             data.behaviour = behaviour;
             data.awake = awake;
             data.behaviour_expose = behaviour_expose;
+            data.deny_external_editing = deny_external_editing;
         }
         clones.insert(self.ptr_id(), copy.clone());
         let copied_children: Vec<Instance> = children.iter().map(|child| child.clone_recursive(clones)).collect();

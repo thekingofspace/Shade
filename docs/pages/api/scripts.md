@@ -31,7 +31,7 @@ Compiled games ship the scripts as Luau bytecode inside the game's encrypted dat
 
 It adds no methods or events.
 
-Scripts can expose settings as editable fields in Studio with `script.Expose`, run code every frame with `script.Update`, and BehaviourScripts (`.b.luau`) can be attached to any instance. See [Exposed fields and behaviours](behaviours.md).
+Scripts can expose settings as editable fields in Studio with `script.Expose`, run code every frame with `script.Update`, and BehaviourScripts (`.b.luau`) can be attached to any instance except scripts. `DenyExternalEditing` keeps other code from changing a script's exposed values, and `script:BindGetter`/`script:BindSetter` define what `:Get(...)`/`:Set(...)` do. See [Exposed fields and behaviours](behaviours.md).
 
 ## Script
 

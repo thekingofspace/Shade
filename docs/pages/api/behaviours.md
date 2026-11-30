@@ -28,6 +28,20 @@ print(script.Expose.Gun.Damage)
 
 When you select the script in Studio, Properties shows an **Exposed** section with one editor per field: numbers, strings, booleans, `Vector3`, `Vector2`, `Color3` (`new` or `fromRGB`), `UDim2` (`new`, `fromScale`, `fromOffset`), `Enum` items and nested tables. Editing a field rewrites that value in the script file, keeping the rest of the file (comments included) as it was. Edits are undoable. Values computed in code (like `math.max(1, 2)`) are shown but can only be changed in the file.
 
+A field can also name a local defined earlier in the same scope. Studio shows the local's value and edits the `local` line:
+
+```lua
+local list = { 1, 2, 3 }
+local speed: number = 16
+
+script.Expose = {
+	List = list,
+	Speed = speed,
+}
+```
+
+Arrays get one editor per element (`List/1`, `List/2`, ...) and are typed as `{ number }`. A local that is computed (`local speed = base * 2`) or declared inside another block shows as a computed value.
+
 If the file has a syntax error, the section says **Script failed to compile** with the error, and the script fails to run as usual. Everything else about the script is unchanged: `script.Expose` is just a table the script can read, and other scripts can read it too through `TargetScript.Expose`.
 
 ### Instance fields
@@ -45,9 +59,9 @@ The assignment is saved on the script instance as the instance's path (such as `
 | --- | --- | --- |
 | YieldForInstance | boolean | When true, the script waits to start until every assigned instance exists, like `WaitForChild`, and warns after 5 seconds. When false (the default), missing instances are `nil`. |
 
-### Types and autocomplete
+### Types
 
-Studio writes a type for every script that has a `script.Expose` table (in `.shade/expose.d.luau`, added to `types.d.luau`) and maps it in `fills.lsp`, so `script.Expose.` autocompletes with the real field names and types. It updates within a second of saving the file.
+`script.Expose` is typed as `{ [any]: any }`, so any field can be read or written without type errors.
 
 ### ExposedChanged
 
@@ -76,6 +90,45 @@ table.insert(gun.Expose.Targets, workspace.Dummy)
 
 Studio's Properties panel keeps showing the values in the file; runtime changes aren't written back.
 
+### DenyExternalEditing
+
+Turn on `DenyExternalEditing` (in the script's Expose properties) to stop other code from changing the script's exposed values. The script's own code can still change them, and any script can still read them. A write from outside raises an error, as does reassigning `script.Expose` or binding a getter or setter from outside:
+
+```lua
+local gun = game.GameScriptService.Gun
+print(gun.Expose.Damage)
+gun.Expose.Damage = 40
+```
+
+For a BehaviourScript, each run counts as its own script: a behaviour can change its own values, but not those of another instance running the same behaviour. Code counts as the script's own when it is written in the script, or when it runs in one of the script's threads (a helper module the script calls). Turning it on for the BehaviourScript applies to every run. An instance with a Behaviour also has its own `DenyExternalEditing`, for that instance only; changing or clearing its Behaviour turns it off.
+
+## Getters and setters
+
+A script decides how others read and change it by binding a getter and a setter. Any code can then call `:Get(...)` and `:Set(...)` on the script, or on an instance whose behaviour bound them. Whatever you pass is handed to the bound function unchanged, and its results are returned, so you choose the arguments:
+
+```lua
+script.Expose = { Health = 100, Shield = 50 }
+
+script:BindGetter(function(...)
+	local name = ...
+	return script.Expose[name]
+end)
+
+script:BindSetter(function(name, value)
+	if name == "Health" then
+		script.Expose.Health = math.clamp(value, 0, 100)
+	end
+end)
+```
+
+```lua
+local enemy = workspace.Enemy
+print(enemy:Get("Health"))
+enemy:Set("Health", 250)
+```
+
+The bound functions run as the script's own code, so they may change its Expose even when `DenyExternalEditing` is on, and they may yield. `BindGetter(nil)` and `BindSetter(nil)` remove them. Only the script itself can bind them. Calling `:Get` or `:Set` on a script or instance with nothing bound, or on an instance whose behaviour isn't running, raises an error.
+
 ## script.Update
 
 `script.Update` is a signal that fires every frame with the time since the last frame, for as long as the script runs. Its connections are released when the script stops.
@@ -88,12 +141,13 @@ end)
 
 ## BehaviourScripts
 
-A BehaviourScript (file suffix `.b.luau`) never runs on its own. Every instance has two properties:
+A BehaviourScript (file suffix `.b.luau`) never runs on its own. Every instance except scripts has these properties (Scripts, ModuleScripts and BehaviourScripts can't have a Behaviour):
 
 | Property | Type | Default | Description |
 | --- | --- | --- | --- |
 | Behaviour | BehaviourScript? | `nil` | The behaviour to run for this instance. |
 | Awake | boolean | `true` | Whether the behaviour runs. Set it to `false` on a template, clone the template, and set the clone's `Awake` to `true` to start it. |
+| DenyExternalEditing | boolean | `false` | Only the behaviour's own run can change its exposed values. Shown in Studio while the instance has a Behaviour; cleared when the Behaviour changes. |
 
 While an instance is in a running game, has a Behaviour and is Awake, the behaviour runs once for it, as its own script. Inside, `script.Container` is that instance:
 

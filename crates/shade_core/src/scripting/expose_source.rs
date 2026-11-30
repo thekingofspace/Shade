@@ -170,9 +170,69 @@ impl<'a> Lexer<'a> {
     }
 }
 
+const MAX_LOCAL_DEPTH: usize = 8;
+
 struct Parser {
     tokens: Vec<(Token, usize, usize)>,
     index: usize,
+    locals: std::collections::HashMap<String, usize>,
+    resolving: Vec<String>,
+}
+
+fn is_name(token: Option<&(Token, usize, usize)>, names: &[&str]) -> bool {
+    matches!(token, Some((Token::Name(name), _, _)) if names.contains(&name.as_str()))
+}
+
+fn continues(token: Option<&Token>) -> bool {
+    match token {
+        Some(Token::Symbol(symbol)) => "+-*/%^.<>=~:([{#".contains(*symbol),
+        Some(Token::Name(name)) => matches!(name.as_str(), "and" | "or"),
+        Some(Token::Text(_)) => true,
+        _ => false,
+    }
+}
+
+fn local_value_start(tokens: &[(Token, usize, usize)], name_index: usize) -> Option<usize> {
+    let mut index = name_index + 1;
+    if matches!(tokens.get(index), Some((Token::Symbol(':'), _, _))) {
+        let mut depth = 0i32;
+        index += 1;
+        loop {
+            match tokens.get(index).map(|(token, _, _)| token) {
+                None => return None,
+                Some(Token::Symbol('-')) if matches!(tokens.get(index + 1), Some((Token::Symbol('>'), _, _))) => index += 1,
+                Some(Token::Symbol('(' | '{' | '[' | '<')) => depth += 1,
+                Some(Token::Symbol(')' | '}' | ']' | '>')) => depth -= 1,
+                Some(Token::Symbol('=')) if depth == 0 => break,
+                _ => {}
+            }
+            index += 1;
+        }
+    }
+    matches!(tokens.get(index), Some((Token::Symbol('='), _, _))).then_some(index + 1)
+}
+
+fn visible_locals(tokens: &[(Token, usize, usize)], before: usize) -> std::collections::HashMap<String, usize> {
+    let mut locals = std::collections::HashMap::new();
+    let mut depth = 0i32;
+    let mut floor = 0i32;
+    for index in (0..before).rev() {
+        let token = tokens.get(index);
+        if is_name(token, &["end", "until"]) {
+            depth += 1;
+        } else if is_name(token, &["function", "do", "if", "repeat"]) {
+            depth -= 1;
+            floor = floor.min(depth);
+        } else if is_name(token, &["local"])
+            && depth == floor
+            && let Some((Token::Name(name), _, _)) = tokens.get(index + 1)
+            && !locals.contains_key(name)
+            && let Some(start) = local_value_start(tokens, index + 1)
+        {
+            locals.insert(name.clone(), start);
+        }
+    }
+    locals
 }
 
 impl Parser {
@@ -236,10 +296,53 @@ impl Parser {
         Err(String::from("the Expose table is never closed"))
     }
 
+    fn ends_value(&self, index: usize, statement: bool) -> bool {
+        let token = self.tokens.get(index).map(|(token, _, _)| token);
+        if statement { !continues(token) } else { matches!(token, Some(Token::Symbol(',' | ';' | '}'))) }
+    }
+
+    fn statement_other(source: &str, start: usize) -> (String, usize) {
+        let end = source[start..].find('\n').map(|offset| start + offset).unwrap_or(source.len());
+        (source[start..end].trim().trim_end_matches(';').trim().to_string(), end)
+    }
+
+    fn resolve_local(&mut self, source: &str, path: &[String], fields: &mut Vec<ExposeField>, statement: bool) -> Result<bool, String> {
+        let Some((Token::Name(name), _, _)) = self.tokens.get(self.index).cloned() else {
+            return Ok(false);
+        };
+        let Some(&target) = self.locals.get(&name) else {
+            return Ok(false);
+        };
+        if target >= self.index || !self.ends_value(self.index + 1, statement) || self.resolving.len() >= MAX_LOCAL_DEPTH || self.resolving.contains(&name) {
+            return Ok(false);
+        }
+        let resume = self.index + 1;
+        self.resolving.push(name);
+        self.index = target;
+        let result = self.value_in(source, path.to_vec(), fields, true);
+        self.resolving.pop();
+        self.index = resume;
+        result.map(|_| true)
+    }
+
     fn value(&mut self, source: &str, path: Vec<String>, fields: &mut Vec<ExposeField>) -> Result<(), String> {
+        self.value_in(source, path, fields, false)
+    }
+
+    fn value_in(&mut self, source: &str, path: Vec<String>, fields: &mut Vec<ExposeField>, statement: bool) -> Result<(), String> {
         let start = self.tokens.get(self.index).map(|(_, start, _)| *start).ok_or("the Expose table is never closed")?;
         if matches!(self.peek(), Some(Token::Symbol('{'))) {
-            return self.table(source, path, fields);
+            let before = fields.len();
+            self.table(source, path.clone(), fields)?;
+            if statement && !self.ends_value(self.index, true) {
+                fields.truncate(before);
+                let (text, end) = Self::statement_other(source, start);
+                fields.push(ExposeField { path, value: ExposeValue::Other(text), start, end });
+            }
+            return Ok(());
+        }
+        if self.resolve_local(source, &path, fields, statement)? {
+            return Ok(());
         }
         let checkpoint = self.index;
         let typed = match self.take()? {
@@ -250,7 +353,7 @@ impl Parser {
             },
             (Token::Text(text), _, _) => Some(ExposeValue::String(text)),
             (Token::Name(name), _, _) if name == "true" || name == "false" => Some(ExposeValue::Bool(name == "true")),
-            (Token::Name(name), _, _) if name == "Instance" && matches!(self.peek(), Some(Token::Symbol(',' | ';' | '}'))) => Some(ExposeValue::Instance(None)),
+            (Token::Name(name), _, _) if name == "Instance" && self.ends_value(self.index, statement) => Some(ExposeValue::Instance(None)),
             (Token::Name(name), _, _)
                 if name == "Instance"
                     && matches!(self.tokens.get(self.index), Some((Token::Symbol(':'), _, _)))
@@ -297,9 +400,14 @@ impl Parser {
             }
             _ => None,
         };
-        let simple_end = matches!(self.peek(), Some(Token::Symbol(',' | ';' | '}')));
+        let simple_end = self.ends_value(self.index, statement);
         let value = match typed {
             Some(value) if simple_end => value,
+            _ if statement => {
+                let (text, end) = Self::statement_other(source, start);
+                fields.push(ExposeField { path, value: ExposeValue::Other(text), start, end });
+                return Ok(());
+            }
             _ => {
                 self.index = checkpoint;
                 self.skip_expression()?;
@@ -373,7 +481,8 @@ pub fn parse(source: &str) -> Result<Option<Vec<ExposeField>>, String> {
     if !matches!(tokens.get(start + 4), Some((Token::Symbol('{'), _, _))) {
         return Err(String::from("script.Expose must be set to a table written in the script, like script.Expose = { Speed = 10 }"));
     }
-    let mut parser = Parser { tokens, index: start + 4 };
+    let locals = visible_locals(&tokens, start);
+    let mut parser = Parser { tokens, index: start + 4, locals, resolving: Vec::new() };
     let mut fields = Vec::new();
     parser.table(source, Vec::new(), &mut fields)?;
     Ok(Some(fields))
@@ -434,92 +543,6 @@ pub fn replace(source: &str, key: &str, value: &ExposeValue) -> Result<String, S
     Ok(out)
 }
 
-fn is_identifier(name: &str) -> bool {
-    let mut characters = name.chars();
-    characters.next().is_some_and(|first| first.is_ascii_alphabetic() || first == '_') && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
-}
-
-fn value_type(value: &ExposeValue) -> String {
-    match value {
-        ExposeValue::Number(_) => String::from("number"),
-        ExposeValue::String(_) => String::from("string"),
-        ExposeValue::Bool(_) => String::from("boolean"),
-        ExposeValue::Instance(None) => String::from("Instance?"),
-        ExposeValue::Instance(Some(kind)) => format!("{kind}?"),
-        ExposeValue::Vector3(_) => String::from("Vector3"),
-        ExposeValue::Vector2(_) => String::from("Vector2"),
-        ExposeValue::Color3(..) => String::from("Color3"),
-        ExposeValue::UDim2(_) => String::from("UDim2"),
-        ExposeValue::Enum(kind, _) => format!("Enum{kind}"),
-        ExposeValue::Other(_) => String::from("any"),
-    }
-}
-
-#[derive(Default)]
-struct TypeNode {
-    value: Option<String>,
-    children: Vec<(String, TypeNode)>,
-}
-
-impl TypeNode {
-    fn insert(&mut self, path: &[String], kind: String) {
-        let Some((first, rest)) = path.split_first() else {
-            self.value = Some(kind);
-            return;
-        };
-        let index = match self.children.iter().position(|(name, _)| name == first) {
-            Some(index) => index,
-            None => {
-                self.children.push((first.clone(), TypeNode::default()));
-                self.children.len() - 1
-            }
-        };
-        self.children[index].1.insert(rest, kind);
-    }
-
-    fn render(&self) -> String {
-        if self.children.is_empty() {
-            return self.value.clone().unwrap_or_else(|| String::from("{}"));
-        }
-        let mut parts = Vec::new();
-        let mut positional = false;
-        for (name, child) in &self.children {
-            if name.parse::<usize>().is_ok() {
-                positional = true;
-            } else if is_identifier(name) {
-                parts.push(format!("{name}: {}", child.render()));
-            } else {
-                parts.push(format!("[{}]: {}", quote(name), child.render()));
-            }
-        }
-        if positional {
-            parts.push(String::from("[number]: any"));
-        }
-        format!("{{ {} }}", parts.join(", "))
-    }
-}
-
-pub fn table_type(fields: &[ExposeField]) -> String {
-    let mut root = TypeNode::default();
-    for field in fields {
-        root.insert(&field.path, value_type(&field.value));
-    }
-    if root.children.is_empty() { String::from("{}") } else { root.render() }
-}
-
-pub fn class_declaration(name: &str, base: &str, fields: &[ExposeField]) -> String {
-    format!("declare extern type {name} extends {base} with\n\tExpose: {}\nend\n", table_type(fields))
-}
-
-pub fn type_name_for(path: &str) -> String {
-    let mut hash: u32 = 2166136261;
-    for byte in path.bytes() {
-        hash = (hash ^ byte as u32).wrapping_mul(16777619);
-    }
-    let cleaned: String = path.chars().map(|character| if character.is_ascii_alphanumeric() { character } else { '_' }).collect();
-    format!("Expose_{cleaned}_{hash:08x}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -556,7 +579,6 @@ print(script.Expose.Speed)
         let typed = parse("script.Expose = { A = Instance :: Part, B = Instance :: any }").unwrap().unwrap();
         assert_eq!(typed[0].value, ExposeValue::Instance(Some(String::from("Part"))));
         assert_eq!(typed[1].value, ExposeValue::Instance(None));
-        assert!(class_declaration("X", "Script", &typed).contains("A: Part?"));
         assert_eq!(fields[4].value, ExposeValue::Vector3([0.0, -5.5, 10.0]));
         assert_eq!(fields[6].value, ExposeValue::Enum(String::from("CameraType"), String::from("Scriptable")));
         assert_eq!(fields[8].value, ExposeValue::String(String::from("pew")));
@@ -571,11 +593,26 @@ print(script.Expose.Speed)
         assert_eq!(parse("print(1)").unwrap(), None);
         assert!(parse("script.Expose = {\n\tSpeed = 1,\n").is_err());
         assert!(parse("script.Expose = makeTable()").is_err());
-        let declaration = class_declaration("Expose_Test", "Script", &fields);
-        assert!(declaration.contains("Speed: number"), "{declaration}");
-        assert!(declaration.contains("Target: Instance?"), "{declaration}");
-        assert!(declaration.contains("Gun: { Damage: number, Sound: string, [\"Fire Rate\"]: number }"), "{declaration}");
-        assert!(declaration.contains("Mode: EnumCameraType"), "{declaration}");
-        assert!(declaration.contains("[number]: any"), "{declaration}");
+    }
+
+    #[test]
+    fn expose_fields_resolve_locals() {
+        let source = "local list = {1, 2, 3}\nlocal speed: number = 16\nlocal door = Instance\nlocal tint = Color3.fromRGB(255, 0, 0)\ndo\n\tlocal hidden = 5\nend\nlocal computed = math.max(1, 2)\nlocal alias = speed\nlocal tagged = { 'a' } :: { string }\n\nscript.Expose = {\n\tList = list,\n\tSpeed = speed,\n\tDoor = door,\n\tTint = tint,\n\tHidden = hidden,\n\tComputed = computed,\n\tAlias = alias,\n\tTagged = tagged,\n}\n";
+        let fields = parse(source).unwrap().unwrap();
+        let keys: Vec<String> = fields.iter().map(ExposeField::key).collect();
+        assert_eq!(keys, ["List/1", "List/2", "List/3", "Speed", "Door", "Tint", "Hidden", "Computed", "Alias", "Tagged"]);
+        assert_eq!(fields[1].value, ExposeValue::Number(2.0));
+        assert_eq!(fields[3].value, ExposeValue::Number(16.0));
+        assert_eq!(fields[4].value, ExposeValue::Instance(None));
+        assert_eq!(fields[5].value, ExposeValue::Color3([1.0, 0.0, 0.0], ColorStyle::Rgb));
+        assert_eq!(fields[6].value, ExposeValue::Other(String::from("hidden")));
+        assert_eq!(fields[7].value, ExposeValue::Other(String::from("math.max(1, 2)")));
+        assert_eq!(fields[8].value, ExposeValue::Number(16.0));
+        assert_eq!(fields[9].value, ExposeValue::Other(String::from("{ 'a' } :: { string }")));
+        let edited = replace(source, "List/2", &ExposeValue::Number(20.0)).unwrap();
+        assert!(edited.starts_with("local list = {1, 20, 3}\n"), "{edited}");
+        let edited = replace(&edited, "Speed", &ExposeValue::Number(24.0)).unwrap();
+        assert!(edited.contains("local speed: number = 24\n"), "{edited}");
+        assert!(edited.contains("\tList = list,"), "{edited}");
     }
 }

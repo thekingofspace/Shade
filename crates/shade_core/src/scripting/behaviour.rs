@@ -39,7 +39,7 @@ pub fn take(root: &Instance) -> Vec<Instance> {
 }
 
 pub fn wants(instance: &Instance, root: &Instance) -> Option<Instance> {
-    if instance.is_destroyed() || !instance.awake() || instance.root() != *root {
+    if instance.is_destroyed() || !instance.awake() || instance.is_a("BaseScript") || instance.root() != *root {
         return None;
     }
     instance.behaviour()

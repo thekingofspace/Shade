@@ -153,13 +153,7 @@ pub fn write_in_background(directory: std::path::PathBuf) {
 
 pub fn write_to(directory: &Path) -> std::io::Result<()> {
     let path = directory.join(TYPES_FILE);
-    let mut contents = generate();
-    if let Ok(exposed) = std::fs::read_to_string(directory.join(crate::sourcemap::EXPOSE_TYPES_FILE))
-        && !exposed.trim().is_empty()
-    {
-        contents.push('\n');
-        contents.push_str(&exposed);
-    }
+    let contents = generate();
     if std::fs::read_to_string(&path).ok().as_deref() == Some(contents.as_str()) {
         return Ok(());
     }

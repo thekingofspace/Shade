@@ -2068,4 +2068,85 @@ print("done", part.Expose.Speed)"#,
     assert_eq!(count("mover Speed 4"), 1, "{printed:#?}");
     assert_eq!(count("mover Speed 6"), 1, "{printed:#?}");
     assert!(printed.contains(&String::from("done 6")), "{printed:#?}");
+    harness.runtime.set_exposed("scripts/Config.luau", "List/1", "\"z\"");
+    harness.run(r#"local list = game:GetService("GameModuleService").Config.Expose.List
+print("live", list[1], list["1"], #list)"#);
+    harness.pump_until(|harness| harness.printed().iter().any(|line| line.starts_with("live")));
+    assert!(harness.printed().contains(&String::from("live z nil 2")), "{:#?}", harness.printed());
+    assert_eq!(harness.printed().iter().filter(|line| line.as_str() == "changed List/1").count(), 1, "{:#?}", harness.printed());
+}
+
+#[test]
+fn deny_external_editing_getters_and_setters() {
+    let harness = Harness::new();
+    let guarded = harness.module(
+        "Guarded",
+        r#"script.Expose = { Speed = 1, Secret = "hidden" }
+script:BindGetter(function(name)
+	if name == "Secret" then
+		return "nope"
+	end
+	return script.Expose[name]
+end)
+script:BindSetter(function(name, value)
+	if name == "Speed" then
+		script.Expose.Speed = math.clamp(value, 0, 10)
+	end
+end)
+return {}"#,
+    );
+    guarded.instance().set_property("DenyExternalEditing", shade_core::instance::Variant::Bool(true)).unwrap();
+    harness.module(
+        "Open",
+        r##"script.Expose = { Gun = { Damage = 5 } }
+script:BindGetter(function(...)
+	return select("#", ...), ...
+end)
+script:BindSetter(function(first, second, third)
+	script.Expose.Gun.Damage = first + second + third
+	return "set"
+end)
+return {}"##,
+    );
+    harness.module(
+        "Intruder",
+        r#"local service = game:GetService("GameModuleService")
+local guarded = service.Guarded
+return {
+	poke = function() guarded.Expose.Speed = 99 end,
+	reassign = function() guarded.Expose = {} end,
+	bind = function() guarded:BindGetter(nil) end,
+	set = function(value) guarded:Set("Speed", value) end,
+	get = function(name) return guarded:Get(name) end,
+	open = function() return service.Open:Set(2, 3, 4), service.Open:Get("a", nil, 3) end,
+}"#,
+    );
+    harness.run(
+        r#"local service = game:GetService("GameModuleService")
+require(service.Guarded)
+require(service.Open)
+local intruder = require(service.Intruder)
+local ok, problem = pcall(intruder.poke)
+print("poke", ok, string.find(tostring(problem), "DenyExternalEditing") ~= nil, service.Guarded.Expose.Speed)
+print("reassign", (pcall(intruder.reassign)))
+print("bind", (pcall(intruder.bind)))
+intruder.set(50)
+print("set", service.Guarded.Expose.Speed, intruder.get("Speed"), intruder.get("Secret"))
+print("open", intruder.open())
+print("damage", service.Open.Expose.Gun.Damage, (pcall(function() return service.Intruder:Get() end)))
+print("part", (pcall(function() return Instance.new("Part"):Get("Speed") end)))
+local behaviour = Instance.new("BehaviourScript")
+local ok2, problem2 = pcall(function() Instance.new("Script").Behaviour = behaviour end)
+print("script behaviour", ok2, string.find(tostring(problem2), "can't have a Behaviour") ~= nil, (pcall(function() behaviour.Behaviour = behaviour end)))"#,
+    );
+    harness.expect_printed(&[
+        "poke false true 1",
+        "reassign false",
+        "bind false",
+        "set 10 10 nope",
+        "open set 3 a nil 3",
+        "damage 9 false",
+        "part false",
+        "script behaviour false true false",
+    ]);
 }

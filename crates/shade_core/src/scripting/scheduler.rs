@@ -251,6 +251,10 @@ impl Scheduler {
         }
     }
 
+    pub(crate) fn thread_owner(&self, thread: &Thread) -> Option<crate::instance::Instance> {
+        self.0.owners.lock().get(&(thread.to_pointer() as usize)).and_then(|owner| owner.upgrade())
+    }
+
     fn owner_destroyed(&self, thread: &Thread) -> bool {
         let key = thread.to_pointer() as usize;
         let mut owners = self.0.owners.lock();

@@ -539,6 +539,7 @@ fn serialize_with(instance: &Instance, include_file_storage: bool) -> Option<Ser
             match (property.name, &value) {
                 ("Behaviour", Variant::Instance(None)) | ("Awake", Variant::Bool(true)) => return None,
                 ("BehaviourExpose", Variant::String(text)) if text.is_empty() => return None,
+                ("DenyExternalEditing", Variant::Bool(false)) => return None,
                 _ => {}
             }
             SerializedValue::from_variant(&value).map(|value| (property.name.to_string(), value))
@@ -685,6 +686,12 @@ fn build(
 fn resolve_references(by_uuid: &HashMap<Uuid, Instance>, references: Vec<PendingReference>) {
     for reference in references {
         let target = reference.target.and_then(|uuid| by_uuid.get(&uuid).cloned());
+        if reference.property.name == "Behaviour" {
+            if target.as_ref().is_none_or(|target| target.class_name() == "BehaviourScript") && !reference.instance.is_a("BaseScript") {
+                reference.instance.restore_behaviour(target.as_ref());
+            }
+            continue;
+        }
         apply(&reference.instance, reference.property, Variant::Instance(target));
     }
 }
@@ -758,6 +765,12 @@ mod tests {
         folder.instance().set_attribute("Team", Variant::String(String::from("Red"))).unwrap();
         folder.instance().add_tag("Loot").unwrap();
         folder.instance().add_tag("Red Team").unwrap();
+        let brain = Instance::new("BehaviourScript").unwrap();
+        brain.set_name("Brain").unwrap();
+        brain.set_parent(Some(game.workspace().unwrap().instance())).unwrap();
+        folder.instance().set_property("Behaviour", Variant::Instance(Some(brain.clone()))).unwrap();
+        folder.instance().set_behaviour_expose(String::from(r#"{"Speed":"7"}"#));
+        folder.instance().set_deny_external_editing(true);
         let script = Script::new();
         script.set_source_path("scripts\\Main.luau");
         script.set_parent(Some(game.script_service().unwrap().instance())).unwrap();
@@ -807,6 +820,9 @@ mod tests {
         let binary_folder = from_binary.workspace().unwrap().find_first_child("Stuff", false).unwrap();
         assert_eq!(binary_folder.attribute("Team"), Some(Variant::String(String::from("Red"))));
         assert_eq!(binary_folder.tags(), vec![String::from("Loot"), String::from("Red Team")]);
+        assert_eq!(binary_folder.behaviour().map(|behaviour| behaviour.name()), Some(String::from("Brain")));
+        assert_eq!(binary_folder.behaviour_expose(), r#"{"Speed":"7"}"#);
+        assert!(binary_folder.deny_external_editing());
         let binary_gradient = from_binary.game_ui().unwrap().instance().descendants().into_iter().find(|instance| instance.class_name() == "UIGradient").unwrap();
         assert_eq!(binary_gradient.get_property("Color").unwrap(), Variant::ColorSequence(colors.clone()));
         assert_eq!(binary_gradient.get_property("Transparency").unwrap(), Variant::NumberSequence(crate::datatypes::NumberSequence::between(0.0, 0.5)));
@@ -824,6 +840,11 @@ mod tests {
         let loaded_folder = loaded.workspace().unwrap().find_first_child("Stuff", false).unwrap();
         assert!(loaded_folder.children().is_empty());
         assert_eq!(loaded_folder.tags(), vec![String::from("Loot"), String::from("Red Team")]);
+        assert_eq!(loaded_folder.behaviour().map(|behaviour| behaviour.name()), Some(String::from("Brain")));
+        assert_eq!(loaded_folder.behaviour_expose(), r#"{"Speed":"7"}"#);
+        assert!(loaded_folder.deny_external_editing());
+        loaded_folder.set_behaviour(None);
+        assert!(!loaded_folder.deny_external_editing() && loaded_folder.behaviour_expose().is_empty());
         assert_eq!(loaded_folder.attributes(), vec![(String::from("Health"), Variant::Number(75.0)), (String::from("Team"), Variant::String(String::from("Red")))]);
         let loaded_gradient = loaded.game_ui().unwrap().instance().descendants().into_iter().find(|instance| instance.class_name() == "UIGradient").unwrap();
         assert_eq!(loaded_gradient.get_property("Color").unwrap(), Variant::ColorSequence(colors));

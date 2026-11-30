@@ -194,8 +194,16 @@ local function exposeDiff(root, before, after)
 	end
 end
 
+local function exposeGuard(node)
+	local guard = node.root.guard
+	if guard ~= nil then
+		guard()
+	end
+end
+
 local function exposeMutate(proxy, operation, ...)
 	local node = exposeNodes[proxy]
+	exposeGuard(node)
 	local data = backing[proxy]
 	local before, after = {}, {}
 	exposeFlatten(data, node.path, before, 0, {})
@@ -222,6 +230,7 @@ exposeMeta.__newindex = function(proxy, key, value)
 		error(`Expose keys must be strings or numbers, not {typeof(key)}`, 2)
 	end
 	local node = exposeNodes[proxy]
+	exposeGuard(node)
 	local data = backing[proxy]
 	local path = joinPath(node.path, key)
 	local stored = exposeUnwrap(value)
@@ -576,26 +585,52 @@ memory.methods = {
 
 local expose = {}
 
-function expose.wrap(data, notify)
-	local root = { notify = notify, cache = setmetatable({}, { __mode = "v" }) }
+function expose.wrap(data, notify, guard)
+	local root = { notify = notify, guard = guard, cache = setmetatable({}, { __mode = "v" }) }
 	return exposeWrap(root, "", data)
 end
 
 expose.data = exposeUnwrap
 
+local function pathKey(target, part)
+	local index = tonumber(part)
+	if index ~= nil and target[part] == nil then
+		return index
+	end
+	return part
+end
+
 function expose.set(target, path, value)
 	local parts = string.split(path, "/")
 	local current = target
 	for index = 1, #parts - 1 do
-		local part = parts[index]
-		local inner = current[part]
+		local key = pathKey(current, parts[index])
+		local inner = current[key]
 		if type(inner) ~= "table" then
-			current[part] = {}
-			inner = current[part]
+			current[key] = {}
+			inner = current[key]
 		end
 		current = inner
 	end
-	current[parts[#parts]] = value
+	current[pathKey(current, parts[#parts])] = value
+end
+
+function expose.methods(access)
+	local function get(self, ...)
+		local getter = access(self, "Getter")
+		if getter == nil then
+			error(`{self:GetFullName()} has no getter; its script binds one with script:BindGetter(function(...) end)`, 2)
+		end
+		return getter(...)
+	end
+	local function set(self, ...)
+		local setter = access(self, "Setter")
+		if setter == nil then
+			error(`{self:GetFullName()} has no setter; its script binds one with script:BindSetter(function(...) end)`, 2)
+		end
+		return setter(...)
+	end
+	return get, set
 end
 
 return {
