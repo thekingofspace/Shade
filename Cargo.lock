@@ -6216,11 +6216,11 @@ dependencies = [
 
 [[package]]
 name = "shade_class"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "shade_core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ab_glyph",
  "avian3d",
@@ -6250,7 +6250,7 @@ dependencies = [
 
 [[package]]
 name = "shade_extensions"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bevy",
  "shade_core",
@@ -6259,7 +6259,7 @@ dependencies = [
 
 [[package]]
 name = "shade_player"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bevy",
  "shade_core",
@@ -6268,7 +6268,7 @@ dependencies = [
 
 [[package]]
 name = "shade_server"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bevy",
  "shade_core",
@@ -6278,7 +6278,7 @@ dependencies = [
 
 [[package]]
 name = "shade_studio"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bevy",
  "bevy_egui",
@@ -6303,7 +6303,7 @@ dependencies = [
 
 [[package]]
 name = "shade_tween"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bevy",
  "mlua",
