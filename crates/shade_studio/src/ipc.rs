@@ -423,8 +423,8 @@ pub fn write_sourcemap(context: &mut StudioContext, force: bool) -> Option<PathB
                 bevy::log::warn!("could not write the sourcemap: {error}");
             }
         }
-        if let Err(error) = shade_core::sourcemap::refresh_expose_types(&root, &map) {
-            bevy::log::warn!("could not update the Expose types: {error}");
+        if let Err(error) = shade_core::sourcemap::clear_expose_types(&root) {
+            bevy::log::warn!("could not remove the old Expose types: {error}");
         }
         busy.store(false, Ordering::Release);
     });
@@ -536,6 +536,7 @@ pub fn handle(context: &mut StudioContext, actions: &mut Vec<Action>, action: &s
             }
             let parent = instance.parent();
             let path = roots.path(&instance);
+            context.state.remember_script_tree(&instance);
             instance.set_parent(None).map_err(|error| error.to_string())?;
             context.state.detach_script_files(&instance);
             crate::ui::record(context, Edit::Parent { instance, from: parent, to: None });

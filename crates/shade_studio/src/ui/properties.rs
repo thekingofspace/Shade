@@ -19,26 +19,46 @@ pub fn properties_panel(ui: &mut egui::Ui, state: &StudioState, actions: &mut Ve
         ui.label(egui::RichText::new(instance.class_name()).strong());
     });
     egui::ScrollArea::vertical().id_salt("properties_scroll").auto_shrink([false, false]).show(ui, |ui| {
-        let properties = instance.class().all_properties();
+        let is_script = instance.is_a("BaseScript");
+        let has_behaviour = instance.behaviour().is_some();
+        let properties: Vec<(&'static str, &'static PropertyDescriptor)> = instance
+            .class()
+            .all_properties()
+            .into_iter()
+            .filter_map(|property| match property.name {
+                "Behaviour" | "Awake" if is_script => None,
+                "DenyExternalEditing" if is_script => Some(("Expose", property)),
+                "DenyExternalEditing" if !has_behaviour => None,
+                _ => Some((property.category, property)),
+            })
+            .collect();
         let mut categories: Vec<&'static str> = Vec::new();
-        for property in &properties {
-            if !categories.contains(&property.category) {
-                categories.push(property.category);
+        for (category, _) in &properties {
+            if !categories.contains(category) {
+                categories.push(category);
             }
         }
+        let expose_after = if is_script { "Expose" } else { "Behaviour" };
+        let mut exposed = false;
         for category in categories.into_iter().filter(|category| *category != "Hidden") {
             egui::CollapsingHeader::new(category).default_open(true).show(ui, |ui| {
                 egui::Grid::new(("properties", category)).num_columns(2).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
-                    for property in properties.iter().filter(|property| property.category == category) {
+                    for property in properties.iter().filter(|(shown, _)| *shown == category).map(|(_, property)| *property) {
                         ui.label(property.name);
                         editor(ui, state, &instance, property, actions);
                         ui.end_row();
                     }
                 });
             });
+            if category == expose_after {
+                super::expose_section::expose_section(ui, state, &instance, actions);
+                exposed = true;
+            }
         }
         shader_section(ui, state, &instance, actions);
-        super::expose_section::expose_section(ui, state, &instance, actions);
+        if !exposed {
+            super::expose_section::expose_section(ui, state, &instance, actions);
+        }
         tags_section(ui, &instance, actions);
         attributes_section(ui, &instance, actions);
         if instance.is_a("BaseScript") && ui.button("Open Source File").clicked() {

@@ -645,26 +645,16 @@ fn take_pending(context: &mut StudioContext) -> Option<Navigation> {
     }
 }
 
-pub(crate) fn create_script_file(context: &StudioContext, instance: &Instance) {
+pub(crate) fn create_script_file(context: &mut StudioContext, instance: &Instance) {
     let Some(path) = desired_script_path(instance, &context.state.scene) else {
         return;
     };
     let _ = instance.set_property("SourcePath", Variant::String(path.clone()));
-    let absolute = context.state.project.resolve(&path);
-    let template = template_for(instance);
+    context.state.remember_script_tree(instance);
+    let tree = context.state.script_tree(instance);
     let sender = context.state.emitter();
-    spawn_blocking(move || {
-        let result = absolute
-            .parent()
-            .map(std::fs::create_dir_all)
-            .unwrap_or(Ok(()))
-            .and_then(|_| if absolute.exists() { Ok(()) } else { std::fs::write(&absolute, template) });
-        let message = match result {
-            Ok(()) => format!("Created {path}"),
-            Err(error) => format!("Could not create {path}: {error}"),
-        };
-        let _ = sender.send(StudioEvent::Status(message));
-    });
+    let state = &context.state;
+    state.script_files.create(state.project.root(), &path, template_for(instance), tree, sender);
 }
 
 pub(crate) fn record(context: &mut StudioContext, edit: Edit) {
@@ -1006,6 +996,7 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
                 if instance.is_identity_locked() || parent.is_none() {
                     continue;
                 }
+                context.state.remember_script_tree(&instance);
                 if instance.set_parent(None).is_ok() {
                     context.state.detach_script_files(&instance);
                     edits.push(Edit::Parent { instance: instance.clone(), from: parent, to: None });
@@ -1339,6 +1330,10 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
         Action::Navigate(navigation) => guarded(context, navigation, commands),
         Action::DiscardAndContinue => {
             if let Some(navigation) = take_pending(context) {
+                use crate::script_files::ScriptTree;
+                let keep = if matches!(navigation, Navigation::OpenScene(_)) { vec![ScriptTree::Shared, ScriptTree::Server] } else { Vec::new() };
+                let wait = matches!(navigation, Navigation::Exit | Navigation::Restart(_));
+                context.state.script_files.discard(keep, wait);
                 context.state.dirty = false;
                 navigate(context, navigation, commands);
             }

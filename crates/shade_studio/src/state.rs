@@ -277,6 +277,7 @@ pub struct StudioState {
     pub last_edit_serial: u64,
     pub ipc: Option<crate::ipc::IpcServer>,
     pub script_files: crate::script_files::ScriptFiles,
+    pub script_trees: HashMap<usize, crate::script_files::ScriptTree>,
     pub sourcemap: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     pub sourcemap_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub studio_build: Option<PathBuf>,
@@ -398,6 +399,7 @@ impl StudioState {
             last_edit_serial: 0,
             ipc: None,
             script_files: crate::script_files::ScriptFiles::new(),
+            script_trees: HashMap::new(),
             sourcemap: Default::default(),
             sourcemap_busy: Default::default(),
             studio_build: None,
@@ -476,17 +478,39 @@ impl StudioState {
         self.displayed_game().cast()
     }
 
-    pub fn detach_script_files(&self, instance: &Instance) {
+    pub fn script_tree(&self, instance: &Instance) -> crate::script_files::ScriptTree {
+        use crate::script_files::ScriptTree;
+        let within = |tree: &Instance| instance == tree || instance.is_descendant_of(tree);
+        if within(&self.shared_tree) {
+            ScriptTree::Shared
+        } else if within(&self.server_tree) {
+            ScriptTree::Server
+        } else if within(&self.edit_game) {
+            ScriptTree::Scene
+        } else {
+            self.script_trees.get(&instance.ptr_id()).copied().unwrap_or(ScriptTree::Scene)
+        }
+    }
+
+    pub fn remember_script_tree(&mut self, instance: &Instance) {
+        let tree = self.script_tree(instance);
+        self.script_trees.insert(instance.ptr_id(), tree);
+    }
+
+    pub fn detach_script_files(&mut self, instance: &Instance) {
         if self.is_playing() {
             return;
         }
+        let tree = self.script_tree(instance);
         let trees = [self.edit_game.clone(), self.shared_tree.clone(), self.server_tree.clone()];
-        self.script_files.detach(self.project.root(), instance, &trees);
+        self.script_files.detach(self.project.root(), instance, &trees, tree);
     }
 
-    pub fn attach_script_files(&self, instance: &Instance) {
+    pub fn attach_script_files(&mut self, instance: &Instance) {
         if !self.is_playing() {
-            self.script_files.attach(self.project.root(), instance);
+            self.remember_script_tree(instance);
+            let tree = self.script_tree(instance);
+            self.script_files.attach(self.project.root(), instance, tree);
         }
     }
 
@@ -597,6 +621,10 @@ impl StudioState {
         }
         apply_source_paths(&moves);
         let sender = self.emitter();
+        let moves = moves.into_iter().map(|planned| {
+            let tree = self.script_tree(&planned.instance);
+            (planned, tree)
+        }).collect();
         self.script_files.relayout(self.project.clone(), moves, sender);
     }
 
@@ -628,6 +656,7 @@ impl StudioState {
         let label = self.scene.clone();
         let sender = self.emitter();
         self.dirty = false;
+        self.script_files.commit();
         spawn_blocking(move || {
             let problems = execute_moves(&project, &moves, &templates);
             let encode = |snapshot| shade_core::project::encode_snapshot(snapshot).map_err(|error| std::io::Error::other(error.to_string()));

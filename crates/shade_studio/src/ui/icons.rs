@@ -89,6 +89,25 @@ pub enum Icon {
     GuiConstraint,
     GuiSink,
     Detector,
+    Behaviour,
+    Popup,
+    Message,
+    Database,
+    Scenes,
+    Plug,
+    Tag,
+    PhysicsObject,
+    Selection,
+    Plugin,
+    Widget,
+    Shadable,
+    Voxels,
+    VoxelChunk,
+    VoxelGraph,
+    Wave,
+    Blades,
+    EditableMesh,
+    EditableImage,
     Generic,
     Extension,
 }
@@ -203,6 +222,21 @@ pub fn tint(icon: Icon) -> Option<Color32> {
             Color32::from_rgb(160, 210, 120)
         }
         Icon::GuiSink | Icon::Detector => Color32::from_rgb(250, 180, 90),
+        Icon::Behaviour => Color32::from_rgb(90, 200, 170),
+        Icon::Popup | Icon::Widget => Color32::from_rgb(180, 188, 200),
+        Icon::Message | Icon::Plug => Color32::from_rgb(110, 200, 210),
+        Icon::Database => Color32::from_rgb(120, 190, 240),
+        Icon::Scenes => Color32::from_rgb(210, 140, 240),
+        Icon::Tag => Color32::from_rgb(250, 190, 90),
+        Icon::PhysicsObject => Color32::from_rgb(170, 176, 186),
+        Icon::Selection => Color32::from_rgb(98, 160, 240),
+        Icon::Plugin => Color32::from_rgb(240, 160, 90),
+        Icon::Shadable => Color32::from_rgb(232, 120, 160),
+        Icon::Voxels | Icon::VoxelChunk | Icon::VoxelGraph => Color32::from_rgb(140, 190, 110),
+        Icon::Wave => Color32::from_rgb(100, 180, 240),
+        Icon::Blades => Color32::from_rgb(130, 200, 90),
+        Icon::EditableMesh => Color32::from_rgb(150, 160, 175),
+        Icon::EditableImage => Color32::from_rgb(160, 180, 205),
         _ => return None,
     })
 }
@@ -611,6 +645,161 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             c.disc(2.5, 8.0, 2.0, color);
             c.disc(13.5, 8.0, 2.0, color);
         }
+        Icon::Behaviour => {
+            let page = [(2.5, 1.5), (9.5, 1.5), (12.5, 4.5), (12.5, 8.0), (8.0, 14.5), (2.5, 14.5)];
+            c.fill(&[(2.5, 1.5), (9.5, 1.5), (12.5, 4.5), (12.5, 14.5), (2.5, 14.5)], shade(color, 0.3));
+            c.line(&page, 1.2);
+            c.line(&[(2.5, 14.5), (2.5, 1.5)], 1.2);
+            for y in [5.0, 7.5] {
+                c.line(&[(5.0, y), (10.0, y)], 1.2);
+            }
+            c.disc(11.5, 11.5, 3.9, shade(color, 0.25));
+            c.circle(11.5, 11.5, 3.2, 1.2);
+            c.disc(11.5, 11.5, 1.3, color);
+        }
+        Icon::Popup => {
+            c.rect(1.5, 1.5, 10.5, 9.0, 1.0, 1.2);
+            c.rect_fill(5.0, 6.0, 14.5, 14.0, 1.0, shade(color, 0.35));
+            c.rect(5.0, 6.0, 14.5, 14.0, 1.0, 1.2);
+            c.rect_fill(5.0, 6.0, 14.5, 8.5, 1.0, color);
+        }
+        Icon::Message => {
+            c.rect(1.5, 2.0, 14.5, 11.0, 2.0, 1.3);
+            c.fill(&[(4.0, 10.5), (8.0, 10.5), (4.0, 14.5)], color);
+            for x in [5.0, 8.0, 11.0] {
+                c.disc(x, 6.5, 1.0, color);
+            }
+        }
+        Icon::Database => {
+            let ellipse = |y: f32, from: f32, to: f32| -> Vec<(f32, f32)> {
+                (0..=20)
+                    .map(|step| {
+                        let angle = (from + (to - from) * step as f32 / 20.0).to_radians();
+                        (8.0 + 5.5 * angle.cos(), y + 2.0 * angle.sin())
+                    })
+                    .collect()
+            };
+            c.closed(&ellipse(3.5, 0.0, 360.0), 1.2);
+            c.line(&ellipse(8.0, 0.0, 180.0), 1.2);
+            c.line(&ellipse(12.5, 0.0, 180.0), 1.2);
+            c.line(&[(2.5, 3.5), (2.5, 12.5)], 1.2);
+            c.line(&[(13.5, 3.5), (13.5, 12.5)], 1.2);
+        }
+        Icon::Scenes => {
+            c.rect_fill(2.0, 6.5, 14.0, 14.0, 1.0, shade(color, 0.35));
+            c.rect(2.0, 6.5, 14.0, 14.0, 1.0, 1.2);
+            c.closed(&[(1.8, 5.2), (13.5, 2.0), (14.2, 4.3), (2.5, 7.4)], 1.2);
+            c.line(&[(5.5, 4.3), (6.8, 6.6)], 1.1);
+            c.line(&[(9.2, 3.3), (10.5, 5.6)], 1.1);
+        }
+        Icon::Plug => {
+            c.line(&[(6.0, 1.5), (6.0, 5.0)], 1.4);
+            c.line(&[(10.0, 1.5), (10.0, 5.0)], 1.4);
+            c.rect_fill(3.5, 5.0, 12.5, 10.0, 1.5, color);
+            c.fill(&[(5.5, 10.0), (10.5, 10.0), (9.0, 12.0), (7.0, 12.0)], color);
+            c.line(&[(8.0, 12.0), (8.0, 15.0)], 1.4);
+        }
+        Icon::Tag => {
+            let outline = [(2.0, 2.0), (8.5, 2.0), (14.5, 8.0), (8.0, 14.5), (2.0, 8.5)];
+            c.fill(&[(2.0, 2.0), (8.5, 2.0), (14.5, 8.0), (8.0, 14.5), (2.0, 8.5)], shade(color, 0.35));
+            c.closed(&outline, 1.3);
+            c.disc(5.5, 5.5, 1.4, color);
+        }
+        Icon::PhysicsObject => {
+            c.arc(8.0, 5.5, 3.0, 180.0, 360.0, 1.5);
+            c.fill(&[(3.5, 6.0), (12.5, 6.0), (14.5, 14.5), (1.5, 14.5)], color);
+            c.line(&[(6.0, 10.5), (10.0, 10.5)], 1.2);
+        }
+        Icon::Selection => {
+            for (x0, y0, x1, y1) in [(1.5, 1.5, 4.0, 1.5), (6.0, 1.5, 8.5, 1.5), (10.5, 1.5, 12.5, 1.5), (1.5, 1.5, 1.5, 4.0), (1.5, 6.0, 1.5, 8.5), (1.5, 10.5, 1.5, 12.5), (12.5, 1.5, 12.5, 4.0), (1.5, 12.5, 4.0, 12.5)] {
+                c.line(&[(x0, y0), (x1, y1)], 1.2);
+            }
+            c.fill(&[(7.0, 6.5), (15.0, 10.0), (11.5, 11.0), (14.0, 14.5), (12.5, 15.3), (10.2, 12.0), (8.0, 14.5)], color);
+        }
+        Icon::Plugin => {
+            c.rect_fill(2.0, 5.5, 11.0, 14.5, 1.2, color);
+            c.disc(6.5, 4.5, 2.2, color);
+            c.disc(12.0, 10.0, 2.2, color);
+            c.disc(6.5, 10.0, 1.3, shade(color, 0.35));
+        }
+        Icon::Widget => {
+            c.rect(1.5, 2.0, 14.5, 14.0, 1.2, 1.3);
+            c.rect_fill(1.5, 2.0, 14.5, 4.8, 1.2, color);
+            c.rect_fill(4.0, 7.0, 7.5, 11.5, 0.6, shade(color, 0.6));
+            c.disc(10.5, 9.25, 1.8, color);
+        }
+        Icon::Shadable => {
+            c.rect(1.5, 5.0, 10.5, 14.0, 1.0, 1.2);
+            c.rect_fill(5.0, 2.0, 14.5, 11.0, 1.5, shade(color, 0.45));
+            c.rect(5.0, 2.0, 14.5, 11.0, 1.5, 1.2);
+            c.line(&[(9.75, 4.0), (9.75, 9.0)], 1.1);
+            c.line(&[(7.25, 6.5), (12.25, 6.5)], 1.1);
+        }
+        Icon::Voxels | Icon::VoxelChunk => {
+            let top = [(8.0, 1.5), (14.0, 5.0), (8.0, 8.5), (2.0, 5.0)];
+            c.fill(&top, color);
+            c.fill(&[(2.0, 5.0), (8.0, 8.5), (8.0, 14.5), (2.0, 11.0)], shade(color, 0.6));
+            c.fill(&[(8.0, 8.5), (14.0, 5.0), (14.0, 11.0), (8.0, 14.5)], shade(color, 0.4));
+            if icon == Icon::Voxels {
+                let dark = shade(color, 0.2);
+                let grid = Canvas { painter: c.painter, rect: c.rect, color: dark };
+                grid.line(&[(5.0, 3.25), (11.0, 6.75)], 0.8);
+                grid.line(&[(11.0, 3.25), (5.0, 6.75)], 0.8);
+                grid.line(&[(5.0, 6.75), (5.0, 12.75)], 0.8);
+                grid.line(&[(2.0, 8.0), (8.0, 11.5)], 0.8);
+                grid.line(&[(11.0, 6.75), (11.0, 12.75)], 0.8);
+                grid.line(&[(8.0, 11.5), (14.0, 8.0)], 0.8);
+            }
+        }
+        Icon::VoxelGraph => {
+            c.line(&[(6.0, 4.0), (8.0, 4.0), (10.0, 8.0)], 1.1);
+            c.line(&[(6.0, 12.0), (8.0, 12.0), (10.0, 8.0)], 1.1);
+            c.rect_fill(1.5, 2.0, 6.0, 6.0, 1.0, color);
+            c.rect_fill(1.5, 10.0, 6.0, 14.0, 1.0, color);
+            c.rect_fill(10.0, 6.0, 14.5, 10.0, 1.0, shade(color, 0.8));
+        }
+        Icon::Wave => {
+            for (offset, width) in [(5.5, 1.4), (10.5, 1.4)] {
+                let points: Vec<(f32, f32)> = (0..=24)
+                    .map(|step| {
+                        let t = step as f32 / 24.0;
+                        (1.5 + t * 13.0, offset + (t * std::f32::consts::TAU * 1.5).sin() * 1.8)
+                    })
+                    .collect();
+                c.line(&points, width);
+            }
+        }
+        Icon::Blades => {
+            c.line(&[(2.0, 14.5), (14.0, 14.5)], 1.2);
+            let blade = |base: f32, lean: f32, height: f32| -> Vec<(f32, f32)> {
+                (0..=10)
+                    .map(|step| {
+                        let t = step as f32 / 10.0;
+                        (base + lean * t * t, 14.5 - height * t)
+                    })
+                    .collect()
+            };
+            c.line(&blade(4.5, -2.0, 9.0), 1.3);
+            c.line(&blade(8.0, 1.5, 12.5), 1.3);
+            c.line(&blade(11.5, 2.5, 8.0), 1.3);
+        }
+        Icon::EditableMesh | Icon::EditableImage => {
+            if icon == Icon::EditableMesh {
+                let outer = [(7.0, 1.5), (12.5, 4.5), (12.5, 10.0), (7.0, 13.0), (1.5, 10.0), (1.5, 4.5)];
+                c.fill(&outer, shade(color, 0.45));
+                c.closed(&outer, 1.1);
+                c.line(&[(7.0, 7.25), (7.0, 1.5)], 0.9);
+                c.line(&[(7.0, 7.25), (12.5, 10.0)], 0.9);
+                c.line(&[(7.0, 7.25), (1.5, 10.0)], 0.9);
+            } else {
+                c.rect(1.5, 1.5, 12.5, 11.5, 1.0, 1.2);
+                c.fill(&[(3.0, 10.0), (6.0, 6.0), (8.5, 8.5), (10.0, 7.0), (11.5, 10.0)], color);
+            }
+            let pencil = Color32::from_rgb(250, 208, 80);
+            let marker = Canvas { painter: c.painter, rect: c.rect, color: pencil };
+            marker.line(&[(9.5, 14.0), (14.5, 9.0)], 2.2);
+            marker.fill(&[(8.4, 15.1), (9.0, 12.6), (10.9, 14.5)], pencil);
+        }
         Icon::Generic => {
             c.rect(2.5, 2.5, 13.5, 13.5, 2.0, 1.4);
             c.disc(8.0, 8.0, 2.0, color);
@@ -775,6 +964,27 @@ fn known(class_name: &str) -> Option<Icon> {
         "UIPadding" | "UIScale" => Icon::GuiPadding,
         "UISizeConstraint" | "UIAspectRatioConstraint" | "UITextSizeConstraint" | "UIComponent" => Icon::GuiConstraint,
         "UISink" => Icon::GuiSink,
+        "BehaviourScript" => Icon::Behaviour,
+        "PopupService" => Icon::Popup,
+        "MessagingService" => Icon::Message,
+        "DataStoreService" => Icon::Database,
+        "SceneService" => Icon::Scenes,
+        "BuildService" => Icon::Plug,
+        "CollectionService" => Icon::Tag,
+        "DebrisService" => Icon::Trash,
+        "PhysicsService" => Icon::Collision,
+        "PhysicsObject" => Icon::PhysicsObject,
+        "SelectionService" => Icon::Selection,
+        "PluginGUI" => Icon::Plugin,
+        "PluginWidget" => Icon::Widget,
+        "Shadable" => Icon::Shadable,
+        "VoxelService" => Icon::Voxels,
+        "VoxelChunk" => Icon::VoxelChunk,
+        "VoxelGraph" => Icon::VoxelGraph,
+        "WaveModifier" | "VoxelModifier" => Icon::Wave,
+        "BladeModifier" => Icon::Blades,
+        "EditableMesh" => Icon::EditableMesh,
+        "EditableImage" => Icon::EditableImage,
         "InputSinkDetector" => Icon::Detector,
         "SoundModifier" | "SoundEqualizer" | "SoundLowPass" | "SoundHighPass" | "SoundEcho" | "SoundReverb" | "SoundDistortion" | "SoundGain"
         | "SoundPitch" | "SoundTremolo" | "SoundChorus" | "SoundPan" | "SoundCompressor" => Icon::Sliders,
