@@ -3,6 +3,10 @@
 #include "nlohmann/json.hpp"
 #include "toml11/toml.hpp"
 
+#if defined(__MINGW32__)
+#include <intrin.h>
+#endif
+
 #ifndef _RYML_SINGLE_HEADER_AMALGAMATED_HPP_
 #include "ryml.hpp"
 #endif
