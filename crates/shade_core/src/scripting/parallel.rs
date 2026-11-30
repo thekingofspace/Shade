@@ -559,7 +559,11 @@ fn compile(worker: &mut Worker, template: &Template) -> mlua::Result<Function> {
     let messaging = lua.create_table()?;
     messaging.set("PostAsync", lua.create_function(|_, (_, topic, message): (Value, String, Value)| {
         let plain = to_plain(&message, 0, &mut 0)?;
-        Ok(super::messaging_api::post(&topic, plain))
+        Ok(super::messaging_api::post_async(&topic, plain))
+    })?)?;
+    messaging.set("PostSerial", lua.create_function(|_, (_, topic, message): (Value, String, Value)| {
+        let plain = to_plain(&message, 0, &mut 0)?;
+        Ok(super::messaging_api::post_serial(&topic, plain))
     })?)?;
     let function: Function = lua.load(template.chunk.as_str()).set_name(format!("=SubscribeAsync({})", template.topic)).call((values, require, messaging))?;
     worker.compiled.insert(template.id, function.clone());

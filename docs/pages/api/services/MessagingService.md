@@ -1,10 +1,31 @@
 # MessagingService
 
-MessagingService sends messages by topic. Scene scripts post messages; [LoadingService](LoadingService.md) scripts subscribe to topics and react, for example by showing a [popup](PopupService.md) or doing heavy work on another thread. It is hidden and exists on the client.
+MessagingService sends messages by topic. Any client script can post messages and listen with [SubscribeSerial](#subscribeserial); [LoadingService](LoadingService.md) scripts can also run work in parallel on worker threads with [SubscribeAsync](#subscribeasync) and answer by posting back. It is hidden and exists on the client.
 
 Messages are copied, so the sender and receiver never share a table. A message can be a boolean, a number, a string, or a table of those (nested up to 32 levels, 100 000 values at most). Instances, functions, vectors and other userdata raise an error.
 
 ## Methods
+
+There are two kinds of messages, each with its own sender and its own subscribers:
+
+| Send with | Received by | Runs |
+| --- | --- | --- |
+| [PostSerial](#postserial) | [SubscribeSerial](#subscribeserial) | On the main thread of the script that subscribed, on the next scheduler step |
+| [PostAsync](#postasync) | [SubscribeAsync](#subscribeasync) | In parallel, on worker threads |
+
+### PostSerial
+
+```lua
+MessagingService:PostSerial(topic: string, message: any): boolean
+```
+
+Sends `message` to every [SubscribeSerial](#subscribeserial) handler of `topic`. It returns at once with true if at least one handler was listening, and false otherwise. Each handler runs on the next scheduler step of the runtime that subscribed. Parallel workers use it to send results back. It is client-only for now.
+
+```lua
+local MessagingService = game:GetService("MessagingService")
+
+MessagingService:PostSerial("MatchFound", { map = "Harbor", players = 8 })
+```
 
 ### PostAsync
 
@@ -12,14 +33,12 @@ Messages are copied, so the sender and receiver never share a table. A message c
 MessagingService:PostAsync(topic: string, message: any): boolean
 ```
 
-Sends `message` to every subscriber of `topic`. It returns at once with true if at least one subscriber was listening, and false otherwise. It is client-only for now.
-
-Serial subscribers run on the next scheduler step of the loading runtime. Parallel subscribers ([SubscribeAsync](#subscribeasync)) each get a job on a worker thread.
+Sends `message` to every [SubscribeAsync](#subscribeasync) subscriber of `topic`. Each subscriber gets a job on a worker thread, so the work runs in parallel with the game. It returns at once with true if at least one subscriber was listening, and false otherwise. It is client-only for now.
 
 ```lua
 local MessagingService = game:GetService("MessagingService")
 
-MessagingService:PostAsync("MatchFound", { map = "Harbor", players = 8 })
+MessagingService:PostAsync("ScoreRound", { players = roundStats })
 ```
 
 ### SubscribeSerial
@@ -28,7 +47,7 @@ MessagingService:PostAsync("MatchFound", { map = "Harbor", players = 8 })
 MessagingService:SubscribeSerial(topic: string, callback: (message: any) -> ()): GameBinding
 ```
 
-Runs `callback` on the main thread, in the loading script's runtime, for every message posted to `topic`. The callback is a normal Luau function: it can use `game`, instances, `PopupService`, `task.wait` and everything else. Only LoadingService scripts can subscribe. Destroy the returned [GameBinding](../signals.md#gamebinding) to stop listening.
+Runs `callback` on the main thread, in the runtime of the script that subscribed, for every message posted to `topic`. The callback is a normal Luau function: it can use `game`, instances, `task.wait` and everything else (`PopupService` only from LoadingService scripts). Any client script can subscribe, so a scene script can receive the answers that parallel workers post back. Destroy the returned [GameBinding](../signals.md#gamebinding) to stop listening; it also stops when the script that subscribed is destroyed.
 
 ```lua
 local MessagingService = game:GetService("MessagingService")
@@ -50,7 +69,7 @@ end)
 MessagingService:SubscribeAsync(topic: string, callback: (message: any) -> ()): MessagingSubscription
 ```
 
-Runs `callback` in parallel, on a pool of worker threads, for every message posted to `topic`. Use it for CPU-heavy work (path finding, scoring, generation) that would otherwise stall the frame. The callback answers by posting another message, usually to a topic a [SubscribeSerial](#subscribeserial) handler listens to. Only LoadingService scripts can subscribe.
+Runs `callback` in parallel, on a pool of worker threads, for every message posted to `topic`. Use it for CPU-heavy work (path finding, scoring, generation) that would otherwise stall the frame. Send it work with [PostAsync](#postasync). The callback answers with [PostSerial](#postserial) to a topic a [SubscribeSerial](#subscribeserial) handler listens to (in any client script), or hands work to other workers with PostAsync. Only LoadingService scripts can call SubscribeAsync, because the engine rebuilds the callback from their source.
 
 ```lua
 local MessagingService = game:GetService("MessagingService")
@@ -66,7 +85,7 @@ MessagingService:SubscribeAsync("ScoreRound", function(message)
 	for _, stats in message.players do
 		total += Scoring.bonus(score(stats))
 	end
-	MessagingService:PostAsync("RoundScored", { total = total })
+	MessagingService:PostSerial("RoundScored", { total = total })
 end)
 
 MessagingService:SubscribeSerial("RoundScored", function(message)
@@ -83,12 +102,12 @@ When you subscribe, the engine rebuilds the callback from the loading script's s
 | A local holding plain data (boolean, number, string, table of those) | A copy made when you subscribed |
 | A table returned by `require` | The same module, required again inside the worker |
 | A local function | That function, rebuilt the same way (with what it uses) |
-| `MessagingService` | A stand-in whose only method is `PostAsync` |
+| `MessagingService` | A stand-in whose only methods are `PostSerial` and `PostAsync` |
 
 This gives some rules:
 
-- Workers run plain Luau: the standard libraries plus `print`, `warn`, `task.wait` (sleeps the worker, at most 10 s) and `PostAsync`. There is no `game`, `workspace`, `script`, `Instance`, `require`, or engine datatypes like `Vector3`. Using one of those names in the callback raises an error when you subscribe.
-- Captured values are copies. Changes a worker makes to them stay in that worker and never reach the loading script, other workers, or later subscriptions. Send results back with `PostAsync`.
+- Workers run plain Luau: the standard libraries plus `print`, `warn`, `task.wait` (sleeps the worker, at most 10 s), `PostSerial` and `PostAsync`. There is no `game`, `workspace`, `script`, `Instance`, `require`, or engine datatypes like `Vector3`. Using one of those names in the callback raises an error when you subscribe.
+- Captured values are copies. Changes a worker makes to them stay in that worker and never reach the loading script, other workers, or later subscriptions. Send results back with `PostSerial`.
 - Modules are required again in each worker, so a module the callback uses must also be plain Luau (no `game`, `script.Parent` requires or instances).
 - Tables that mix data and functions (for example a local table of methods) can't be captured. Put the functions in a ModuleScript or make them local functions.
 - Two different variables with the same name can't both be captured; rename one.

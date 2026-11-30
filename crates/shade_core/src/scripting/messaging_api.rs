@@ -76,18 +76,22 @@ pub fn clear() {
     parallel::reset();
 }
 
-pub fn post(topic: &str, message: Plain) -> bool {
+pub fn post_async(topic: &str, message: Plain) -> bool {
     let templates = PARALLEL.lock().get(topic).cloned().unwrap_or_default();
-    let signal = TOPICS.lock().get(topic).cloned().filter(GameBindableInput::has_bindings);
-    let delivered = signal.is_some() || !templates.is_empty();
+    let delivered = !templates.is_empty();
     for template in templates {
         parallel::submit(template, message.clone());
     }
-    if let Some(signal) = signal {
-        let message = Arc::new(message);
-        signal.fire_args(SignalArgs::Builder(Arc::new(move |lua| Ok(MultiValue::from_vec(vec![to_lua(lua, &message)?])))));
-    }
     delivered
+}
+
+pub fn post_serial(topic: &str, message: Plain) -> bool {
+    let Some(signal) = TOPICS.lock().get(topic).cloned().filter(GameBindableInput::has_bindings) else {
+        return false;
+    };
+    let message = Arc::new(message);
+    signal.fire_args(SignalArgs::Builder(Arc::new(move |lua| Ok(MultiValue::from_vec(vec![to_lua(lua, &message)?])))));
+    true
 }
 
 fn unsubscribe(topic: &str, id: u64) -> bool {
@@ -129,7 +133,15 @@ impl UserData for LuaSubscription {
 fn loading_only(lua: &Lua) -> mlua::Result<Arc<super::RuntimeShared>> {
     let runtime = runtime_handle(lua)?;
     if !runtime.loading {
-        return Err(Error::runtime("only LoadingService scripts can subscribe to MessagingService topics"));
+        return Err(Error::runtime("only LoadingService scripts can use SubscribeAsync"));
+    }
+    Ok(runtime)
+}
+
+fn client_only(lua: &Lua) -> mlua::Result<Arc<super::RuntimeShared>> {
+    let runtime = runtime_handle(lua)?;
+    if runtime.role != NetworkRole::Client {
+        return Err(Error::runtime("MessagingService:SubscribeSerial is only available on the client for now"));
     }
     Ok(runtime)
 }
@@ -143,7 +155,17 @@ pub fn messaging_methods(lua: &Lua) -> mlua::Result<Vec<(&'static str, Function)
                     return Err(Error::runtime("MessagingService:PostAsync is only available on the client for now"));
                 }
                 let plain = to_plain(&message, 0, &mut 0)?;
-                Ok(post(&topic, plain))
+                Ok(post_async(&topic, plain))
+            })?,
+        ),
+        (
+            "PostSerial",
+            lua.create_function(|lua, (_, topic, message): (Instance, String, Value)| {
+                if runtime_handle(lua)?.role != NetworkRole::Client {
+                    return Err(Error::runtime("MessagingService:PostSerial is only available on the client for now"));
+                }
+                let plain = to_plain(&message, 0, &mut 0)?;
+                Ok(post_serial(&topic, plain))
             })?,
         ),
         (
@@ -159,7 +181,7 @@ pub fn messaging_methods(lua: &Lua) -> mlua::Result<Vec<(&'static str, Function)
         (
             "SubscribeSerial",
             lua.create_function(|lua, (_, topic, callback): (Instance, String, Function)| {
-                let runtime = loading_only(lua)?;
+                let runtime = client_only(lua)?;
                 let signal = TOPICS.lock().entry(topic).or_insert_with(|| GameBindableInput::new("Message")).clone();
                 let id = format!("subscription_{}", NEXT.fetch_add(1, Ordering::Relaxed));
                 let binding = signal.bind_lua(id, callback.clone(), runtime.scheduler.clone());
@@ -172,6 +194,7 @@ pub fn messaging_methods(lua: &Lua) -> mlua::Result<Vec<(&'static str, Function)
 
 crate::luau_types!(crate::typedefs::TypeSection::ClassMembers("MessagingService"), 0, r#"
 function PostAsync(self, topic: string, message: any): boolean
+function PostSerial(self, topic: string, message: any): boolean
 function SubscribeAsync(self, topic: string, callback: (message: any) -> ()): MessagingSubscription
 function SubscribeSerial(self, topic: string, callback: (message: any) -> ()): GameBinding
 "#);

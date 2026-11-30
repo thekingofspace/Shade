@@ -28,7 +28,7 @@ fn loading_only(lua: &Lua) -> mlua::Result<()> {
     if super::runtime_handle(lua)?.loading {
         Ok(())
     } else {
-        Err(Error::runtime("PopupService can only be used by LoadingService scripts; send them a message with MessagingService:PostAsync instead"))
+        Err(Error::runtime("PopupService can only be used by LoadingService scripts; send them a message with MessagingService:PostSerial instead"))
     }
 }
 

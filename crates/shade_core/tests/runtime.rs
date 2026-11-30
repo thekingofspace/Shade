@@ -1598,7 +1598,7 @@ Messaging:SubscribeAsync("parallel-test-ping", function(message)
 	for _, value in message.values do
 		total += combine(value)
 	end
-	Messaging:PostAsync("parallel-test-pong", { label = settings.label, total = total })
+	Messaging:PostSerial("parallel-test-pong", { label = settings.label, total = total })
 end)
 
 Messaging:SubscribeSerial("parallel-test-pong", function(message)
@@ -1641,7 +1641,9 @@ print("captured game:", ok, problem ~= nil)
         r#"local Messaging = game:GetService("MessagingService")
 assert(Messaging:PostAsync("parallel-test-ping", { values = { 1, 2, 3 } }))
 assert(not Messaging:PostAsync("parallel-test-nobody", 1))
-assert(not pcall(function() Messaging:SubscribeSerial("x", print) end))"#,
+assert(not Messaging:PostSerial("parallel-test-ping", 1))
+assert(not Messaging:PostAsync("parallel-test-pong", 1))
+assert(not pcall(function() Messaging:SubscribeAsync("x", print) end))"#,
     );
     let deadline = Instant::now() + Duration::from_secs(5);
     while harness.printed().len() < 2 && harness.lines(OutputLevel::Error).is_empty() {
@@ -2173,4 +2175,21 @@ print("script behaviour", ok2, string.find(tostring(problem2), "can't have a Beh
         "script behaviour false true false",
         "update Speed 10",
     ]);
+}
+
+#[test]
+fn scene_scripts_receive_messages_with_subscribe_serial() {
+    let harness = Harness::new();
+    harness.run(
+        r#"local MessagingService = game:GetService("MessagingService")
+MessagingService:SubscribeSerial("SceneSerialPing", function(message)
+	print("got", message.value)
+end)
+print("posted", MessagingService:PostSerial("SceneSerialPing", { value = 7 }))
+print("async only", MessagingService:PostAsync("SceneSerialPing", { value = 8 }))
+print("async", (pcall(function()
+	MessagingService:SubscribeAsync("SceneSerialPing", function() end)
+end)))"#,
+    );
+    harness.expect_printed(&["posted true", "async only false", "async false", "got 7"]);
 }

@@ -2,7 +2,7 @@
 
 PopupService shows notifications in their own small borderless windows, outside the game window. Use them for messages that matter even when the player is in another app, such as "Match found" or "Game started". It is hidden and exists on the client.
 
-Only [LoadingService](LoadingService.md) scripts can use PopupService. Any other script gets an error. Scene scripts send a message to a loading script with [MessagingService:PostAsync](MessagingService.md#postasync), and the loading script shows the popup.
+Only [LoadingService](LoadingService.md) scripts can use PopupService. Any other script gets an error. Scene scripts send a message to a loading script with [MessagingService:PostSerial](MessagingService.md#postserial), and the loading script shows the popup from a SubscribeSerial handler.
 
 ## How popups behave
 
