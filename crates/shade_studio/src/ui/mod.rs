@@ -535,7 +535,8 @@ fn poll_events(context: &mut StudioContext, actions: &mut Vec<Action>) {
             }
             StudioEvent::Status(message) => context.state.status = message,
             StudioEvent::RobloxImported(result) => crate::roblox_studio::finish_import(context, result),
-            StudioEvent::ExposeLoaded { source_path, result } => crate::expose_panel::loaded(context, source_path, result),
+            StudioEvent::ExposeLoaded { source_path, result, modified } => crate::expose_panel::loaded(context, source_path, result, modified),
+            StudioEvent::ExposeChecked { source_path, modified } => crate::expose_panel::checked(context, source_path, modified),
             StudioEvent::ExposeWritten { path, before, after, source_path, key, literal } => crate::expose_panel::written(context, path, before, after, source_path, key, literal),
             StudioEvent::RobloxExported(result) => crate::roblox_studio::finish_export(context, result),
             StudioEvent::ScriptFolders(scans) => crate::script_sync::apply(context, scans),

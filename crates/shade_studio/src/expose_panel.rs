@@ -15,10 +15,15 @@ fn source_path(script: &Instance) -> Option<String> {
     shade_core::ssmf::script_path(script)
 }
 
+fn modified_time(path: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok()
+}
+
 fn load(context: &StudioContext, source_path: String) {
     let absolute = context.state.project.resolve(&source_path);
     let sender = context.state.emitter();
     shade_core::tasks::spawn_blocking(move || {
+        let modified = modified_time(&absolute);
         let result = match std::fs::read_to_string(&absolute) {
             Err(error) => Err(format!("Could not read {source_path}: {error}")),
             Ok(source) => match shade_core::scripting::luau_compiler().compile(source.as_str()) {
@@ -26,7 +31,15 @@ fn load(context: &StudioContext, source_path: String) {
                 Ok(_) => expose_source::parse(&source).map_err(|error| format!("Script failed to compile: {error}")),
             },
         };
-        let _ = sender.send(StudioEvent::ExposeLoaded { source_path, result });
+        let _ = sender.send(StudioEvent::ExposeLoaded { source_path, result, modified });
+    });
+}
+
+fn check(context: &StudioContext, source_path: String) {
+    let absolute = context.state.project.resolve(&source_path);
+    let sender = context.state.emitter();
+    shade_core::tasks::spawn_blocking(move || {
+        let _ = sender.send(StudioEvent::ExposeChecked { source_path, modified: modified_time(&absolute) });
     });
 }
 
@@ -40,32 +53,56 @@ pub fn refresh(context: &mut StudioContext) {
         context.state.expose_panel = None;
         return;
     };
-    let current = context.state.expose_panel.as_ref().filter(|panel| panel.target == target && panel.source_path == path);
-    let stale = current.is_none_or(|panel| !panel.loading && panel.checked.elapsed() > RECHECK);
-    if !stale {
+    let opened = context.state.expose_panel.as_ref().is_some_and(|panel| panel.target == target && panel.source_path == path);
+    if !opened {
+        context.state.expose_panel =
+            Some(ExposePanel { target, script, source_path: path.clone(), result: Ok(None), checked: Instant::now(), loading: true, checking: false, modified: None });
+        load(context, path);
         return;
     }
-    let result = current.map(|panel| panel.result.clone()).unwrap_or(Ok(None));
-    context.state.expose_panel = Some(ExposePanel { target, script, source_path: path.clone(), result, checked: Instant::now(), loading: true });
-    load(context, path);
+    let Some(panel) = context.state.expose_panel.as_mut() else {
+        return;
+    };
+    if panel.loading || panel.checking || panel.checked.elapsed() < RECHECK {
+        return;
+    }
+    panel.checking = true;
+    panel.checked = Instant::now();
+    check(context, path);
 }
 
-pub fn loaded(context: &mut StudioContext, source_path: String, result: Result<Option<Vec<ExposeField>>, String>) {
+pub fn checked(context: &mut StudioContext, source_path: String, modified: Option<std::time::SystemTime>) {
+    let Some(panel) = context.state.expose_panel.as_mut().filter(|panel| panel.source_path == source_path) else {
+        return;
+    };
+    panel.checking = false;
+    panel.checked = Instant::now();
+    if modified != panel.modified {
+        panel.loading = true;
+        load(context, source_path);
+    }
+}
+
+pub fn loaded(context: &mut StudioContext, source_path: String, result: Result<Option<Vec<ExposeField>>, String>, modified: Option<std::time::SystemTime>) {
     let state = &mut *context.state;
     if let Some(panel) = state.expose_panel.as_mut().filter(|panel| panel.source_path == source_path) {
         if panel.result != result {
             state.expose_drafts.clear();
         }
         panel.result = result;
+        panel.modified = modified;
         panel.loading = false;
         panel.checked = Instant::now();
     }
 }
 
 fn force_refresh(context: &mut StudioContext) {
-    if let Some(panel) = context.state.expose_panel.as_mut() {
-        panel.checked = Instant::now() - RECHECK * 2;
-    }
+    let Some(panel) = context.state.expose_panel.as_mut() else {
+        return;
+    };
+    panel.loading = true;
+    let path = panel.source_path.clone();
+    load(context, path);
 }
 
 fn live(context: &StudioContext, apply: impl Fn(&shade_core::scripting::ScriptRuntime)) {

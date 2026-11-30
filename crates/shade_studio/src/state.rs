@@ -155,7 +155,8 @@ pub enum StudioEvent {
     AnimationOpened { name: String, result: Result<shade_core::animation::AnimationData, String> },
     AnimationSaved { relative: String, result: Result<(), String> },
     RobloxImported(Result<crate::roblox::Imported, String>),
-    ExposeLoaded { source_path: String, result: Result<Option<Vec<shade_core::scripting::expose_source::ExposeField>>, String> },
+    ExposeLoaded { source_path: String, result: Result<Option<Vec<shade_core::scripting::expose_source::ExposeField>>, String>, modified: Option<std::time::SystemTime> },
+    ExposeChecked { source_path: String, modified: Option<std::time::SystemTime> },
     ExposeWritten { path: PathBuf, before: String, after: String, source_path: String, key: String, literal: String },
     RobloxExported(Result<(String, Vec<crate::roblox::Note>), String>),
 }
@@ -167,6 +168,8 @@ pub struct ExposePanel {
     pub result: Result<Option<Vec<shade_core::scripting::expose_source::ExposeField>>, String>,
     pub checked: std::time::Instant,
     pub loading: bool,
+    pub checking: bool,
+    pub modified: Option<std::time::SystemTime>,
 }
 
 pub struct RobloxReport {
