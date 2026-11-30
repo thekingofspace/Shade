@@ -206,6 +206,6 @@ mod tests {
         ] {
             assert!(definitions.contains(expected), "missing {expected:?}");
         }
-        assert!(!definitions.contains("--"));
+        assert!(definitions.match_indices("--").all(|(index, _)| definitions[index..].starts_with("--![")), "typedefs may only contain --![...] attributes, not comments");
     }
 }
