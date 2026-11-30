@@ -10,6 +10,7 @@ use crate::history::Edit;
 use crate::ui::StudioContext;
 
 const CHUNK_NAME: &str = "CommandBar";
+const COMMAND_SOURCE: &str = "Command";
 const HISTORY_LIMIT: usize = 100;
 const ECHO_LIMIT: usize = 160;
 
@@ -190,7 +191,7 @@ fn edit_runtime(context: &mut StudioContext, root: &Instance, target: CommandTar
         return Some(index);
     }
     let role = if target == CommandTarget::Server { NetworkRole::Server } else { NetworkRole::Client };
-    let config = RuntimeConfig::new(context.state.project.root(), context.output.clone(), context.director.clone())
+    let config = RuntimeConfig::new(context.state.project.root(), context.output.with_source(COMMAND_SOURCE), context.director.clone())
         .with_role(role)
         .with_environment(Some(context.state.environment.clone()))
         .in_studio(true)
@@ -231,7 +232,7 @@ pub fn run(context: &mut StudioContext) {
 }
 
 pub fn execute(context: &mut StudioContext, target: CommandTarget, source: &str) {
-    context.output.info(echo(source));
+    context.output.with_source(COMMAND_SOURCE).info(echo(source));
     if context.state.is_playing() {
         let runtime = match target {
             CommandTarget::Server => context.state.play.as_ref().and_then(|play| play.server.as_ref()),
@@ -259,7 +260,7 @@ pub fn execute(context: &mut StudioContext, target: CommandTarget, source: &str)
         failure
     };
     if let Some(message) = failure {
-        context.output.error(message);
+        context.output.with_source(COMMAND_SOURCE).error(message);
     }
     let (edits, destroyed) = diff(&root, &before, &known);
     if destroyed > 0 {

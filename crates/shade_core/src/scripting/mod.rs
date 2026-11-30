@@ -22,6 +22,7 @@ pub mod random_api;
 pub mod debris_api;
 pub mod physics_api;
 pub mod popup_api;
+pub mod print_api;
 pub mod messaging_api;
 pub mod parallel;
 pub mod shader_api;
@@ -48,7 +49,7 @@ use crate::extension::extensions;
 use crate::instance::{BaseScript, ClassHandle, DataModel, Instance, MethodTable, ModuleScript, Script, game};
 use crate::environment::Environment;
 use crate::net::{ConnectionSlot, NetworkHub, NetworkRole};
-use crate::output::OutputSink;
+use crate::output::{OutputLevel, OutputLocation, OutputSink};
 use crate::scene::SceneDirector;
 use crate::tasks::{async_runtime, spawn_blocking};
 use require::ModuleCache;
@@ -100,6 +101,7 @@ pub struct RuntimeShared {
     pub(crate) modules: Mutex<ModuleCache>,
     pub(crate) sources: Mutex<HashMap<String, Arc<str>>>,
     pub(crate) chunk_paths: Mutex<HashMap<String, String>>,
+    script_paths: Mutex<HashMap<String, Arc<str>>>,
     pub(crate) behaviours: bool,
     pub(crate) behaviour_scan: std::sync::atomic::AtomicBool,
     pub(crate) attached: Mutex<HashMap<usize, Attached>>,
@@ -351,11 +353,17 @@ impl RuntimeShared {
         Ok(path)
     }
 
+    pub fn locate(&self, chunk: &str, line: u32) -> OutputLocation {
+        let path = self.script_paths.lock().get(chunk).cloned();
+        OutputLocation { chunk: chunk.into(), line, path }
+    }
+
     pub fn cached_chunk(&self, path: &str) -> Option<Chunk> {
         self.chunks.lock().get(path).cloned()
     }
 
     pub(crate) fn remember_chunk(&self, chunk_name: &str, path: &str) {
+        self.script_paths.lock().insert(chunk_name.to_string(), path.into());
         if self.loading {
             self.chunk_paths.lock().insert(chunk_name.to_string(), path.to_string());
         }
@@ -450,10 +458,7 @@ pub fn compile_source(lua: &Lua, script: Option<&Instance>, chunk_name: &str, so
     instantiate_chunk(lua, script, chunk_name, &chunk)
 }
 
-fn join_values(values: MultiValue) -> mlua::Result<String> {
-    let parts: Vec<String> = values.iter().map(Value::to_string).collect::<mlua::Result<_>>()?;
-    Ok(parts.join(" "))
-}
+
 
 pub struct ScriptRuntime {
     lua: Lua,
@@ -461,8 +466,12 @@ pub struct ScriptRuntime {
 }
 
 impl ScriptRuntime {
-    pub fn new(game: Instance, config: RuntimeConfig) -> mlua::Result<Self> {
+    pub fn new(game: Instance, mut config: RuntimeConfig) -> mlua::Result<Self> {
         let lua = Lua::new();
+        config.output = config.output.with_default_source(match config.role {
+            NetworkRole::Client => "Client",
+            NetworkRole::Server => "Server",
+        });
         let scheduler = Scheduler::new(config.output.clone());
         {
             let scheduler = scheduler.clone();
@@ -527,6 +536,7 @@ impl ScriptRuntime {
             modules: Mutex::new(ModuleCache::default()),
             sources: Mutex::new(HashMap::new()),
             chunk_paths: Mutex::new(HashMap::new()),
+            script_paths: Mutex::new(HashMap::new()),
             behaviours: config.behaviours,
             behaviour_scan: std::sync::atomic::AtomicBool::new(true),
             attached: Mutex::new(HashMap::new()),
@@ -564,10 +574,7 @@ impl ScriptRuntime {
         globals.set("require", require)?;
         globals.set(
             "print",
-            lua.create_function(|lua, values: MultiValue| {
-                runtime_handle(lua)?.output.info(join_values(values)?);
-                Ok(())
-            })?,
+            lua.create_function(|lua, values: MultiValue| print_api::script_output(lua, OutputLevel::Info, values))?,
         )?;
         globals.set(
             "loadstring",
@@ -591,10 +598,7 @@ impl ScriptRuntime {
         )?;
         globals.set(
             "warn",
-            lua.create_function(|lua, values: MultiValue| {
-                runtime_handle(lua)?.output.warn(join_values(values)?);
-                Ok(())
-            })?,
+            lua.create_function(|lua, values: MultiValue| print_api::script_output(lua, OutputLevel::Warning, values))?,
         )?;
         for extension in extensions() {
             extension.setup_runtime(&lua, &shared)?;

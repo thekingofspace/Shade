@@ -1577,6 +1577,44 @@ fn editable_meshes_and_images_from_luau() {
 }
 
 #[test]
+fn mesh_part_triangles_in_world_and_mesh_space() {
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local function near(v, x, y, z)
+            return (v - Vector3.new(x, y, z)).Magnitude < 1e-3
+        end
+        local mesh = Instance.new("EditableMesh")
+        local a = mesh:AddVertex(Vector3.new(0, 0, 0))
+        local b = mesh:AddVertex(Vector3.new(2, 0, 0))
+        local c = mesh:AddVertex(Vector3.new(0, 0, 4))
+        local d = mesh:AddVertex(Vector3.new(0, 2, 0))
+        mesh:AddTriangle(a, c, b)
+        mesh:AddTriangle(a, b, d)
+        mesh.Size = Vector3.new(4, 2, 8)
+        mesh.CFrame = CFrame.new(10, 5, 0) * CFrame.Angles(0, math.rad(90), 0)
+        local world = mesh:GetTriangles()
+        local up, side = world[1], world[2]
+        print("count", #world)
+        print("up", near(up.A, 10, 5, 0), near(up.B, 18, 5, 0), near(up.C, 10, 5, -4), near(up.Normal, 0, 1, 0))
+        print("side", near(side.A, 10, 5, 0), near(side.B, 10, 5, -4), near(side.C, 10, 7, 0), near(side.Normal, 1, 0, 0))
+        local flat = mesh:GetTriangles(true)[1]
+        print("mesh", near(flat.A, 0, 0, 0), near(flat.B, 0, 0, 4), near(flat.C, 2, 0, 0), near(flat.Normal, 0, 1, 0))
+        print("tomesh", #mesh:ToMesh():GetTriangles())
+        print("empty", #Instance.new("MeshPart"):GetTriangles())
+        "#,
+    );
+    harness.expect_printed(&[
+        "count 2",
+        "up true true true true",
+        "side true true true true",
+        "mesh true true true true",
+        "tomesh 2",
+        "empty 0",
+    ]);
+}
+
+#[test]
 fn messaging_runs_async_subscribers_in_parallel_and_serial_ones_in_loading_scripts() {
     let harness = Harness::new();
     harness.write(
@@ -2214,4 +2252,49 @@ local shapes = { [Enum.PartShape.Ball] = "ball" }
 print("listed", listed, shapes[part.Shape], Enum.KeyCode.E == Enum.KeyCode.Q)"#,
     );
     harness.expect_printed(&["key interact true", "enum true true true", "listed true ball false"]);
+}
+
+#[test]
+fn early_resumed_waits_do_not_resume_a_later_yield() {
+    let harness = Harness::new();
+    harness.run(
+        r#"local waiter
+local ready = false
+waiter = task.spawn(function()
+	while not ready do
+		task.wait(0.05)
+	end
+	local started = os.clock()
+	local value = coroutine.yield()
+	print("resumed with", value, os.clock() - started >= 0.15)
+end)
+task.wait()
+ready = true
+task.spawn(waiter)
+task.wait(0.2)
+task.spawn(waiter, "expected")"#,
+    );
+    harness.expect_printed(&["resumed with expected true"]);
+}
+
+#[test]
+fn print_snapshots_tables_with_locations() {
+    let harness = Harness::new();
+    harness.run(
+        r##"local inner = { 1, 2 }
+local data = { name = "Ada", list = inner, [10] = true }
+data.self = data
+print("data", data)
+warn("<font color=\"#ff0000\">careful</font>")"##,
+    );
+    harness.pump_until(|harness| harness.output.snapshot().len() >= 2);
+    let entries = harness.output.snapshot();
+    let table = entries.iter().find(|entry| entry.parts.is_some()).expect("a table print");
+    assert_eq!(table.source.as_deref(), Some("Client"));
+    assert!(table.location.as_ref().is_some_and(|location| location.line == 4), "{:?}", table.location);
+    assert!(table.message.starts_with("data {[10] = true, [\"list\"] = {[1] = 1, [2] = 2}, [\"name\"] = \"Ada\", [\"self\"] = "), "{}", table.message);
+    let pretty = shade_core::output::join_parts(table.parts.as_deref().unwrap(), true);
+    assert!(pretty.contains("*** cycle table reference detected ***"), "{pretty}");
+    let warning = entries.iter().find(|entry| entry.level == OutputLevel::Warning).expect("a warning");
+    assert_eq!(warning.text(), "careful");
 }

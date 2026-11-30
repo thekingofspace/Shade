@@ -50,17 +50,31 @@ See [Plugins](../plugins.md) for how to write one.
 
 `print(...: any)`
 
-Converts each value with `tostring`, joins them with spaces and writes the line to Output.
+Converts each value with `tostring`, joins them with spaces and writes the line to Output. The line records the script and line number that printed it.
 
 ```lua
 print("Health:", 100, Vector3.new(1, 2, 3))
+```
+
+Tables are printed as their contents rather than `table: 0x...`, and in Studio's Output each table and sub-table can be expanded. Keys are sorted: numbers first, then strings. A table that contains itself shows `*** cycle table reference detected ***` at the repeat. Very large tables stop after 3000 values.
+
+```lua
+print("Inventory", { coins = 120, items = { "Sword", "Shield" } })
+```
+
+In the terminal (the player, the server and Studio's log) the table is written on one line, two levels deep: `Inventory {["coins"] = 120, ["items"] = {[1] = "Sword", [2] = "Shield"}}`.
+
+Text can be colored with the same tags as a TextLabel's [RichText](gui-objects.md): `<font color="#ff8800">`, `<font color="rgb(255,136,0)">`, `<b>`, `<i>`, `<u>`, `<s>` and `<font transparency="0.5">`. The terminal shows the text without the tags. Write `&lt;` for a literal `<`.
+
+```lua
+print(`<font color="#7bd88f">Round started</font> on <b>{mapName}</b>`)
 ```
 
 ## warn
 
 `warn(...: any)`
 
-Same as `print`, but the line is written to Output as a warning.
+Same as `print`, but the line is written to Output as a warning. Tables and rich text work the same way.
 
 ```lua
 warn("Spawn point missing, using the origin")
@@ -162,6 +176,8 @@ A coroutine that runs for more than 10 seconds without yielding is stopped with 
 `task.spawn(functionOrThread: function | thread, ...: any): thread`
 
 Runs the function or resumes the thread right away with the given arguments. It returns when that code first yields or finishes. Spawning a thread that is running or dead errors with `cannot spawn a coroutine that is running or dead`.
+
+Resuming a thread early cancels what it was waiting for. If the thread was in `task.wait`, or had a `task.delay` or `task.defer` resume queued, that resume is dropped, so it can't wake the thread later in the middle of a different wait (for example a DataStore call). The same applies whenever the engine resumes a thread through `task.spawn`, `task.defer` or `task.delay`.
 
 ```lua
 task.spawn(function(name)

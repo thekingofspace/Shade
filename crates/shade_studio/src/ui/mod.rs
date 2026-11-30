@@ -5,7 +5,7 @@ mod roblox_report;
 mod explorer;
 pub mod icons;
 mod menu;
-mod output;
+pub mod output;
 mod properties;
 mod settings;
 
@@ -506,8 +506,18 @@ fn poll_events(context: &mut StudioContext, actions: &mut Vec<Action>) {
                 context.state.status = format!("Opened scene {scene}");
             }
             StudioEvent::SceneLoaded { result: Err(message), .. } => context.state.modal = Some(StudioModal::Error(message)),
-            StudioEvent::Saved(Ok(message)) => context.state.status = message,
-            StudioEvent::Saved(Err(message)) => context.state.modal = Some(StudioModal::Error(message)),
+            StudioEvent::Saved(Ok(message)) => {
+                if context.settings.output.log_saves {
+                    output::studio_note(&context.output, &format!("<font color=\"{}\">{}</font>", output::SAVE_COLOR, output::escape(&message)));
+                }
+                context.state.status = message;
+            }
+            StudioEvent::Saved(Err(message)) => {
+                if context.settings.output.log_saves {
+                    context.output.error(message.clone());
+                }
+                context.state.modal = Some(StudioModal::Error(message));
+            }
             StudioEvent::AssetsScanned(tree) => context.state.assets = tree,
             StudioEvent::Compiled(result) => {
                 context.state.compiling = false;

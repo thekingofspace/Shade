@@ -201,7 +201,27 @@ While a property is waiting for an asset pick, the panel shows a hint and only f
 
 ## Output and the command bar
 
-The Output panel shows messages from scripts, Studio and the compiler. Tick **Info**, **Warnings** and **Errors** to filter them. **Clear** empties the log.
+The Output panel shows messages from scripts, Studio and the compiler.
+
+- Each line shows its time, where it came from and the script line that wrote it. The sources are **Studio**, **Client**, **Server**, **Command** (the command bar), **Worker** (SubscribeAsync workers), **Compile** and **Plugin** *name*.
+- Tick **Info**, **Warnings** and **Errors** to filter by level. The counters show how many warnings and errors there are. Click a source name in the header to hide or show its lines. **Search** keeps only lines that contain the text.
+- Click a script location (`Workspace.Door:12`) to open that script. By default the file opens in the system's default app. To jump to the line, set **Options > Open scripts with** to an editor command, for example `code --goto {file}:{line}`. `{file}` and `{line}` are replaced; without `{file}` the path is added at the end.
+- Printed tables can be expanded. Click the arrow next to `{...}` to open a table, and again on any sub-table.
+- Identical lines in a row are grouped into one line with a count (`x5`).
+- Right-click a line to copy it, copy everything shown, or open its script.
+- **Clear** empties the log.
+
+**Options** in the header holds these settings, which Studio remembers:
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| Show timestamps | On | The time of each line. |
+| Show where output came from | On | The Studio, Client or Server column. |
+| Show script locations | On | The clickable script line. |
+| Group repeated messages | On | Shows identical lines in a row once, with a count. |
+| Clear when Play starts | On | Empties the Output each time Play starts. |
+| Log every save | On | Writes a line, with how long the save took, each time the project is saved. |
+| Open scripts with | Empty | The editor command for script locations. |
 
 The command bar at the bottom runs Luau.
 

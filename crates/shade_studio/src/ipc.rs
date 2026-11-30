@@ -575,7 +575,23 @@ pub fn handle(context: &mut StudioContext, actions: &mut Vec<Action>, action: &s
             let limit = args.get("limit").and_then(Value::as_u64).map(|limit| limit as usize).unwrap_or(DEFAULT_OUTPUT);
             let entries = context.output.snapshot();
             let start = entries.len().saturating_sub(limit);
-            Ok(Value::Array(entries[start..].iter().map(|entry| json!({ "level": format!("{:?}", entry.level), "message": entry.message })).collect()))
+            Ok(Value::Array(
+                entries[start..]
+                    .iter()
+                    .map(|entry| {
+                        let mut line = json!({
+                            "level": format!("{:?}", entry.level),
+                            "message": entry.text(),
+                            "source": entry.source.as_deref().unwrap_or("Studio"),
+                            "time": entry.time.duration_since(std::time::UNIX_EPOCH).map(|time| time.as_millis() as u64).unwrap_or_default(),
+                        });
+                        if let Some(location) = &entry.location {
+                            line["location"] = json!(location.label());
+                        }
+                        line
+                    })
+                    .collect(),
+            ))
         }
         "classes" => {
             let mut names: Vec<&str> = class_registry().all().iter().filter(|class| class.meta.creatable && !class.is_abstract).map(|class| class.name).collect();

@@ -11,7 +11,7 @@ use mlua::{Error, Function, Lua, MultiValue, Value, VmState};
 use super::RuntimeShared;
 use super::messaging_api::{Plain, to_lua, to_plain};
 use crate::instance::Instance;
-use crate::output::OutputSink;
+use crate::output::{OutputLevel, OutputLocation, OutputSink};
 
 const ENGINE_GLOBALS: &[&str] = &[
     "game", "workspace", "script", "plugin", "require", "Instance", "Enum", "Vector3", "Vector2", "CFrame", "Color3", "UDim", "UDim2", "Rect",
@@ -501,6 +501,15 @@ fn read_module(root: &std::path::Path, path: &str) -> Result<Vec<u8>, String> {
     }
 }
 
+fn worker_output(lua: &Lua, output: &OutputSink, level: OutputLevel, values: MultiValue) -> mlua::Result<()> {
+    let location = super::print_api::stack_location(lua).map(|(chunk, line)| OutputLocation::new(&chunk, line, None));
+    match super::print_api::output_parts(&values)? {
+        Some(parts) => output.write_parts(level, parts, location),
+        None => output.write(level, super::print_api::joined(&values)?, true, location),
+    }
+    Ok(())
+}
+
 fn new_worker(root: PathBuf, output: &OutputSink) -> mlua::Result<Worker> {
     let lua = Lua::new();
     let started = Instant::now();
@@ -513,18 +522,10 @@ fn new_worker(root: PathBuf, output: &OutputSink) -> mlua::Result<Worker> {
         Ok(VmState::Continue)
     });
     let globals = lua.globals();
-    let info = output.clone();
-    globals.set("print", lua.create_function(move |_, values: MultiValue| {
-        let parts: Vec<String> = values.iter().map(Value::to_string).collect::<mlua::Result<_>>()?;
-        info.info(parts.join(" "));
-        Ok(())
-    })?)?;
-    let warning = output.clone();
-    globals.set("warn", lua.create_function(move |_, values: MultiValue| {
-        let parts: Vec<String> = values.iter().map(Value::to_string).collect::<mlua::Result<_>>()?;
-        warning.warn(parts.join(" "));
-        Ok(())
-    })?)?;
+    let info = output.with_source("Worker");
+    let warning = info.clone();
+    globals.set("print", lua.create_function(move |lua, values: MultiValue| worker_output(lua, &info, OutputLevel::Info, values))?)?;
+    globals.set("warn", lua.create_function(move |lua, values: MultiValue| worker_output(lua, &warning, OutputLevel::Warning, values))?)?;
     let task = lua.create_table()?;
     task.set("wait", lua.create_function(|_, seconds: Option<f64>| {
         let seconds = seconds.unwrap_or(0.0).clamp(0.0, MAX_WAIT);

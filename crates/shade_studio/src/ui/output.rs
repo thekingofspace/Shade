@@ -1,8 +1,16 @@
+use std::collections::HashSet;
+use std::time::Duration;
+
 use bevy_egui::egui;
-use shade_core::output::OutputLevel;
+use bevy_egui::egui::text::LayoutJob;
+use bevy_egui::egui::{Color32, FontId, Stroke, TextFormat};
+use shade_core::gui::text::parse_rich_text;
+use shade_core::instance::{BaseScript, Instance};
+use shade_core::output::{OutputEntry, OutputLevel, OutputLocation, OutputPart, OutputSink, OutputTable, OutputValue, join_parts};
 
 use super::StudioContext;
 use crate::command_bar::{self, CommandTarget};
+use crate::settings::OutputSettings;
 
 const COMMAND_MAX_ROWS: usize = 6;
 const COMMAND_RUN_WIDTH: f32 = 40.0;
@@ -11,28 +19,95 @@ const COMMAND_EDIT_PADDING: f32 = 8.0;
 const MIN_LOG_HEIGHT: f32 = 20.0;
 const LAYOUT_SLACK: f32 = 2.0;
 const FIRST_FRAME_ROWS: f32 = 4.0;
+const SEARCH_WIDTH: f32 = 150.0;
+const TREE_INDENT: f32 = 18.0;
+const SOURCE_WIDTH: usize = 7;
+const STUDIO_SOURCE: &str = "Studio";
+pub const SAVE_COLOR: &str = "#7bd88f";
+const WARNING_COLOR: Color32 = Color32::from_rgb(240, 190, 70);
+const ERROR_COLOR: Color32 = Color32::from_rgb(240, 90, 90);
+const SOURCE_COLORS: [Color32; 6] = [
+    Color32::from_rgb(214, 160, 220),
+    Color32::from_rgb(200, 200, 120),
+    Color32::from_rgb(230, 140, 160),
+    Color32::from_rgb(150, 200, 200),
+    Color32::from_rgb(220, 180, 140),
+    Color32::from_rgb(170, 210, 150),
+];
+
+pub fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+pub fn studio_note(output: &OutputSink, message: &str) {
+    output.write(OutputLevel::Info, message.to_string(), true, None);
+}
+
+pub fn duration_label(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    if seconds < 60 {
+        format!("{}.{}s", seconds, duration.subsec_millis() / 100)
+    } else if seconds < 3600 {
+        format!("{}m {:02}s", seconds / 60, seconds % 60)
+    } else {
+        format!("{}h {:02}m", seconds / 3600, (seconds % 3600) / 60)
+    }
+}
+
+fn source_name(entry: &OutputEntry) -> &str {
+    entry.source.as_deref().unwrap_or(STUDIO_SOURCE)
+}
+
+fn source_color(ui: &egui::Ui, source: &str) -> Color32 {
+    match source {
+        STUDIO_SOURCE | "Compile" | "Studio Build" => ui.visuals().weak_text_color(),
+        "Client" => Color32::from_rgb(110, 205, 160),
+        "Server" => Color32::from_rgb(235, 150, 90),
+        "Command" => Color32::from_rgb(185, 160, 235),
+        other => {
+            let hash = other.bytes().fold(0usize, |hash, byte| hash.wrapping_mul(31).wrapping_add(byte as usize));
+            SOURCE_COLORS[hash % SOURCE_COLORS.len()]
+        }
+    }
+}
+
+fn level_color(ui: &egui::Ui, level: OutputLevel) -> Color32 {
+    match level {
+        OutputLevel::Info => ui.visuals().text_color(),
+        OutputLevel::Warning => WARNING_COLOR,
+        OutputLevel::Error => ERROR_COLOR,
+    }
+}
+
+fn timestamp(entry: &OutputEntry) -> String {
+    chrono::DateTime::<chrono::Local>::from(entry.time).format("%H:%M:%S%.3f").to_string()
+}
+
+fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let needle = needle.as_bytes();
+    haystack.as_bytes().windows(needle.len()).any(|window| window.iter().zip(needle).all(|(a, b)| a.to_ascii_lowercase() == *b))
+}
 
 pub fn output_panel(ui: &mut egui::Ui, context: &mut StudioContext) {
-    ui.horizontal(|ui| {
-        ui.heading("Output");
-        ui.separator();
-        let filter = &mut context.state.output_filter;
-        ui.checkbox(&mut filter.info, "Info");
-        ui.checkbox(&mut filter.warnings, "Warnings");
-        ui.checkbox(&mut filter.errors, "Errors");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Clear").clicked() {
-                context.output.clear();
-            }
-        });
-    });
+    let revision = context.output.revision();
+    let grew = context.state.output_cache.0 != revision;
+    if grew {
+        context.state.output_cache = (revision, context.output.snapshot());
+        if context.state.output_cache.1.is_empty() {
+            context.state.output_open.clear();
+        }
+    }
+    header(ui, context);
     ui.separator();
     let bar_id = ui.id().with("command_bar_height");
     let bar_height = ui.data(|data| data.get_temp::<f32>(bar_id)).unwrap_or(ui.spacing().interact_size.y * FIRST_FRAME_ROWS);
     let log_height = (ui.available_height() - bar_height - LAYOUT_SLACK).max(MIN_LOG_HEIGHT);
     ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), log_height), egui::Layout::top_down(egui::Align::Min), |ui| {
         ui.set_max_height(log_height);
-        output_log(ui, context);
+        output_log(ui, context, grew);
     });
     let top = ui.cursor().top();
     ui.separator();
@@ -41,6 +116,87 @@ pub fn output_panel(ui: &mut egui::Ui, context: &mut StudioContext) {
     ui.data_mut(|data| data.insert_temp(bar_id, used));
     let bottom = ui.max_rect().bottom();
     ui.expand_to_include_y(bottom);
+}
+
+fn header(ui: &mut egui::Ui, context: &mut StudioContext) {
+    let entries = &context.state.output_cache.1;
+    let warnings = entries.iter().filter(|entry| entry.level == OutputLevel::Warning).count();
+    let errors = entries.iter().filter(|entry| entry.level == OutputLevel::Error).count();
+    let mut sources: Vec<String> = Vec::new();
+    for entry in entries {
+        let name = source_name(entry);
+        if !sources.iter().any(|known| known == name) {
+            sources.push(name.to_string());
+        }
+    }
+    for hidden in &context.state.output_filter.hidden_sources {
+        if !sources.contains(hidden) {
+            sources.push(hidden.clone());
+        }
+    }
+    sources.sort_by_key(|source| match source.as_str() {
+        STUDIO_SOURCE => (0, String::new()),
+        "Client" => (1, String::new()),
+        "Server" => (2, String::new()),
+        other => (3, other.to_string()),
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.heading("Output");
+        ui.separator();
+        let filter = &mut context.state.output_filter;
+        ui.checkbox(&mut filter.info, "Info");
+        let warning_label = egui::RichText::new(format!("Warnings {warnings}"));
+        ui.checkbox(&mut filter.warnings, if warnings > 0 { warning_label.color(WARNING_COLOR) } else { warning_label });
+        let error_label = egui::RichText::new(format!("Errors {errors}"));
+        ui.checkbox(&mut filter.errors, if errors > 0 { error_label.color(ERROR_COLOR) } else { error_label });
+        if !sources.is_empty() {
+            ui.separator();
+            for source in &sources {
+                let shown = !filter.hidden_sources.contains(source);
+                let color = if shown { source_color(ui, source) } else { ui.visuals().weak_text_color() };
+                let mut text = egui::RichText::new(source.as_str()).color(color);
+                if !shown {
+                    text = text.strikethrough();
+                }
+                let response = ui.add(egui::Button::new(text).frame(false)).on_hover_text(if shown { format!("Hide {source} output") } else { format!("Show {source} output") });
+                if response.clicked() {
+                    if shown {
+                        filter.hidden_sources.insert(source.clone());
+                    } else {
+                        filter.hidden_sources.remove(source);
+                    }
+                }
+            }
+        }
+        ui.separator();
+        ui.add(egui::TextEdit::singleline(&mut filter.search).hint_text("Search").desired_width(SEARCH_WIDTH));
+        if !filter.search.is_empty() && ui.small_button("x").on_hover_text("Clear the search").clicked() {
+            filter.search.clear();
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("Clear").clicked() {
+                context.output.clear();
+            }
+            let options = ui.button("Options");
+            egui::Popup::menu(&options).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                options_menu(ui, &mut context.settings.output);
+            });
+        });
+    });
+}
+
+pub fn options_menu(ui: &mut egui::Ui, settings: &mut OutputSettings) {
+    ui.checkbox(&mut settings.timestamps, "Show timestamps");
+    ui.checkbox(&mut settings.sources, "Show where output came from");
+    ui.checkbox(&mut settings.locations, "Show script locations");
+    ui.checkbox(&mut settings.collapse, "Group repeated messages");
+    ui.separator();
+    ui.checkbox(&mut settings.clear_on_play, "Clear when Play starts");
+    ui.checkbox(&mut settings.log_saves, "Log every save");
+    ui.separator();
+    ui.label("Open scripts with");
+    ui.add(egui::TextEdit::singleline(&mut settings.editor_command).hint_text("code --goto {file}:{line}").desired_width(220.0));
+    ui.weak("Empty opens the file with the system default app.");
 }
 
 fn move_cursor_to_end(ctx: &egui::Context, id: egui::Id, text: &str) {
@@ -120,13 +276,295 @@ fn command_input(ui: &mut egui::Ui, context: &mut StudioContext) {
     }
 }
 
-fn output_log(ui: &mut egui::Ui, context: &mut StudioContext) {
-    let revision = context.output.revision();
-    let grew = context.state.output_cache.0 != revision;
-    if grew {
-        context.state.output_cache = (revision, context.output.snapshot());
+fn visible(entry: &OutputEntry, filter: &crate::state::OutputFilter, needle: &str) -> bool {
+    let level = match entry.level {
+        OutputLevel::Info => filter.info,
+        OutputLevel::Warning => filter.warnings,
+        OutputLevel::Error => filter.errors,
+    };
+    level
+        && !filter.hidden_sources.contains(source_name(entry))
+        && (contains_ignore_case(entry.text(), needle) || entry.location.as_ref().is_some_and(|location| contains_ignore_case(&location.label(), needle)))
+}
+
+fn open_lines(table: &OutputTable, id: u64, path: &mut Vec<u32>, open: &HashSet<(u64, Vec<u32>)>) -> usize {
+    let mut lines = 1 + usize::from(table.omitted > 0);
+    for (index, field) in table.fields.iter().enumerate() {
+        lines += 1;
+        if let OutputValue::Table(inner) = &field.value
+            && !inner.is_empty()
+        {
+            path.push(index as u32);
+            if open.contains(&(id, path.clone())) {
+                lines += open_lines(inner, id, path, open);
+            }
+            path.pop();
+        }
     }
-    let filter = &context.state.output_filter;
+    lines
+}
+
+struct LogStyle {
+    font: FontId,
+    char_width: f32,
+    line_height: f32,
+    weak: Color32,
+    strong: Color32,
+    text: Color32,
+}
+
+struct LogOutcome {
+    toggles: Vec<(u64, Vec<u32>)>,
+    open: Option<OutputLocation>,
+    copy_all: bool,
+}
+
+fn format(style: &LogStyle, color: Color32) -> TextFormat {
+    TextFormat::simple(style.font.clone(), color)
+}
+
+fn to_color(color: shade_core::datatypes::Color3) -> Color32 {
+    let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgb(channel(color.r), channel(color.g), channel(color.b))
+}
+
+fn append_message(job: &mut LayoutJob, style: &LogStyle, text: &str, rich: bool, color: Color32) {
+    if !rich || !(text.contains('<') || text.contains('&')) {
+        job.append(text, 0.0, format(style, color));
+        return;
+    }
+    for run in parse_rich_text(text) {
+        let mut run_format = format(style, run.color.map(to_color).unwrap_or(if run.bold { style.strong } else { color }));
+        if let Some(transparency) = run.transparency {
+            run_format.color = run_format.color.gamma_multiply(1.0 - transparency);
+        }
+        run_format.italics = run.italic;
+        if run.underline {
+            run_format.underline = Stroke::new(1.0, run_format.color);
+        }
+        if run.strikethrough {
+            run_format.strikethrough = Stroke::new(1.0, run_format.color);
+        }
+        job.append(&run.text, 0.0, run_format);
+    }
+}
+
+fn value_color(style: &LogStyle, text: &str) -> Color32 {
+    if text.starts_with('"') {
+        Color32::from_rgb(210, 165, 120)
+    } else if text.parse::<f64>().is_ok() || matches!(text, "inf" | "-inf" | "nan" | "-nan") {
+        Color32::from_rgb(170, 210, 150)
+    } else if matches!(text, "true" | "false" | "nil") {
+        Color32::from_rgb(200, 150, 225)
+    } else {
+        style.text
+    }
+}
+
+fn arrow(ui: &mut egui::Ui, style: &LogStyle, open: bool) -> bool {
+    let (_, response) = ui.allocate_exact_size(egui::vec2(style.line_height, style.line_height), egui::Sense::click());
+    egui::collapsing_header::paint_default_icon(ui, if open { 1.0 } else { 0.0 }, &response);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+fn tree_line(ui: &mut egui::Ui, style: &LogStyle, base: f32, depth: usize, job: LayoutJob) -> egui::Response {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(base + depth as f32 * TREE_INDENT + style.line_height);
+        ui.add(egui::Label::new(job).wrap())
+    })
+    .inner
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_table(ui: &mut egui::Ui, style: &LogStyle, base: f32, table: &OutputTable, id: u64, path: &mut Vec<u32>, depth: usize, open: &HashSet<(u64, Vec<u32>)>, outcome: &mut LogOutcome) {
+    let count = table.fields.len();
+    for (index, field) in table.fields.iter().enumerate() {
+        let comma = if index + 1 < count || table.omitted > 0 { "," } else { "" };
+        path.push(index as u32);
+        let mut job = LayoutJob::default();
+        job.append(&field.key, 0.0, format(style, style.text));
+        job.append(" = ", 0.0, format(style, style.weak));
+        match &field.value {
+            OutputValue::Table(inner) if !inner.is_empty() => {
+                let is_open = open.contains(&(id, path.clone()));
+                job.append(if is_open { "{" } else { "{...}" }, 0.0, format(style, style.weak));
+                if !is_open {
+                    job.append(comma, 0.0, format(style, style.weak));
+                }
+                let toggled = ui
+                    .horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(base + depth as f32 * TREE_INDENT);
+                        let arrow_clicked = arrow(ui, style, is_open);
+                        let label = ui.add(egui::Label::new(job).wrap().selectable(false).sense(egui::Sense::click()));
+                        arrow_clicked || label.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                    })
+                    .inner;
+                if toggled {
+                    outcome.toggles.push((id, path.clone()));
+                }
+                if is_open {
+                    draw_table(ui, style, base, inner, id, path, depth + 1, open, outcome);
+                    let mut close = LayoutJob::default();
+                    close.append(&format!("}}{comma}"), 0.0, format(style, style.weak));
+                    tree_line(ui, style, base, depth, close);
+                }
+            }
+            OutputValue::Table(_) => {
+                job.append(&format!("{{}}{comma}"), 0.0, format(style, style.weak));
+                tree_line(ui, style, base, depth, job);
+            }
+            OutputValue::Text(text) => {
+                job.append(text, 0.0, format(style, value_color(style, text)));
+                job.append(comma, 0.0, format(style, style.weak));
+                tree_line(ui, style, base, depth, job);
+            }
+        }
+        path.pop();
+    }
+    if table.omitted > 0 {
+        let mut job = LayoutJob::default();
+        job.append(&format!("... {} more", table.omitted), 0.0, format(style, style.weak));
+        tree_line(ui, style, base, depth, job);
+    }
+}
+
+fn copy_text(entry: &OutputEntry, count: usize, settings: &OutputSettings) -> String {
+    let mut text = String::new();
+    if settings.timestamps {
+        text.push_str(&timestamp(entry));
+        text.push_str("  ");
+    }
+    if settings.sources {
+        text.push_str(&format!("{:<SOURCE_WIDTH$}  ", source_name(entry)));
+    }
+    match &entry.parts {
+        Some(parts) => text.push_str(&shade_core::gui::text::content_text(&join_parts(parts, true), entry.rich)),
+        None => text.push_str(entry.text()),
+    }
+    if count > 1 {
+        text.push_str(&format!("  x{count}"));
+    }
+    if let Some(location) = &entry.location {
+        text.push_str("  -- ");
+        text.push_str(&location.label());
+    }
+    text
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_group(ui: &mut egui::Ui, style: &LogStyle, entries: &[OutputEntry], start: usize, count: usize, settings: &OutputSettings, open: &HashSet<(u64, Vec<u32>)>, outcome: &mut LogOutcome) {
+    let first = &entries[start];
+    let entry = &entries[start + count - 1];
+    let color = match entry.level {
+        OutputLevel::Info => style.text,
+        level => level_color(ui, level),
+    };
+    let mut prefix = LayoutJob::default();
+    let mut prefix_chars = 0;
+    if settings.timestamps {
+        prefix_chars += 14;
+        prefix.append(&timestamp(entry), 0.0, format(style, style.weak));
+        prefix.append("  ", 0.0, format(style, style.weak));
+    }
+    if settings.sources {
+        let name = source_name(entry);
+        prefix_chars += name.chars().count().max(SOURCE_WIDTH) + 2;
+        prefix.append(&format!("{name:<SOURCE_WIDTH$}"), 0.0, format(style, source_color(ui, name)));
+        prefix.append("  ", 0.0, format(style, style.weak));
+    }
+    let mut responses: Vec<egui::Response> = Vec::new();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        match &entry.parts {
+            None => {
+                let mut job = prefix;
+                append_message(&mut job, style, entry.message.trim_end(), entry.rich, color);
+                responses.push(ui.add(egui::Label::new(job).wrap()));
+            }
+            Some(parts) => {
+                if !prefix.sections.is_empty() {
+                    responses.push(ui.add(egui::Label::new(prefix).wrap()));
+                }
+                for (index, part) in parts.iter().enumerate() {
+                    if index > 0 {
+                        responses.push(ui.add(egui::Label::new(LayoutJob::single_section(String::from(" "), format(style, color)))));
+                    }
+                    match part {
+                        OutputPart::Text(text) => {
+                            let mut job = LayoutJob::default();
+                            append_message(&mut job, style, text, entry.rich, color);
+                            responses.push(ui.add(egui::Label::new(job).wrap()));
+                        }
+                        OutputPart::Table(table) if table.is_empty() => {
+                            responses.push(ui.add(egui::Label::new(LayoutJob::single_section(String::from("{}"), format(style, style.weak)))));
+                        }
+                        OutputPart::Table(_) => {
+                            let key = (first.id, vec![index as u32]);
+                            let is_open = open.contains(&key);
+                            let arrow_clicked = arrow(ui, style, is_open);
+                            let label = ui.add(
+                                egui::Label::new(LayoutJob::single_section(String::from(if is_open { "{" } else { "{...}" }), format(style, style.weak)))
+                                    .selectable(false)
+                                    .sense(egui::Sense::click()),
+                            );
+                            if arrow_clicked || label.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                outcome.toggles.push(key);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if count > 1 {
+            responses.push(ui.add(egui::Label::new(LayoutJob::single_section(format!("  x{count}"), format(style, style.weak)))));
+        }
+        if settings.locations
+            && let Some(location) = &entry.location
+        {
+            let link = ui
+                .add(egui::Label::new(LayoutJob::single_section(format!("  {}", location.label()), format(style, style.weak))).selectable(false).sense(egui::Sense::click()))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Open the script at this line");
+            if link.clicked() {
+                outcome.open = Some(location.clone());
+            }
+        }
+    });
+    if let Some(response) = responses.into_iter().reduce(|a, b| a.union(b)) {
+        response.context_menu(|ui| {
+            if ui.button("Copy").clicked() {
+                ui.ctx().copy_text(copy_text(entry, count, settings));
+            }
+            if ui.button("Copy all").clicked() {
+                outcome.copy_all = true;
+            }
+            if let Some(location) = &entry.location
+                && ui.button(format!("Open {}", location.label())).clicked()
+            {
+                outcome.open = Some(location.clone());
+            }
+        });
+    }
+    if let Some(parts) = &entry.parts {
+        for (index, part) in parts.iter().enumerate() {
+            if let OutputPart::Table(table) = part {
+                let mut path = vec![index as u32];
+                if !table.is_empty() && open.contains(&(first.id, path.clone())) {
+                    let base = prefix_chars as f32 * style.char_width;
+                    draw_table(ui, style, base, table, first.id, &mut path, 1, open, outcome);
+                    let mut close = LayoutJob::default();
+                    close.append("}", 0.0, format(style, style.weak));
+                    tree_line(ui, style, base, 0, close);
+                }
+            }
+        }
+    }
+}
+
+fn output_log(ui: &mut egui::Ui, context: &mut StudioContext, grew: bool) {
+    let settings = context.settings.output.clone();
     let selecting = ui.input(|input| input.pointer.primary_down() && input.pointer.press_origin().is_some());
     let pointer = ui.input(|input| input.pointer.interact_pos());
     let area = ui.available_rect_before_wrap();
@@ -135,11 +573,39 @@ fn output_log(ui: &mut egui::Ui, context: &mut StudioContext) {
     let font = egui::TextStyle::Monospace.resolve(ui.style());
     let char_width = ui.fonts_mut(|fonts| fonts.glyph_width(&font, 'M')).max(1.0);
     let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
+    let line_height = row_height.max(ui.spacing().interact_size.y);
     let spacing = ui.spacing().item_spacing.y;
+    let style = LogStyle {
+        font,
+        char_width,
+        line_height: row_height,
+        weak: ui.visuals().weak_text_color(),
+        strong: ui.visuals().strong_text_color(),
+        text: ui.visuals().text_color(),
+    };
+    let state = &*context.state;
+    let entries = &state.output_cache.1;
+    let filter = &state.output_filter;
+    let needle = filter.search.to_ascii_lowercase();
+    let mut groups: Vec<(usize, usize)> = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        if !visible(entry, filter, &needle) {
+            continue;
+        }
+        if settings.collapse
+            && let Some((start, count)) = groups.last_mut()
+            && entries[*start].same_as(entry)
+        {
+            *count += 1;
+            continue;
+        }
+        groups.push((index, 1));
+    }
+    let mut outcome = LogOutcome { toggles: Vec::new(), open: None, copy_all: false };
     let shown = egui::ScrollArea::vertical()
         .id_salt("output_scroll")
         .auto_shrink([false, false])
-        .stick_to_bottom(context.state.output_at_bottom && !selecting)
+        .stick_to_bottom(state.output_at_bottom && !selecting)
         .scroll_source(egui::containers::scroll_area::ScrollSource { drag: egui::containers::scroll_area::DragScroll::Never, ..Default::default() })
         .show_viewport(ui, |ui, viewport| {
             if selecting
@@ -160,46 +626,94 @@ fn output_log(ui: &mut egui::Ui, context: &mut StudioContext) {
                 }
             }
             let columns = ((ui.available_width() / char_width).floor() as usize).max(8);
-            let estimate = |message: &str| message.split('\n').map(|line| line.chars().count().max(1).div_ceil(columns)).sum::<usize>() as f32 * row_height + spacing;
+            let prefix = if settings.timestamps { 14 } else { 0 } + if settings.sources { SOURCE_WIDTH + 2 } else { 0 };
+            let estimate = |start: usize, count: usize| {
+                let entry = &entries[start + count - 1];
+                let extra = prefix + entry.location.as_ref().filter(|_| settings.locations).map_or(0, |location| location.label().len() + 2) + if count > 1 { 6 } else { 0 };
+                let rows: usize = entry.text().split('\n').enumerate().map(|(line, text)| (text.chars().count() + if line == 0 { extra } else { 0 }).max(1).div_ceil(columns)).sum();
+                let mut height = if rows <= 1 { line_height } else { rows as f32 * row_height } + spacing;
+                if let Some(parts) = &entry.parts {
+                    let id = entries[start].id;
+                    for (index, part) in parts.iter().enumerate() {
+                        if let OutputPart::Table(table) = part {
+                            let mut path = vec![index as u32];
+                            if state.output_open.contains(&(id, path.clone())) {
+                                height += open_lines(table, id, &mut path, &state.output_open) as f32 * (line_height + spacing);
+                            }
+                        }
+                    }
+                }
+                height
+            };
             let margin = row_height * 6.0;
             let mut top = 0.0;
             let mut before = 0.0;
             let mut after = 0.0;
             let mut drawn = Vec::new();
-            for entry in &context.state.output_cache.1 {
-                let (visible, color) = match entry.level {
-                    OutputLevel::Info => (filter.info, ui.visuals().text_color()),
-                    OutputLevel::Warning => (filter.warnings, egui::Color32::from_rgb(240, 190, 70)),
-                    OutputLevel::Error => (filter.errors, egui::Color32::from_rgb(240, 90, 90)),
-                };
-                if !visible {
-                    continue;
-                }
-                let height = estimate(&entry.message);
+            for &(start, count) in &groups {
+                let height = estimate(start, count);
                 if top + height < viewport.min.y - margin {
                     before += height;
                 } else if top > viewport.max.y + margin {
                     after += height;
                 } else {
-                    drawn.push((entry, color));
+                    drawn.push((start, count));
                 }
                 top += height;
             }
             if before > 0.0 {
                 ui.add_space(before);
             }
-            for (entry, color) in drawn {
-                ui.add(egui::Label::new(egui::RichText::new(&entry.message).monospace().color(color)).wrap());
+            for (start, count) in drawn {
+                draw_group(ui, &style, entries, start, count, &settings, &state.output_open, &mut outcome);
             }
             if after > 0.0 {
                 ui.add_space(after);
             }
-            if grew && context.state.output_at_bottom && !selecting {
+            if grew && state.output_at_bottom && !selecting {
                 ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
             }
         });
+    if outcome.copy_all {
+        let text = groups.iter().map(|&(start, count)| copy_text(&entries[start + count - 1], count, &settings)).collect::<Vec<_>>().join("\n");
+        ui.ctx().copy_text(text);
+    }
     let bottom = (shown.content_size.y - shown.inner_rect.height()).max(0.0);
     if !selecting {
         context.state.output_at_bottom = shown.state.offset.y >= bottom - 4.0;
     }
+    for key in outcome.toggles {
+        if !context.state.output_open.remove(&key) {
+            context.state.output_open.insert(key);
+        }
+    }
+    if let Some(location) = outcome.open {
+        open_location(context, &location);
+    }
+}
+
+fn script_path(context: &StudioContext, chunk: &str) -> Option<String> {
+    let mut roots: Vec<Instance> = Vec::new();
+    if let Some(game) = context.active.0.clone() {
+        roots.push(game);
+    }
+    roots.extend([context.state.edit_game.clone(), context.state.shared_tree.clone(), context.state.server_tree.clone()]);
+    roots.iter().find_map(|root| {
+        root.descendants()
+            .into_iter()
+            .filter(|instance| instance.full_name() == chunk)
+            .find_map(|instance| instance.cast::<BaseScript>().map(|script| script.source_path()))
+            .filter(|path| !path.trim().is_empty())
+    })
+}
+
+fn open_location(context: &mut StudioContext, location: &OutputLocation) {
+    let path = location.path.as_deref().map(str::to_string).filter(|path| !path.trim().is_empty()).or_else(|| script_path(context, &location.chunk));
+    let Some(path) = path else {
+        context.state.status = format!("Could not find the script {}", location.chunk);
+        return;
+    };
+    let absolute = context.state.project.resolve(&path);
+    let command = context.settings.output.editor_command.trim().to_string();
+    context.state.open_in_editor(&command, absolute, location.line);
 }

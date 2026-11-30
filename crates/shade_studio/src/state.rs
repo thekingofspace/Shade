@@ -252,12 +252,21 @@ pub struct PlaySession {
     pub server: Option<ScriptRuntime>,
     pub server_hub: Option<NetworkHub>,
     pub client_hub: Option<NetworkHub>,
+    pub started: std::time::Instant,
 }
 
 pub struct OutputFilter {
     pub info: bool,
     pub warnings: bool,
     pub errors: bool,
+    pub hidden_sources: std::collections::BTreeSet<String>,
+    pub search: String,
+}
+
+impl Default for OutputFilter {
+    fn default() -> Self {
+        Self { info: true, warnings: true, errors: true, hidden_sources: Default::default(), search: String::new() }
+    }
 }
 
 #[derive(Resource)]
@@ -308,6 +317,7 @@ pub struct StudioState {
     pub game_focus: bool,
     pub reveal: Option<Instance>,
     pub output_at_bottom: bool,
+    pub output_open: std::collections::HashSet<(u64, Vec<u32>)>,
     pub command_bar: crate::command_bar::CommandBar,
     pub plugins: crate::plugins::PluginHost,
     pub gui_editor: crate::gui_editor::GuiEditor,
@@ -425,11 +435,12 @@ impl StudioState {
             compiling: false,
             status: String::from("Ready"),
             output_cache: (u64::MAX, Vec::new()),
-            output_filter: OutputFilter { info: true, warnings: true, errors: true },
+            output_filter: OutputFilter::default(),
             looking: false,
             game_focus: false,
             reveal: None,
             output_at_bottom: true,
+            output_open: std::collections::HashSet::new(),
             command_bar: crate::command_bar::CommandBar::default(),
             plugins: crate::plugins::PluginHost::default(),
             gui_editor: crate::gui_editor::GuiEditor::default(),
@@ -451,7 +462,7 @@ impl StudioState {
     pub fn apply_project(&mut self, loaded: LoadedProject) {
         let events_tx = self.events_tx.clone();
         let events_rx = self.events_rx.clone();
-        let output_filter = std::mem::replace(&mut self.output_filter, OutputFilter { info: true, warnings: true, errors: true });
+        let output_filter = std::mem::take(&mut self.output_filter);
         *self = Self::new(loaded);
         self.events_tx = events_tx;
         self.events_rx = events_rx;
@@ -632,6 +643,7 @@ impl StudioState {
     }
 
     pub fn save_in_background(&mut self) {
+        let started = std::time::Instant::now();
         let moves = plan_script_layout(&[
             (self.edit_game.clone(), self.scene.as_str()),
             (self.shared_tree.clone(), self.scene.as_str()),
@@ -672,7 +684,7 @@ impl StudioState {
                 .map_err(|error| format!("Save failed: {error}"))
                 .and_then(|_| {
                     if problems.is_empty() {
-                        Ok(format!("Saved scene {label}"))
+                        Ok(format!("Saved scene {label} in {} ms", started.elapsed().as_millis()))
                     } else {
                         Err(format!("Saved, but some script files could not be moved:\n{}", problems.join("\n")))
                     }
@@ -692,6 +704,28 @@ impl StudioState {
                 Err(error) => format!("Could not save environment: {error}"),
             };
             let _ = sender.send(StudioEvent::Status(message));
+        });
+    }
+
+    pub fn open_in_editor(&self, command: &str, path: PathBuf, line: u32) {
+        let file = path.display().to_string();
+        let line = line.to_string();
+        let mut words: Vec<String> = command.split_whitespace().map(|word| word.replace("{file}", &file).replace("{line}", &line)).collect();
+        if words.is_empty() {
+            return self.open_path(path);
+        }
+        if !command.contains("{file}") {
+            words.push(file);
+        }
+        let program = words.remove(0);
+        let sender = self.emitter();
+        std::thread::spawn(move || match std::process::Command::new(&program).args(&words).spawn() {
+            Ok(mut child) => {
+                let _ = child.wait();
+            }
+            Err(error) => {
+                let _ = sender.send(StudioEvent::Status(format!("Could not run {program}: {error}")));
+            }
         });
     }
 

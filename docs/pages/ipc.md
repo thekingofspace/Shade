@@ -478,7 +478,7 @@ Returns the most recent lines of the Output panel, oldest first.
 | --- | --- | --- | --- |
 | `limit` | number | 100 | Most lines to return. |
 
-`level` is `Info`, `Warning` or `Error`.
+`level` is `Info`, `Warning` or `Error`. `message` is the line's plain text, without rich text tags; a printed table appears in its one-line form. `source` is where the line came from: `Studio`, `Client`, `Server`, `Command`, `Worker`, `Compile` or `Plugin <name>`. `time` is milliseconds since the Unix epoch. `location` (`Chunk:line`) is present when a script line wrote it or the message starts with one.
 
 ```bash
 shade_studio ipc MyGame output '{"limit": 2}'
@@ -486,8 +486,8 @@ shade_studio ipc MyGame output '{"limit": 2}'
 
 ```json
 [
-  { "level": "Info", "message": "Playing scene Main" },
-  { "level": "Info", "message": "Hello from Main!" }
+  { "level": "Info", "message": "Playing scene Main", "source": "Studio", "time": 1764501234567 },
+  { "level": "Info", "message": "Hello from Main!", "source": "Client", "time": 1764501234601, "location": "Workspace.Main:1" }
 ]
 ```
 

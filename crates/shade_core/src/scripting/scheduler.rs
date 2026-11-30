@@ -78,15 +78,16 @@ pub struct Pending {
     target: Target,
     args: ResumeArgs,
     guard: Option<Arc<AtomicBool>>,
+    epoch: Option<u64>,
 }
 
 impl Pending {
     pub fn resume(thread: Thread, args: ResumeArgs) -> Self {
-        Self { target: Target::Thread(thread), args, guard: None }
+        Self { target: Target::Thread(thread), args, guard: None, epoch: None }
     }
 
     pub fn call(function: Function, args: ResumeArgs) -> Self {
-        Self { target: Target::Function(function), args, guard: None }
+        Self { target: Target::Function(function), args, guard: None, epoch: None }
     }
 
     pub fn guarded(mut self, guard: Arc<AtomicBool>) -> Self {
@@ -172,6 +173,7 @@ struct SchedulerInner {
     resume_started_nanos: AtomicU64,
     execution_budget_nanos: AtomicU64,
     owners: Mutex<std::collections::HashMap<usize, crate::instance::WeakInstance>>,
+    epochs: Mutex<std::collections::HashMap<usize, u64>>,
 }
 
 #[derive(Clone)]
@@ -191,6 +193,7 @@ impl Scheduler {
             resume_started_nanos: AtomicU64::new(0),
             execution_budget_nanos: AtomicU64::new(DEFAULT_EXECUTION_BUDGET.as_nanos() as u64),
             owners: Mutex::new(std::collections::HashMap::new()),
+            epochs: Mutex::new(std::collections::HashMap::new()),
         }))
     }
 
@@ -267,6 +270,27 @@ impl Scheduler {
 
     fn forget_thread(&self, thread: &Thread) {
         self.0.owners.lock().remove(&(thread.to_pointer() as usize));
+        if matches!(thread.status(), ThreadStatus::Finished | ThreadStatus::Error) {
+            self.0.epochs.lock().remove(&(thread.to_pointer() as usize));
+        }
+    }
+
+    fn stamp(&self, pending: &mut Pending) {
+        if pending.epoch.is_none()
+            && let Target::Thread(thread) = &pending.target
+        {
+            pending.epoch = Some(self.0.epochs.lock().get(&(thread.to_pointer() as usize)).copied().unwrap_or_default());
+        }
+    }
+
+    fn advance_epoch(&self, thread: &Thread, expected: Option<u64>) -> bool {
+        let mut epochs = self.0.epochs.lock();
+        let current = epochs.entry(thread.to_pointer() as usize).or_default();
+        if expected.is_some_and(|expected| expected != *current) {
+            return false;
+        }
+        *current += 1;
+        true
     }
 
     pub fn spawn(&self, lua: &Lua, target: Target, args: ResumeArgs) -> mlua::Result<Thread> {
@@ -294,7 +318,8 @@ impl Scheduler {
         self.schedule(after(seconds), Pending::resume(thread, ResumeArgs::success(ResumeArgs::Elapsed(Instant::now()))));
     }
 
-    pub fn queue(&self, pending: Pending) {
+    pub fn queue(&self, mut pending: Pending) {
+        self.stamp(&mut pending);
         self.0.queues.lock().deferred.push_back(pending);
     }
 
@@ -306,7 +331,8 @@ impl Scheduler {
         self.queue(Pending::call(function, args));
     }
 
-    pub fn schedule(&self, wake: Instant, pending: Pending) {
+    pub fn schedule(&self, wake: Instant, mut pending: Pending) {
+        self.stamp(&mut pending);
         self.push_timer(wake, TimerAction::Resume(pending));
     }
 
@@ -407,6 +433,7 @@ impl Scheduler {
             return;
         }
         let existing = matches!(pending.target, Target::Thread(_));
+        let epoch = pending.epoch;
         let thread = match self.thread_for(lua, pending.target) {
             Ok(thread) => thread,
             Err(error) => return self.0.output.error(error_message(&error)),
@@ -416,6 +443,9 @@ impl Scheduler {
             return;
         }
         if existing && self.owner_destroyed(&thread) {
+            return;
+        }
+        if existing && !self.advance_epoch(&thread, epoch) {
             return;
         }
         let args = match pending.args.into_multi(lua) {
@@ -443,7 +473,9 @@ impl Scheduler {
             .get::<Table>("debug")
             .and_then(|debug| debug.get::<Function>("traceback"))
             .and_then(|traceback| traceback.call::<String>((thread, message.as_str())));
-        self.0.output.error(traceback.unwrap_or(message));
+        let location = crate::output::parse_location(&message)
+            .and_then(|(chunk, line)| super::runtime_handle(lua).ok().map(|runtime| runtime.locate(chunk, line)));
+        self.0.output.write(crate::output::OutputLevel::Error, traceback.unwrap_or(message), false, location);
     }
 }
 

@@ -69,11 +69,38 @@ pub struct StudioSettings {
     pub dark_mode: bool,
     pub engine_path: String,
     pub window: WindowState,
+    pub output: OutputSettings,
 }
 
 impl Default for StudioSettings {
     fn default() -> Self {
-        Self { recent: Vec::new(), layout: PanelLayout::default(), ui_scale: 1.0, dark_mode: true, engine_path: String::new(), window: WindowState::default() }
+        Self {
+            recent: Vec::new(),
+            layout: PanelLayout::default(),
+            ui_scale: 1.0,
+            dark_mode: true,
+            engine_path: String::new(),
+            window: WindowState::default(),
+            output: OutputSettings::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OutputSettings {
+    pub clear_on_play: bool,
+    pub log_saves: bool,
+    pub timestamps: bool,
+    pub sources: bool,
+    pub locations: bool,
+    pub collapse: bool,
+    pub editor_command: String,
+}
+
+impl Default for OutputSettings {
+    fn default() -> Self {
+        Self { clear_on_play: true, log_saves: true, timestamps: true, sources: true, locations: true, collapse: true, editor_command: String::new() }
     }
 }
 

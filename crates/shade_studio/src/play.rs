@@ -21,7 +21,10 @@ pub fn start(context: &mut StudioContext) {
         context.state.modal = Some(StudioModal::Error(format!("Could not write FileStorage before playing: {error}")));
         return;
     }
-    context.output.info(format!("Playing scene {}", context.state.scene));
+    if context.settings.output.clear_on_play {
+        context.output.clear();
+    }
+    crate::ui::output::studio_note(&context.output, &format!("Playing scene <b>{}</b>", crate::ui::output::escape(&context.state.scene)));
     shade_core::extension::set_playing(true);
     context.director.set_studio(true);
     context.director.persistent_globals().clear();
@@ -42,7 +45,7 @@ pub fn start(context: &mut StudioContext) {
         }
     };
     let server = server_hub.as_ref().and_then(|hub| {
-        let config = RuntimeConfig::new(context.state.project.root(), context.output.with_prefix("[Server] "), context.director.clone())
+        let config = RuntimeConfig::new(context.state.project.root(), context.output.clone(), context.director.clone())
             .with_role(NetworkRole::Server)
             .with_network(Some(hub.clone()))
             .with_environment(Some(context.state.environment.clone()))
@@ -82,7 +85,7 @@ pub fn start(context: &mut StudioContext) {
         Some(address) => format!("Local server on {address}"),
         None => String::from("Offline"),
     };
-    context.state.play = Some(PlaySession { game, server, server_hub, client_hub });
+    context.state.play = Some(PlaySession { game, server, server_hub, client_hub, started: std::time::Instant::now() });
 }
 
 pub fn stop(context: &mut StudioContext) {
@@ -135,7 +138,7 @@ pub fn stop(context: &mut StudioContext) {
     context.state.picking = None;
     context.state.asset_picking = None;
     context.state.status = String::from("Stopped");
-    context.output.info("Stopped play session");
+    crate::ui::output::studio_note(&context.output, &format!("Stopped play session after {}", crate::ui::output::duration_label(session.started.elapsed())));
 }
 
 pub fn shutdown_requested(context: &StudioContext) -> bool {

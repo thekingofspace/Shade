@@ -140,7 +140,7 @@ fn start_prepared(context: &mut StudioContext, prepared: Vec<Prepared>) {
                 continue;
             }
         };
-        let config = RuntimeConfig::new(root.clone(), output.clone(), director.clone()).in_studio(true).without_behaviours();
+        let config = RuntimeConfig::new(root.clone(), output.with_source(&format!("Plugin {}", manifest.name)), director.clone()).in_studio(true).without_behaviours();
         let runtime = match ScriptRuntime::new(game.clone(), config) {
             Ok(runtime) => runtime,
             Err(error) => {

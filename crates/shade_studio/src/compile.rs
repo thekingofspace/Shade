@@ -51,7 +51,7 @@ impl Platform {
 
 pub fn start(project: Project, engine_root: PathBuf, output: OutputSink, sender: Sender<StudioEvent>) {
     std::thread::spawn(move || {
-        let log = output.with_prefix("[Compile] ");
+        let log = output.with_source("Compile");
         let result = compile(&project, &engine_root, &log);
         match &result {
             Ok(folders) => {
@@ -78,7 +78,7 @@ pub fn missing_extensions(project: &Project) -> Vec<String> {
 
 pub fn start_studio_build(project: Project, engine_root: PathBuf, output: OutputSink, sender: Sender<StudioEvent>) {
     std::thread::spawn(move || {
-        let log = output.with_prefix("[Studio Build] ");
+        let log = output.with_source("Studio Build");
         let result = build_studio(&project, &engine_root, &log);
         match &result {
             Ok(binary) => log.info(format!("Built {}", binary.display())),
