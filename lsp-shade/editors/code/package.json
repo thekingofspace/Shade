@@ -6,15 +6,15 @@
   "publisher": "shade",
   "license": "MIT",
   "icon": "assets/icon.png",
-  "homepage": "https://github.com/JohnnyMorganz/luau-lsp",
+  "homepage": "https://thekingofspace.github.io/Shade/",
   "repository": {
     "type": "git",
-    "url": "https://github.com/JohnnyMorganz/luau-lsp"
+    "url": "https://github.com/thekingofspace/Shade"
   },
   "bugs": {
-    "url": "https://github.com/JohnnyMorganz/luau-lsp/issues"
+    "url": "https://github.com/thekingofspace/Shade/issues"
   },
-  "version": "1.70.1",
+  "version": "0.1.0",
   "engines": {
     "vscode": "^1.82.0"
   },
