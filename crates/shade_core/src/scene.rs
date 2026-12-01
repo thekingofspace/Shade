@@ -303,6 +303,9 @@ pub fn process_scene_switches(
         if let (Some(previous), Some(name)) = (active.0.as_ref(), director.current_scene()) {
             crate::extension::notify_scene_ended(&name, previous);
         }
+        if let Some(previous) = active.0.as_ref() {
+            crate::gc::note(previous, previous.subtree_size(crate::gc::WEIGHT_LIMIT), crate::gc::Reason::SceneEnded);
+        }
         director.begin_loading(&project, scene);
     }
     let Some(loaded) = director.take_loaded() else {
@@ -317,6 +320,7 @@ pub fn process_scene_switches(
             crate::extension::notify_scene_started(&scene, &game);
             active.0 = Some(game);
             director.set_transition_gui(None);
+            crate::memory::release_soon();
         }
         Err(message) => {
             output.error(message);

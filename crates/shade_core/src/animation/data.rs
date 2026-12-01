@@ -418,19 +418,23 @@ impl AnimationData {
         let frames = clip.tracks.iter().map(|track| track.keys.len()).max().unwrap_or(0);
         let times: Vec<f32> = clip.tracks.iter().find(|track| track.keys.len() == frames).map(|track| track.keys.iter().map(|key| key.time).collect()).unwrap_or_default();
         let samples: Vec<Vec<bevy::math::Mat4>> = (0..frames).map(world_at).collect();
+        let origin = model.root_position();
+        let from_root = bevy::math::Mat4::from_translation(-origin);
         for mesh in &model.meshes {
             let Some(index) = node_index(&model.nodes[mesh.node].name) else {
                 continue;
             };
-            let rest = model.nodes[index].world;
-            let inverse_rest = rest.inverse();
+            let inverse_rest = model.nodes[index].world.inverse();
+            let center = mesh.transform.w_axis.truncate();
+            let offset = center - origin;
+            let to_part = bevy::math::Mat4::from_translation(center);
             let keys: Vec<Key> = samples
                 .iter()
                 .zip(&times)
                 .map(|(world, time)| {
-                    let delta = world[index] * inverse_rest;
-                    let (scale, rotation, translation) = delta.to_scale_rotation_translation();
-                    Key::new(*time, &Pose { position: translation, rotation, scale })
+                    let placed = from_root * world[index] * inverse_rest * to_part;
+                    let (scale, rotation, translation) = placed.to_scale_rotation_translation();
+                    Key::new(*time, &Pose { position: translation - rotation * offset, rotation, scale })
                 })
                 .map(|mut key| {
                     key.easing.style = EasingStyle::Linear;
@@ -474,5 +478,107 @@ mod tests {
         let pose = data.track("Arm").unwrap().sample(0.5).unwrap();
         assert!((pose.position.y - 1.0).abs() < 1e-4);
         assert_eq!(data.length, 1.0);
+    }
+
+    fn test_mesh(size: Vec3) -> std::sync::Arc<crate::mesh::MeshData> {
+        std::sync::Arc::new(crate::mesh::MeshData {
+            positions: vec![[0.0; 3]; 3],
+            normals: vec![[0.0, 1.0, 0.0]; 3],
+            uvs: vec![[0.0; 2]; 3],
+            indices: vec![0, 1, 2],
+            size,
+            color: [1.0; 3],
+            texture: None,
+            skin: None,
+            colors: None,
+        })
+    }
+
+    fn compose(nodes: &[crate::mesh::ModelNode], locals: &[bevy::math::Mat4]) -> Vec<bevy::math::Mat4> {
+        let mut world: Vec<bevy::math::Mat4> = Vec::new();
+        for (index, node) in nodes.iter().enumerate() {
+            let parent = node.parent.map(|parent| world[parent]).unwrap_or(bevy::math::Mat4::IDENTITY);
+            world.push(parent * locals[index]);
+        }
+        world
+    }
+
+    #[test]
+    fn fbx_clips_pose_parts_like_the_file() {
+        use crate::datatypes::{CFrame, Vector3};
+        use crate::instance::{BasePart, ClassHandle};
+        use crate::mesh::{AnimationClip, Keyframe, ModelData, ModelMesh, ModelNode, NodeTrack};
+        use bevy::math::Mat4;
+
+        let node = |name: &str, parent: Option<usize>, translation: Vec3| ModelNode {
+            name: name.to_string(),
+            parent,
+            translation,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+            world: Mat4::IDENTITY,
+            is_bone: false,
+        };
+        let mut nodes = vec![node("Frame", None, Vec3::new(-2.0, 0.0, 1.0)), node("Door", None, Vec3::new(6.0, 0.5, -3.0)), node("Knob", Some(1), Vec3::new(2.5, 1.5, 0.2))];
+        let rest_locals: Vec<Mat4> = nodes.iter().map(|node| Mat4::from_scale_rotation_translation(node.scale, node.rotation, node.translation)).collect();
+        let rest_world = compose(&nodes, &rest_locals);
+        for (node, world) in nodes.iter_mut().zip(&rest_world) {
+            node.world = *world;
+        }
+        let meshes = vec![
+            ModelMesh { name: String::from("Frame"), node: 0, data: test_mesh(Vec3::new(1.0, 3.0, 1.0)), transform: Mat4::from_translation(Vec3::new(-2.0, 1.5, 1.0)) },
+            ModelMesh { name: String::from("Door"), node: 1, data: test_mesh(Vec3::new(3.0, 3.0, 0.2)), transform: Mat4::from_translation(Vec3::new(7.5, 2.0, -3.0)) },
+            ModelMesh { name: String::from("Knob"), node: 2, data: test_mesh(Vec3::new(0.2, 0.2, 0.2)), transform: Mat4::from_translation(Vec3::new(8.5, 2.0, -2.7)) },
+        ];
+        let frames = 5;
+        let key = |frame: usize, translation: Vec3, rotation: Quat, scale: Vec3| Keyframe { time: frame as f32 * 0.25, translation, rotation, scale };
+        let door: Vec<Keyframe> = (0..frames).map(|frame| key(frame, nodes[1].translation, Quat::from_rotation_y(-(frame as f32) * 0.45), Vec3::ONE)).collect();
+        let knob: Vec<Keyframe> = (0..frames)
+            .map(|frame| key(frame, nodes[2].translation, Quat::from_rotation_x(frame as f32 * 0.3), Vec3::splat(1.0 + frame as f32 * 0.1)))
+            .collect();
+        let clip = AnimationClip {
+            name: String::from("Open"),
+            duration: 1.0,
+            tracks: vec![NodeTrack { node: String::from("Door"), keys: door.clone() }, NodeTrack { node: String::from("Knob"), keys: knob.clone() }],
+        };
+        let model = std::sync::Arc::new(ModelData { nodes: nodes.clone(), meshes, animations: vec![clip] });
+        let rig = crate::mesh::import::build_model("models/Door.fbx", "Door", &model);
+        let root = rig.primary_part().expect("the rig has a root part");
+        let origin = root.cframe().position;
+        assert!(origin.distance(Vec3::ZERO) > 1.0 && origin.distance(nodes[1].translation) > 1.0, "the pivot is away from the root part and the file origin");
+
+        let data = AnimationData::from_clip(&model.animations[0], &model);
+        let targets: Vec<&str> = data.tracks.iter().map(|track| track.target.as_str()).collect();
+        assert_eq!(targets, ["Door", "Knob"]);
+        let placement = CFrame::from_quaternion(Vector3::new(10.0, -3.0, 4.0), Quat::from_rotation_y(0.7) * Quat::from_rotation_x(0.2));
+        for track in &data.tracks {
+            let mesh = model.mesh(&track.target).unwrap();
+            let part = rig.instance().find_first_child(&track.target, false).and_then(|part| part.cast::<BasePart>()).unwrap();
+            let rest = crate::animation::Rest::capture(&root.cframe(), &part);
+            for frame in 0..frames {
+                let locals: Vec<Mat4> = rest_locals
+                    .iter()
+                    .enumerate()
+                    .map(|(index, local)| match index {
+                        1 => Mat4::from_scale_rotation_translation(door[frame].scale, door[frame].rotation, door[frame].translation),
+                        2 => Mat4::from_scale_rotation_translation(knob[frame].scale, knob[frame].rotation, knob[frame].translation),
+                        _ => *local,
+                    })
+                    .collect();
+                let world = compose(&nodes, &locals);
+                let expected = world[mesh.node] * rest_world[mesh.node].inverse() * mesh.transform;
+                let (expected_scale, expected_rotation, expected_position) = expected.to_scale_rotation_translation();
+                let pose = track.sample(frame as f32 * 0.25).unwrap();
+                let posed = rest.posed(root.cframe(), track.space, crate::animation::pose_cframe(&pose));
+                assert!(posed.position.distance(expected_position) < 1e-3, "{} frame {frame}: {} != {}", track.target, posed.position, expected_position);
+                let rotation = Quat::from_mat3(&posed.rotation);
+                assert!(rotation.angle_between(expected_rotation) < 1e-3, "{} frame {frame} rotation", track.target);
+                let size = rest.size.to_vec3() * pose.scale;
+                assert!(size.distance(mesh.data.size * expected_scale) < 1e-3, "{} frame {frame} size", track.target);
+                let moved = rest.posed(placement * root.cframe(), track.space, crate::animation::pose_cframe(&pose));
+                let expected_moved = placement * CFrame::from_parts(expected_position, bevy::math::Mat3::from_quat(expected_rotation));
+                assert!(moved.position.distance(expected_moved.position) < 1e-3, "{} frame {frame} after moving the model", track.target);
+            }
+        }
     }
 }

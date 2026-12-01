@@ -9,18 +9,22 @@ OUT="$ROOT/release/$VERSION"
 JOBS="${JOBS:-4}"
 WINDOWS_TARGET="x86_64-pc-windows-gnu"
 PACKAGES=(-p shade_studio -p shade_player -p shade_server)
-BINARIES=(shade_studio shade_player shade_server)
+BINARIES=(shade_studio shade_player shade_server shade_installer)
 
 rm -rf "$OUT"
 mkdir -p "$OUT/linux" "$OUT/windows"
 
 cargo build --release -j "$JOBS" "${PACKAGES[@]}"
 cargo build --release -j "$JOBS" --target "$WINDOWS_TARGET" "${PACKAGES[@]}"
+cargo build --release -j "$JOBS" -p shade_installer
+cargo build --release -j "$JOBS" --target "$WINDOWS_TARGET" -p shade_installer
 
 for binary in "${BINARIES[@]}"; do
     cp "target/release/$binary" "$OUT/linux/"
     cp "target/$WINDOWS_TARGET/release/$binary.exe" "$OUT/windows/"
 done
+cp "target/release/shade_installer" "$OUT/shade-installer-linux-x64"
+cp "target/$WINDOWS_TARGET/release/shade_installer.exe" "$OUT/shade-installer-windows-x64.exe"
 
 cmake -S lsp-shade -B lsp-shade/build-release -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build lsp-shade/build-release --target Luau.LanguageServer.CLI -j "$JOBS"
@@ -42,6 +46,6 @@ cp lsp-shade/build-windows/luau-lsp.exe "$EXTENSION/bin/server.exe"
 
 tar -czf "$OUT/shade-$VERSION-linux-x64.tar.gz" -C "$OUT/linux" .
 (cd "$OUT/windows" && zip -q -r "$OUT/shade-$VERSION-windows-x64.zip" .)
-(cd "$OUT" && sha256sum "shade-$VERSION-linux-x64.tar.gz" "shade-$VERSION-windows-x64.zip" "luau-lsp-shade-$VERSION.vsix" > SHA256SUMS)
+(cd "$OUT" && sha256sum "shade-$VERSION-linux-x64.tar.gz" "shade-$VERSION-windows-x64.zip" "luau-lsp-shade-$VERSION.vsix" shade-installer-linux-x64 shade-installer-windows-x64.exe > SHA256SUMS)
 
 echo "$OUT"

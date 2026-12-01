@@ -1,6 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use shade_core::instance::{Instance, Variant};
+use shade_core::shading::parameters::{ShaderParameters, ShaderTextures, read_shader_data};
 use shade_core::net::NetworkRole;
 use shade_core::scripting::run_api::FrameEvent;
 use shade_core::scripting::scheduler::error_message;
@@ -95,6 +96,20 @@ struct Captured {
     properties: Vec<(&'static str, Variant)>,
     attributes: Vec<(String, Variant)>,
     tags: Vec<String>,
+    shader: Option<ShaderData>,
+}
+
+type ShaderData = (ShaderParameters, ShaderTextures);
+
+fn shader_data(instance: &Instance) -> Option<ShaderData> {
+    read_shader_data(instance, |parameters, textures| (parameters.clone(), textures.clone()))
+}
+
+fn changed_keys<'a, V: PartialEq>(before: &'a BTreeMap<String, V>, after: &'a BTreeMap<String, V>) -> Vec<(&'a String, Option<&'a V>, Option<&'a V>)> {
+    let mut names: Vec<&String> = before.keys().chain(after.keys()).collect();
+    names.sort();
+    names.dedup();
+    names.into_iter().map(|name| (name, before.get(name), after.get(name))).filter(|(_, from, to)| from != to).collect()
 }
 
 fn capture(root: &Instance) -> (Vec<Captured>, HashMap<Instance, usize>) {
@@ -108,7 +123,7 @@ fn capture(root: &Instance) -> (Vec<Captured>, HashMap<Instance, usize>) {
                 .filter(|property| property.is_writable() && property.name != "Parent")
                 .filter_map(|property| instance.get_property(property.name).ok().map(|value| (property.name, value)))
                 .collect();
-            Captured { parent: instance.parent(), attributes: instance.attributes(), tags: instance.tags(), instance, properties }
+            Captured { parent: instance.parent(), attributes: instance.attributes(), tags: instance.tags(), shader: shader_data(&instance), instance, properties }
         })
         .collect();
     let index = items.iter().enumerate().map(|(position, item)| (item.instance.clone(), position)).collect();
@@ -151,6 +166,14 @@ fn diff(root: &Instance, before: &[Captured], known: &HashMap<Instance, usize>) 
                 && &to != from
             {
                 edits.push(Edit::Property { instance: instance.clone(), property: *property, from: from.clone(), to });
+            }
+        }
+        if let (Some((parameters, textures)), Some((current_parameters, current_textures))) = (&captured.shader, shader_data(instance)) {
+            for (name, from, to) in changed_keys(parameters, &current_parameters) {
+                edits.push(Edit::ShaderParameter { instance: instance.clone(), name: name.clone(), from: from.copied(), to: to.copied() });
+            }
+            for (name, from, to) in changed_keys(textures, &current_textures) {
+                edits.push(Edit::ShaderTexture { instance: instance.clone(), name: name.clone(), from: from.cloned(), to: to.cloned() });
             }
         }
     }

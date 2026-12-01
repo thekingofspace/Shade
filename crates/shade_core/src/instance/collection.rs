@@ -1,23 +1,15 @@
 use std::collections::{BTreeSet, HashMap};
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use parking_lot::Mutex;
-
-use super::{Instance, InstanceError, Variant, WeakInstance};
+use super::{Instance, InstanceError, Variant};
 use crate::signal::GameBindableInput;
 
 pub const MAX_TAG_LENGTH: usize = 100;
 
 static USED: AtomicBool = AtomicBool::new(false);
 
-struct TagSignals {
-    root: WeakInstance,
-    added: GameBindableInput,
-    removed: GameBindableInput,
-}
-
-static SIGNALS: LazyLock<Mutex<HashMap<(usize, String), TagSignals>>> = LazyLock::new(Default::default);
+#[derive(Default)]
+struct TagSignals(HashMap<String, (GameBindableInput, GameBindableInput)>);
 
 pub fn validate_tag(tag: &str) -> Result<(), InstanceError> {
     if tag.is_empty() || tag.len() > MAX_TAG_LENGTH {
@@ -32,24 +24,12 @@ pub fn any_tagged() -> bool {
 }
 
 fn signals_for(root: &Instance, tag: &str, create: bool) -> Option<(GameBindableInput, GameBindableInput)> {
-    let mut signals = SIGNALS.lock();
-    let key = (root.ptr_id(), tag.to_string());
-    if let Some(entry) = signals.get(&key) {
-        if entry.root.upgrade().as_ref() == Some(root) {
-            return Some((entry.added.clone(), entry.removed.clone()));
-        }
-        signals.remove(&key);
-    }
     if !create {
-        return None;
+        return root.existing_extra(|signals: &mut TagSignals| signals.0.get(tag).cloned()).flatten();
     }
-    let entry = TagSignals { root: root.downgrade(), added: GameBindableInput::new("InstanceAdded"), removed: GameBindableInput::new("InstanceRemoved") };
-    let pair = (entry.added.clone(), entry.removed.clone());
-    signals.insert(key, entry);
-    if signals.len() % 256 == 0 {
-        signals.retain(|_, entry| entry.root.upgrade().is_some());
-    }
-    Some(pair)
+    Some(root.with_extra(|signals: &mut TagSignals| {
+        signals.0.entry(tag.to_string()).or_insert_with(|| (GameBindableInput::new("InstanceAdded"), GameBindableInput::new("InstanceRemoved"))).clone()
+    }))
 }
 
 pub fn added_signal(root: &Instance, tag: &str) -> GameBindableInput {
@@ -116,7 +96,7 @@ mod tests {
         let root = game.instance().clone();
         let added = added_signal(&root, "Enemy");
         let removed = removed_signal(&root, "Enemy");
-        let seen: std::sync::Arc<Mutex<Vec<String>>> = Default::default();
+        let seen: std::sync::Arc<parking_lot::Mutex<Vec<String>>> = Default::default();
         let log = seen.clone();
         let name = |values: &[Variant]| match values.first() {
             Some(Variant::Instance(Some(instance))) => instance.name(),

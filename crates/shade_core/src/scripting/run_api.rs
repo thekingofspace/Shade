@@ -86,6 +86,7 @@ pub fn run_service_methods(lua: &Lua) -> mlua::Result<Vec<(&'static str, Functio
             })?,
         ),
         ("GetScreenSize", lua.create_function(|_, _: Instance| Ok(crate::datatypes::Vector2::from_vec2(crate::render::display::screen_size())))?),
+        ("GetRefreshRate", lua.create_function(|_, _: Instance| Ok(crate::render::display::refresh_rate()))?),
         (
             "Shutdown",
             lua.create_function(|lua, (_, reason): (Instance, Option<String>)| {
@@ -132,6 +133,7 @@ RenderStepped: GameBindableInput<number>
 function IsServer(self): boolean
 function CenterWindow(self): ()
 function GetScreenSize(self): Vector2
+function GetRefreshRate(self): number
 function IsClient(self): boolean
 function IsStudio(self): boolean
 function IsRunning(self): boolean

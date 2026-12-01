@@ -19,7 +19,7 @@ const WHEEL_POINTS: f32 = 40.0;
 pub struct LoadedPlugin {
     pub name: String,
     pub description: String,
-    _root: Instance,
+    root: Instance,
     context: Arc<PluginContext>,
     runtime: ScriptRuntime,
 }
@@ -87,6 +87,7 @@ impl PluginHost {
     fn unload_all(&mut self) {
         for plugin in self.plugins.drain(..) {
             plugin.context.unload();
+            let _ = plugin.root.destroy();
             plugin.runtime.step();
         }
     }
@@ -155,7 +156,7 @@ fn start_prepared(context: &mut StudioContext, prepared: Vec<Prepared>) {
         }
         runtime.run_script(&main);
         output.info(format!("Loaded plugin {}", manifest.name));
-        host.plugins.push(LoadedPlugin { name: manifest.name.clone(), description: manifest.description.clone(), _root: tree, context: plugin, runtime });
+        host.plugins.push(LoadedPlugin { name: manifest.name.clone(), description: manifest.description.clone(), root: tree, context: plugin, runtime });
     }
 }
 

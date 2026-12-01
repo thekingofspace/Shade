@@ -34,12 +34,14 @@ A project has three kinds of trees. Each one holds a different set of services.
 
 **Scene trees** (`scenes/<Name>.shadescene`) are what the client runs. They hold:
 
-- Workspace, FileStorage, RenderedStorage, GameUI, GameScriptService, LightingService, SoundService
+- Workspace, FileStorage, RenderedStorage, GameStorage, GameUI, GameScriptService, LightingService, SoundService
 - UserInputService, PhysicsService, TweenService (hidden)
 
 **The server tree** (`server.shadeserver`) is what the server runs. It holds:
 
 - ServerScriptService
+
+It has no storage services: no FileStorage, GameStorage or RenderedStorage. The server holds code and data, not instances to copy.
 
 **The shared tree** (`shared.shadeshared`) holds:
 
@@ -67,8 +69,9 @@ See [Plugins](../plugins.md) and [Server](../server.md) for more on those sides.
 | Service | Runs on | Purpose |
 | --- | --- | --- |
 | [Workspace](services/Workspace.md) | Client | The 3D world: parts, gravity, camera, raycasts and overlap queries. |
-| [FileStorage](services/FileStorage.md) | Client | The `assets/` folder. Loads saved models and files from disk on demand. |
-| [RenderedStorage](services/RenderedStorage.md) | Client | Keeps parts ready to draw while hiding them. |
+| [FileStorage](services/FileStorage.md) | Client | Instances kept on disk: nothing is loaded, and every access reads them from disk again. Slower than GameStorage, but costs no memory. |
+| [RenderedStorage](services/RenderedStorage.md) | Client | Keeps instances ready to draw while hiding them, and preloads their meshes, images, fonts and sounds. |
+| [GameStorage](services/GameStorage.md) | Client | Keeps instances in memory for quick copies, without drawing or running them. Each scene has its own. |
 | [GameUI](services/GameUI.md) | Client | Holds on-screen GUI. Viewport size, window focus and GUI hit tests. |
 | [GameScriptService](services/GameScriptService.md) | Client | Holds the client's Scripts. |
 | [GameModuleService](services/GameModuleService.md) | Client and server | Holds ModuleScripts shared by the client and the server. |
@@ -82,7 +85,7 @@ See [Plugins](../plugins.md) and [Server](../server.md) for more on those sides.
 | [MemoryService](services/MemoryService.md) | Client and server | Named tables that survive scene switches. |
 | [DebrisService](services/DebrisService.md) | Client and server | Timed and grouped cleanup of instances, bindings and threads. |
 | [CollectionService](services/CollectionService.md) | Client and server | Finds instances by tag and signals when tagged instances come and go. |
-| [BuildService](services/BuildService.md) | Client and server | Messages and requests to the program hosting a shared-library build. |
+| [BuildService](services/BuildService.md) | Server | Messages and requests to the program hosting a shared-library build. |
 | [SceneService](services/SceneService.md) | Client and server | Lists scenes and switches the client to another scene. |
 | [DataStoreService](services/DataStoreService.md) | Client and server | Saved key-value data on disk. |
 | [LoadingService](services/LoadingService.md) | Client | Scripts that run at startup, before scenes, for the whole session. |

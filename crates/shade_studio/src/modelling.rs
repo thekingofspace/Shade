@@ -4,7 +4,7 @@ use shade_core::datatypes::{CFrame, Vector3};
 use shade_core::instance::parts::{bounding_box, create_union, separate_union, union_ancestor};
 use shade_core::animation::{bone_parent_frame, bone_world};
 use shade_core::instance::{BasePart, Bone, ClassHandle, Instance, Model, Union, Variant};
-use shade_core::raycast::{RayFilter, raycast_parts, workspace_parts};
+use shade_core::raycast::{RayFilter, raycast, raycast_parts, workspace_parts};
 
 use crate::history::Edit;
 use crate::ui::{Action, StudioContext, record_group};
@@ -921,8 +921,7 @@ fn finish_drag(context: &mut StudioContext, drag: Drag) {
 
 fn pick_hit(context: &StudioContext, view: &View, pointer: egui::Pos2) -> Option<(Instance, Vec3)> {
     let (origin, direction) = view.ray(pointer);
-    let parts = workspace_parts(&context.state.displayed_game());
-    let hit = raycast_parts(parts.iter(), Vector3::from_vec3(origin), Vector3::from_vec3(direction * 10_000.0), &RayFilter { ignore_can_query: true, ..RayFilter::default() })?;
+    let hit = raycast(&context.state.displayed_game(), Vector3::from_vec3(origin), Vector3::from_vec3(direction * 10_000.0), &RayFilter { ignore_can_query: true, ..RayFilter::default() })?;
     if hit.part.locked() {
         return None;
     }

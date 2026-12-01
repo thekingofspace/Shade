@@ -127,42 +127,74 @@ Select a Material, Shadable, EffectMedium or EffectMedium2D that has a `Shader`.
 
 - One row per parameter, with an editor for its type. The value starts at the shader's default.
 - A changed value shows its name in bold. **↺** goes back to the default.
-- One row per named texture. Click it, then click an image in the Assets panel. **×** goes back to the shader's own image.
+- One row per image parameter, including slots with no default image. Click it, then click an image in the Assets panel. **×** goes back to the shader's own image. Hover the name to see the slot and its default.
 - Values the instance stores but the shader no longer declares are listed at the bottom, with **×** to remove them.
 
 The section is rebuilt when you save the shader file, so new parameters appear and removed ones move to the bottom list. It is only built for the selected instance and is dropped when you select something else.
 
-Edits are undoable and are saved with the scene, under `shader_parameters` and `shader_textures`. `SetParameter` and `SetTexture` from scripts change the same values.
+Edits are undoable and are saved with the scene, under `shader_parameters` and `shader_textures`. `SetParameter` and `SetTexture` from scripts change the same values; run from the command bar in edit mode, they are undoable too.
 
-## Textures
+## Image parameters
 
-A shader can sample up to 4 images. Give each one a name and a default image:
+An image parameter is a named image slot. The shader declares it and samples it; each Material, Shadable, EffectMedium or EffectMedium2D that uses the shader picks its own image for it. The default image is optional, so a shader can introduce a slot that only instances fill in.
 
 ```wgsl
-@texture("Pattern") "textures/stripes.png"
+@texture("Pattern")
+@texture("Detail") "textures/noise.png"
 
 fn surface(input: ShadeInput) -> ShadeOutput {
     var out = shade_output(input);
-    out.color = texture("Pattern", input.uv).rgb;
+    let pattern = texture("Pattern", input.uv);
+    out.color = mix(input.color, pattern.rgb, pattern.a);
+    if (has_texture("Pattern")) {
+        out.color = out.color * texture("Detail", input.uv * 4.0).rgb;
+    }
     return out;
 }
 ```
 
-`texture("Name", uv)` returns a `vec4<f32>`. Paths are relative to `assets/`. Leave the path out (`@texture("Pattern")`) to have no default image.
+- `@texture("Name")` declares a slot with no default image. Add a path to give it a default: `@texture("Name") "textures/file.png"`. Paths are relative to `assets/`; quote a path that contains spaces.
+- `texture("Name", uv)` samples the slot and returns a `vec4<f32>`. Image assets repeat outside 0 to 1.
+- A slot with no image samples opaque white, so multiplying by it leaves a color unchanged. Images load on a background thread, and the slot is white until its image is ready.
+- `has_texture("Name")` is `true` while an image is bound to the slot: the instance's image, else the shader's default. Use it to skip work, or to draw something else when nothing is set.
 
-Scripts can swap a named texture at runtime:
+In a graph, give the **Texture** node a **Name**. Its **Default** field is the optional default image. The node's **HasImage** output is 1 while an image is bound and 0 otherwise. Texture nodes with the same Name share one slot.
+
+### Setting images
+
+Every instance that uses a shader has the same three methods: [Material](api/world.md#material), [Shadable](api/world.md#shadable) (on a part, on a GUI object, or inside a BladeModifier), [EffectMedium](api/world.md#effectmedium) and [EffectMedium2D](api/gui-objects.md#effectmedium2d).
+
+| Method | What it does |
+| --- | --- |
+| `SetTexture(name, image)` | Sets the slot's image. `image` is an `AssetRef` from `AssetService:GetAsset` or an [EditableImage](api/editable.md#editableimage). `nil` clears it. |
+| `GetTexture(name)` | Returns the image set on this instance as an `AssetRef`, or `nil`. The shader's default is not returned. |
+| `ClearTexture(name)` | Clears the instance's image, so the shader's default (or white) is used again. |
 
 ```lua
 local assets = game:GetService("AssetService")
-local material = workspace.Floor.Material
-material:SetTexture("Pattern", assets:GetAsset("textures/dots.png"))
-print(material:GetTexture("Pattern"))
-material:ClearTexture("Pattern")
+local overlay = workspace.Crate.Shadable
+overlay:SetTexture("Pattern", assets:GetAsset("textures/stripes.png"))
+print(overlay:GetTexture("Pattern").Path)
+overlay:ClearTexture("Pattern")
 ```
 
-In a graph, set the Texture node's **Name** field. `SetTexture` then replaces that node's image.
+`SetTexture` only accepts images (`png`, `jpg`, `jpeg`, `webp`, `bmp`, `tga`, `gif`, `hdr`, `exr`). A plain path string is an error, the same as for asset properties. The name doesn't have to be declared by the current shader: the value is kept, and is used once the shader declares that name.
 
-The older form `@texture(0) "path"` puts an image in a fixed slot. You sample it with `textureSample(shad_texture_0, shad_sampler_0, uv)`.
+An EditableImage gives a slot pixels drawn by a script. The slot shows the image while it exists and follows its edits:
+
+```lua
+local canvas = Instance.new("EditableImage")
+canvas:DrawCircle(Vector2.new(128, 128), 96, Color3.new(1, 0.8, 0.2), 0)
+workspace.Crate.Shadable:SetTexture("Pattern", canvas)
+```
+
+Images set from scripts, in the Properties panel or by undo are the same values. They are saved with the scene under `shader_textures`, copied by `Clone`, and kept in exported models. An EditableImage only lives while the game runs, so a saved reference to one samples white after loading.
+
+### Limits
+
+A shader can use up to 4 image slots. Named slots and numbered slots (`@texture(0)` to `@texture(3)`) share them, and so do graph Texture nodes (one slot per Name, or per Path for unnamed nodes). A fifth image fails to compile with an error that names it, for example `@texture("Glow") would be texture 5, but a shader can use at most 4 textures`. Each instance stores up to 64 image names.
+
+The older form `@texture(0) "path"` puts an image in a fixed slot. You sample it with `textureSample(shad_texture_0, shad_sampler_0, uv)`. Numbered slots can't be set from scripts.
 
 ## Effect mediums
 
@@ -231,7 +263,7 @@ fn medium(input: MediumInput) -> MediumSample {
 
 ```lua
 local fire = workspace.Campfire.Flames
-game:GetService("RunService").Heartbeat:Connect(function()
+game:GetService("RunService").Heartbeat:BindAction("flipbook", function()
     fire:SetParameter("Frame", math.floor(os.clock() * 24) % 16)
 end)
 ```

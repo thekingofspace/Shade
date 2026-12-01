@@ -58,6 +58,21 @@ impl AssetNode {
     }
 }
 
+pub fn free_path(folder: &Path, name: &str) -> PathBuf {
+    let candidate = folder.join(name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let (stem, extension) = match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
+        _ => (name, String::new()),
+    };
+    (2..)
+        .map(|index| folder.join(format!("{stem} ({index}){extension}")))
+        .find(|candidate| !candidate.exists())
+        .unwrap_or(candidate)
+}
+
 pub fn scan_directory(path: &Path) -> AssetNode {
     let mut children: Vec<AssetNode> = std::fs::read_dir(path)
         .into_iter()
@@ -144,6 +159,7 @@ pub enum StudioEvent {
     SceneLoaded { scene: String, result: Result<Instance, String> },
     Saved(Result<String, String>),
     AssetsScanned(AssetTree),
+    FilesAdded { message: String, opened: Option<PathBuf> },
     Compiled(Result<usize, String>),
     StudioBuilt(Result<PathBuf, String>),
     Status(String),

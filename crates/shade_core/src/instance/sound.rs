@@ -1,3 +1,7 @@
+use std::collections::HashMap;
+
+use uuid::Uuid;
+
 use super::class::ClassMeta;
 use super::classes::{BASE_INSTANCE, read, write};
 use super::props::{asset_property, bool_property, enum_property, number_property, state_handle};
@@ -147,24 +151,116 @@ pub static WIRED_SOUND: ClassDescriptor = ClassDescriptor {
     new_state: || Box::new(WiredSoundState::default()),
 };
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DampeningOverrides(HashMap<Uuid, (WeakInstance, f32)>);
+
+impl DampeningOverrides {
+    pub fn get(&self, instance: &Instance) -> Option<f32> {
+        self.0.get(&instance.uuid()).filter(|(owner, _)| owner.upgrade().as_ref() == Some(instance)).map(|(_, amount)| *amount)
+    }
+
+    pub fn set(&mut self, instance: &Instance, amount: f32) {
+        self.0.retain(|_, (owner, _)| owner.upgrade().is_some());
+        self.0.insert(instance.uuid(), (instance.downgrade(), amount.clamp(0.0, 1.0)));
+    }
+
+    pub fn clear(&mut self, instance: &Instance) -> bool {
+        self.get(instance).is_some() && self.0.remove(&instance.uuid()).is_some()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SoundServiceState {
     pub dampening: SoundDampeningMode,
     pub play_when_unfocused: bool,
+    pub occlusion: bool,
+    pub occlusion_volume_reduction: f32,
+    pub occlusion_muffling: f32,
+    pub occlusion_cutoff: f32,
+    pub occlusion_default_dampening: f32,
+    pub occlusion_smoothing: f32,
+    pub overrides: DampeningOverrides,
 }
 
 impl Default for SoundServiceState {
     fn default() -> Self {
-        Self { dampening: SoundDampeningMode::default(), play_when_unfocused: true }
+        Self {
+            dampening: SoundDampeningMode::default(),
+            play_when_unfocused: true,
+            occlusion: false,
+            occlusion_volume_reduction: 0.7,
+            occlusion_muffling: 1.0,
+            occlusion_cutoff: 400.0,
+            occlusion_default_dampening: 0.5,
+            occlusion_smoothing: 0.25,
+            overrides: DampeningOverrides::default(),
+        }
     }
 }
 
-super::props::tracked_fields!(SoundServiceState { dampening => "SoundDampeningMode", play_when_unfocused => "PlayWhenUnfocused" });
+impl SoundServiceState {
+    pub fn occlusion_settings(&self) -> Option<crate::sound::occlusion::OcclusionSettings> {
+        self.occlusion.then_some(crate::sound::occlusion::OcclusionSettings {
+            volume_reduction: self.occlusion_volume_reduction,
+            muffling: self.occlusion_muffling,
+            cutoff: self.occlusion_cutoff,
+            default_dampening: self.occlusion_default_dampening,
+            smoothing: self.occlusion_smoothing,
+        })
+    }
+}
 
-pub static SOUND_SERVICE_PROPERTIES: [PropertyDescriptor; 2] = [
+super::props::tracked_fields!(SoundServiceState {
+    dampening => "SoundDampeningMode",
+    play_when_unfocused => "PlayWhenUnfocused",
+    occlusion => "SoundOcclusion",
+    occlusion_volume_reduction => "OcclusionVolumeReduction",
+    occlusion_muffling => "OcclusionMuffling",
+    occlusion_cutoff => "OcclusionCutoff",
+    occlusion_default_dampening => "OcclusionDefaultDampening",
+    occlusion_smoothing => "OcclusionSmoothing",
+});
+
+pub const OCCLUSION_TUNING: [&str; 5] = ["OcclusionVolumeReduction", "OcclusionMuffling", "OcclusionCutoff", "OcclusionDefaultDampening", "OcclusionSmoothing"];
+
+pub static SOUND_SERVICE_PROPERTIES: [PropertyDescriptor; 8] = [
     enum_property!(SoundServiceState, "SoundDampeningMode", "Sound", dampening, SoundDampeningMode, SOUND_DAMPENING_MODE),
     super::props::bool_property!(SoundServiceState, "PlayWhenUnfocused", "Sound", play_when_unfocused),
+    bool_property!(SoundServiceState, "SoundOcclusion", "Occlusion", occlusion),
+    number_property!(SoundServiceState, "OcclusionVolumeReduction", "Occlusion", occlusion_volume_reduction, 0.0, 1.0),
+    number_property!(SoundServiceState, "OcclusionMuffling", "Occlusion", occlusion_muffling, 0.0, 1.0),
+    number_property!(SoundServiceState, "OcclusionCutoff", "Occlusion", occlusion_cutoff, 50.0, 20000.0),
+    number_property!(SoundServiceState, "OcclusionDefaultDampening", "Occlusion", occlusion_default_dampening, 0.0, 1.0),
+    number_property!(SoundServiceState, "OcclusionSmoothing", "Occlusion", occlusion_smoothing, 0.0, 5.0),
 ];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoundBehaviourState {
+    pub enabled: bool,
+    pub dampening: f32,
+    pub muffle: f32,
+}
+
+impl Default for SoundBehaviourState {
+    fn default() -> Self {
+        Self { enabled: true, dampening: 0.8, muffle: 0.8 }
+    }
+}
+
+super::props::tracked_fields!(SoundBehaviourState { enabled => "Enabled", dampening => "Dampening", muffle => "Muffle" });
+
+pub static SOUND_BEHAVIOUR: ClassDescriptor = ClassDescriptor {
+    name: "SoundBehaviour",
+    superclass: Some(&BASE_INSTANCE),
+    is_abstract: false,
+    meta: ClassMeta::new("🧱").creatable("Sound").strict_parents(&["BasePart", "Material"]),
+    properties: &[
+        bool_property!(SoundBehaviourState, "Enabled", "Occlusion", enabled),
+        number_property!(SoundBehaviourState, "Dampening", "Occlusion", dampening, 0.0, 1.0),
+        number_property!(SoundBehaviourState, "Muffle", "Occlusion", muffle, 0.0, 1.0),
+    ],
+    new_state: || Box::new(SoundBehaviourState::default()),
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SoundOutputState {
@@ -410,13 +506,15 @@ state_handle!(SoundEmitter: Instance => SOUND_EMITTER, SoundState, creatable);
 state_handle!(SoundOutput: Instance => SOUND_OUTPUT, SoundOutputState, creatable);
 state_handle!(WiredSound: Instance => WIRED_SOUND, WiredSoundState, creatable);
 state_handle!(Wire: Instance => WIRE, WireState, creatable);
+state_handle!(SoundBehaviour: Instance => SOUND_BEHAVIOUR, SoundBehaviourState, creatable);
 
-pub static SOUND_CLASSES: [&ClassDescriptor; 18] = [
+pub static SOUND_CLASSES: [&ClassDescriptor; 19] = [
     &SOUND,
     &SOUND_EMITTER,
     &WIRED_SOUND,
     &SOUND_OUTPUT,
     &WIRE,
+    &SOUND_BEHAVIOUR,
     &SOUND_MODIFIER,
     &SOUND_EQUALIZER,
     &SOUND_LOW_PASS,

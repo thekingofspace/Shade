@@ -20,6 +20,10 @@ use crate::signal::GameBindableInput;
 
 const ANIMATION_MARKER: &str = "#anim:";
 
+pub fn clip_id(path: &str, clip: &str) -> String {
+    format!("{path}{ANIMATION_MARKER}{clip}")
+}
+
 pub fn is_animation_path(path: &str) -> bool {
     path.contains(ANIMATION_MARKER) || Path::new(path).extension().and_then(|extension| extension.to_str()) == Some(ANIMATION_EXTENSION)
 }
@@ -49,6 +53,12 @@ pub fn load_blocking(root: &Path, id: &str) -> Result<Arc<AnimationData>, String
 
 pub fn invalidate(root: &Path, id: &str) {
     CACHE.lock().remove(&root.join(id));
+}
+
+pub fn prune_cache() {
+    let mut cache = CACHE.lock();
+    cache.retain(|_, data| data.strong_count() > 0);
+    crate::memory::shrink_map(&mut cache);
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -157,11 +167,17 @@ impl TrackShared {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct AnimatorState {
     pub tracks: Vec<Arc<TrackShared>>,
     pub rest: HashMap<String, Rest>,
     pub rig: Option<Arc<Rig>>,
+}
+
+impl Clone for AnimatorState {
+    fn clone(&self) -> Self {
+        Self { tracks: Vec::new(), rest: self.rest.clone(), rig: None }
+    }
 }
 
 impl crate::instance::TrackedState for AnimatorState {
@@ -303,7 +319,21 @@ pub fn step_animator(animator: &Instance, delta: f32) {
     if tracks.is_empty() {
         return;
     }
-    for track in &tracks {
+    pose_animator(animator, &tracks, &rest, rig.as_ref(), delta);
+    let prune = tracks.iter().any(|track| Arc::strong_count(track) <= 2 && !track.state.lock().playing);
+    drop(tracks);
+    if prune {
+        let removed = animator.with_state_mut(|state: &mut AnimatorState| {
+            let (kept, removed): (Vec<_>, Vec<_>) = std::mem::take(&mut state.tracks).into_iter().partition(|track| Arc::strong_count(track) > 1 || track.state.lock().playing);
+            state.tracks = kept;
+            removed
+        });
+        drop(removed);
+    }
+}
+
+fn pose_animator(animator: &Instance, tracks: &[Arc<TrackShared>], rest: &HashMap<String, Rest>, rig: Option<&Arc<Rig>>, delta: f32) {
+    for track in tracks {
         advance(track, delta);
     }
     let Ok((model, root)) = rig_of(animator) else {
@@ -355,13 +385,12 @@ pub fn step_animator(animator: &Instance, delta: f32) {
         if let Some(rig) = rig.as_ref().filter(|rig| !rig.is_empty()) {
             rig.pose(&vec![CFrame::IDENTITY; rig.bones.len()]);
         }
-        for (name, rest_pose) in &rest {
+        for (name, rest_pose) in rest {
             if let Some(part) = parts.get(name) {
                 part.set_cframe(root_cframe * rest_pose.offset);
                 part.set_size(rest_pose.size);
             }
         }
-        animator.update_state(|state: &mut AnimatorState| state.tracks.retain(|track| Arc::strong_count(track) > 1 || track.state.lock().playing));
     }
 }
 
@@ -384,14 +413,43 @@ impl TrackShared {
 }
 
 pub fn release_animator(animator: &Instance) {
-    let tracks = animator.update_state(|state: &mut AnimatorState| std::mem::take(&mut state.tracks)).unwrap_or_default();
+    let (tracks, rig) = animator.with_state_mut(|state: &mut AnimatorState| (std::mem::take(&mut state.tracks), state.rig.take())).unwrap_or_default();
     for track in tracks {
         track.release();
     }
+    drop(rig);
 }
 
 pub fn step_all(game: &Instance, delta: f32) {
-    for animator in game.descendants().iter().filter(|instance| instance.class_name() == "Animator") {
+    for animator in crate::instance::game::live_matching(game, "animators", |instance| instance.class_name() == "Animator").iter() {
         step_animator(animator, delta);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stopped_tracks_nobody_holds_are_pruned() {
+        let animator = Instance::new("Animator").unwrap();
+        let data = Arc::new(AnimationData::default());
+        let held = TrackShared::new(String::from("Held"), data.clone());
+        let playing = TrackShared::new(String::from("Playing"), data.clone());
+        playing.play(0.0, 1.0, 1.0);
+        animator.with_state_mut(|state: &mut AnimatorState| {
+            for index in 0..100 {
+                state.tracks.push(TrackShared::new(format!("Loaded{index}"), data.clone()));
+            }
+            state.tracks.push(held.clone());
+            state.tracks.push(playing.clone());
+        });
+        step_animator(&animator, 0.016);
+        let names: Vec<String> = animator.with_state(|state: &AnimatorState| state.tracks.iter().map(|track| track.name.clone()).collect()).unwrap();
+        assert_eq!(names, ["Held", "Playing"]);
+        let copy = animator.clone_instance().unwrap();
+        assert!(copy.with_state(|state: &AnimatorState| state.tracks.is_empty() && state.rig.is_none()).unwrap(), "a clone gets its own tracks and rig");
+        release_animator(&copy);
+        assert!(playing.state.lock().playing, "releasing the clone leaves the original playing");
     }
 }

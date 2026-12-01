@@ -742,3 +742,14 @@ Extensions can add their own enums. They appear under `Enum` and work the same w
 |---|---|
 | `FixedSize` | 0 |
 | `PixelsPerStud` | 1 |
+
+## QualityFalloff
+
+`Enum.QualityFalloff`, item type `EnumQualityFalloff`. Used by `NaniteGroup.Falloff`: how quality falls between `FullQualityDistance` and `LowestQualityDistance`.
+
+| Item | Value |
+|---|---|
+| `Linear` | 0 |
+| `Smooth` | 1 |
+| `Exponential` | 2 |
+| `Custom` | 3 |

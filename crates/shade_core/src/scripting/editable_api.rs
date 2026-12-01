@@ -188,7 +188,7 @@ fn editable_from_mesh(source: &Instance, geometry: Geometry) -> Instance {
     if let Some(state) = source.with_state(|state: &BasePartState| state.clone()) {
         editable.update_state(|target: &mut BasePartState| {
             *target = state;
-            target.mesh_id = String::new();
+            target.set_mesh_id(String::new());
         });
     }
     crate::editable::mesh::adopt(&editable, geometry);

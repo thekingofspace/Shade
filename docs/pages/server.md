@@ -22,8 +22,8 @@ ModuleScripts run when something requires them.
 
 Compiled builds keep the trees apart:
 
-- The game build has the scenes, the shared tree, `assets/` and every script folder except `scripts/Server/`.
-- The server build has the server tree, the shared tree, `assets/`, `scripts/Server/` and `scripts/Shared/`. It has no scenes.
+- The game build has the scenes, the shared tree, `assets/`, every script folder except `scripts/Server/`, and the client and shared `DefaultPath` folders.
+- The server build has the server tree, the shared tree, `assets/`, `scripts/Server/`, `scripts/Shared/`, and the server and shared `DefaultPath` folders. It has no scenes.
 
 Server code never ships to players.
 
@@ -35,7 +35,7 @@ When the server starts, it builds its `game` from the server tree. It has these 
 - GameModuleService, copied from the shared tree
 - NetworkingService, DataStoreService, EnvironmentService, RunService, MemoryService, AssetService, DebrisService and SceneService
 
-Client services are not there: no Workspace, GameUI, LightingService, SoundService, UserInputService, FileStorage or TweenService.
+Client services are not there: no Workspace, GameUI, LightingService, SoundService, UserInputService or TweenService, and no storage services (FileStorage, GameStorage, RenderedStorage). The server holds code and data, not instances to copy.
 `game:GetService` raises an error for a service that isn't there. In shared code, use `game:FindService`, which returns `nil` instead.
 The server runs scripts only. It has no world, no physics and no rendering.
 

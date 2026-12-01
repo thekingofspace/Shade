@@ -156,7 +156,7 @@ impl FileOp {
 fn remove_empty_parents(path: &Path, stop: &Path) {
     let mut current = path.parent();
     while let Some(directory) = current {
-        if directory == stop || !directory.starts_with(stop) {
+        if !directory.starts_with(stop) {
             break;
         }
         if std::fs::remove_dir(directory).is_err() {
@@ -276,6 +276,26 @@ mod tests {
         assert!(root.join("scripts/Main/Saved.luau").is_file());
         assert!(root.join("scripts/Shared/Module.luau").is_file());
         assert!(!root.join("scripts/Main/Late.luau").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn script_folders_only_exist_while_they_hold_scripts() {
+        let root = std::env::temp_dir().join(format!("shade-script-folders-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let files = ScriptFiles::new();
+        let (sender, _events) = unbounded();
+        files.create(&root, "src/Synced.script.luau", String::from("synced"), ScriptTree::Scene, sender.clone());
+        files.discard(vec![ScriptTree::Scene], true);
+        assert!(root.join("src/Synced.script.luau").is_file());
+        assert!(!root.join(SCRIPTS_DIR).exists());
+        files.create(&root, "scripts/Main/Workspace/Loose.luau", String::from("loose"), ScriptTree::Scene, sender);
+        files.discard(vec![ScriptTree::Scene], true);
+        assert!(root.join("scripts/Main/Workspace/Loose.luau").is_file());
+        files.discard(Vec::new(), true);
+        assert!(!root.join(SCRIPTS_DIR).exists());
+        assert!(root.join(".shade/trash/scripts/Main/Workspace/Loose.luau").is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

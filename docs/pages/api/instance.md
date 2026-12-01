@@ -278,6 +278,8 @@ coin.Parent = workspace
 
 Removes the instance for good. It fires `Destroying`, destroys every descendant, sets `Parent` to `nil` and locks it, then disconnects all of the instance's signals. Animator tracks, sound voices and other runtime state tied to it are released. When a [Script](scripts.md#script) is destroyed, the connections it made are released too. Calling it twice does nothing. Services and `game` can't be destroyed.
 
+Setting `Parent` to `nil` is not the same. The instance and its descendants keep their connections, their scripts keep running, and they stay in memory for as long as anything refers to them, including a connected function that mentions them. Once nothing refers to them they are freed with all their runtime state (signals, sound voices, mesh data), and Shade runs an extra garbage collection after large subtrees are taken out. Use `Destroy` for anything you are done with, and `Parent = nil` only for instances you will put back.
+
 #### ClearAllChildren
 
 `ClearAllChildren(): ()`
@@ -345,7 +347,7 @@ A client game and the server each have their own DataModel. The client's is name
 | --- | --- |
 | Client only | Workspace, FileStorage, RenderedStorage, GameUI, GameScriptService, LightingService, SoundService, UserInputService, PhysicsService, TweenService |
 | Server only | ServerScriptService |
-| Client and server | GameModuleService, NetworkingService, EnvironmentService, AssetService, RunService, MemoryService, DebrisService, CollectionService, SceneService, DataStoreService |
+| Client and server | GameStorage (each side has its own), GameModuleService, NetworkingService, EnvironmentService, AssetService, RunService, MemoryService, DebrisService, CollectionService, SceneService, DataStoreService |
 | Studio plugins only | SelectionService, PluginGUI |
 
 The server has no Workspace, so the `workspace` global is `nil` there.
@@ -355,8 +357,9 @@ Services are children of `game`, named after their class. The type definitions g
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
 | Workspace | [Workspace](services/Workspace.md) | - | The 3D world. Client only. |
-| FileStorage | [FileStorage](services/FileStorage.md) | - | Files under `assets/`, loaded on demand. Client only. |
+| FileStorage | [FileStorage](services/FileStorage.md) | - | Instances kept on disk, read again on every access. Client only. |
 | RenderedStorage | [RenderedStorage](services/RenderedStorage.md) | - | Storage for instances that are kept loaded but not shown. Client only. |
+| GameStorage | [GameStorage](services/GameStorage.md) | - | In-memory storage that is neither drawn nor run. Client only. |
 | GameUI | [GameUI](services/GameUI.md) | - | Screen GUI and viewport queries. Client only. |
 | GameScriptService | [GameScriptService](services/GameScriptService.md) | - | Client scripts of the scene. Client only. |
 | GameModuleService | [GameModuleService](services/GameModuleService.md) | - | Shared modules, used by `require`. |

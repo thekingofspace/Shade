@@ -77,7 +77,11 @@ pub fn next_id() -> u64 {
 }
 
 pub fn topic_signal(topic: &str) -> GameBindableInput {
-    TOPICS.lock().entry(topic.to_string()).or_insert_with(|| GameBindableInput::new("HostMessage")).clone()
+    let mut topics = TOPICS.lock();
+    if topics.len() >= 64 && !topics.contains_key(topic) {
+        topics.retain(|_, signal| signal.has_bindings());
+    }
+    topics.entry(topic.to_string()).or_insert_with(|| GameBindableInput::new("HostMessage")).clone()
 }
 
 fn fire(signal: &GameBindableInput, json: String) {

@@ -22,6 +22,8 @@ pub mod random_api;
 pub mod debris_api;
 pub mod physics_api;
 pub mod popup_api;
+pub mod preload_api;
+pub mod nanite_api;
 pub mod print_api;
 pub mod messaging_api;
 pub mod parallel;
@@ -34,6 +36,7 @@ pub mod vector2_api;
 pub mod world_api;
 pub mod voxel_api;
 pub mod editable_api;
+pub mod heap_api;
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -66,7 +69,7 @@ pub(crate) struct Attached {
 }
 
 pub(crate) struct PendingStart {
-    script: Instance,
+    script: crate::instance::WeakInstance,
     since: std::time::Instant,
     warned: bool,
 }
@@ -87,7 +90,7 @@ pub struct RuntimeShared {
     pub loading: bool,
     pub run_events: run_api::RunEvents,
     pub input: input_api::InputSignals,
-    pub(crate) owned_bindings: Arc<Mutex<HashMap<uuid::Uuid, Vec<crate::signal::Binding>>>>,
+    pub(crate) owned_bindings: Arc<Mutex<HashMap<uuid::Uuid, OwnedBindings>>>,
     pub(crate) close_handlers: Mutex<Vec<Function>>,
     pub(crate) exit_requested: std::sync::atomic::AtomicBool,
     persistent: Option<PersistentGlobals>,
@@ -104,6 +107,10 @@ pub struct RuntimeShared {
     script_paths: Mutex<HashMap<String, Arc<str>>>,
     pub(crate) behaviours: bool,
     pub(crate) behaviour_scan: std::sync::atomic::AtomicBool,
+    gc_completed: std::sync::atomic::AtomicU64,
+    gc_round: std::sync::atomic::AtomicU64,
+    gc_cycles: std::sync::atomic::AtomicU32,
+    script_owners: Mutex<Vec<(usize, crate::instance::WeakInstance)>>,
     pub(crate) attached: Mutex<HashMap<usize, Attached>>,
     pub(crate) script_data: Table,
     pub(crate) update_signals: Mutex<Vec<(crate::instance::WeakInstance, crate::signal::GameBindableInput)>>,
@@ -115,6 +122,14 @@ pub struct RuntimeShared {
     chunks: Mutex<HashMap<String, Chunk>>,
     asset_folder: std::sync::OnceLock<crate::vfs::Vfs>,
 }
+
+#[derive(Default)]
+pub(crate) struct OwnedBindings {
+    bindings: Vec<crate::signal::Binding>,
+    prune_at: usize,
+}
+
+const OWNED_PRUNE_FLOOR: usize = 16;
 
 #[derive(Clone, Default)]
 pub struct PersistentGlobals(Arc<Mutex<Vec<u8>>>);
@@ -155,6 +170,7 @@ impl RuntimeShared {
             _ => {
                 let data = lua.create_table()?;
                 self.script_data.raw_set(key, &data)?;
+                self.script_owners.lock().push((script.ptr_id(), script.downgrade()));
                 let table = self.script_data.clone();
                 script.signals().destroying.bind_native_once(move |_| {
                     let _ = table.raw_set(key, Value::Nil);
@@ -189,22 +205,43 @@ impl RuntimeShared {
     pub(crate) fn own_binding(&self, owner: &Instance, binding: &crate::signal::Binding) {
         let first = {
             let mut owned = self.owned_bindings.lock();
+            let first = !owned.contains_key(&owner.uuid());
             let entry = owned.entry(owner.uuid()).or_default();
-            entry.retain(crate::signal::Binding::is_connected);
-            entry.push(binding.clone());
-            entry.len() == 1
+            if entry.bindings.len() >= entry.prune_at {
+                entry.bindings.retain(crate::signal::Binding::is_connected);
+                entry.prune_at = (entry.bindings.len() * 2).max(OWNED_PRUNE_FLOOR);
+                crate::memory::shrink_vec(&mut entry.bindings);
+            }
+            entry.bindings.push(binding.clone());
+            first
         };
         if first {
             let owned = self.owned_bindings.clone();
             let uuid = owner.uuid();
             owner.signals().destroying.bind_native_once(move |_| {
-                if let Some(bindings) = owned.lock().remove(&uuid) {
-                    for binding in bindings {
+                let removed = owned.lock().remove(&uuid);
+                if let Some(entry) = removed {
+                    crate::gc::note_debt(entry.bindings.len());
+                    for binding in entry.bindings {
                         binding.destroy();
                     }
                 }
             });
         }
+    }
+
+    fn prune_script_data(&self) {
+        let dead: Vec<usize> = {
+            let mut owners = self.script_owners.lock();
+            let dead = owners.iter().filter(|(_, owner)| owner.upgrade().is_none()).map(|(key, _)| *key).collect();
+            owners.retain(|(_, owner)| owner.upgrade().is_some());
+            crate::memory::shrink_vec(&mut owners);
+            dead
+        };
+        for key in dead {
+            let _ = self.script_data.raw_set(mlua::LightUserData(key as *mut std::ffi::c_void), Value::Nil);
+        }
+        self.modules.lock().prune();
     }
 }
 
@@ -539,6 +576,10 @@ impl ScriptRuntime {
             script_paths: Mutex::new(HashMap::new()),
             behaviours: config.behaviours,
             behaviour_scan: std::sync::atomic::AtomicBool::new(true),
+            gc_completed: std::sync::atomic::AtomicU64::new(0),
+            gc_round: std::sync::atomic::AtomicU64::new(0),
+            gc_cycles: std::sync::atomic::AtomicU32::new(0),
+            script_owners: Mutex::new(Vec::new()),
             attached: Mutex::new(HashMap::new()),
             script_data: lua.create_table()?,
             update_signals: Mutex::new(Vec::new()),
@@ -565,6 +606,7 @@ impl ScriptRuntime {
         let instance_library = instance_api::create_instance_library(&lua)?;
         lua.set_named_registry_value(expose::LIBRARY_KEY, &instance_library)?;
         globals.set("Instance", instance_library)?;
+        globals.set("heap", heap_api::create(&lua)?)?;
         globals.set("RaycastParams", world_api::create_raycast_params(&lua)?)?;
         globals.set("OverlapParams", world_api::create_overlap_params(&lua)?)?;
         globals.set("game", game.clone())?;
@@ -610,6 +652,11 @@ impl ScriptRuntime {
         globals.set("_G", Value::Nil)?;
         lua.sandbox(true)?;
         shared.memory_root.set_readonly(false);
+        crate::memory::runtime_started();
+        crate::memory::track_game(&shared.game);
+        if shared.behaviours {
+            behaviour::watch(&shared.game, true);
+        }
         Ok(Self { lua, shared })
     }
 
@@ -669,7 +716,7 @@ impl ScriptRuntime {
         if script.with_state(|state: &crate::instance::classes::ScriptState| state.yield_for_instance).unwrap_or(false)
             && !expose::missing_references(&self.shared.game, script).is_empty()
         {
-            self.shared.pending_starts.lock().push(PendingStart { script: script.clone(), since: std::time::Instant::now(), warned: false });
+            self.shared.pending_starts.lock().push(PendingStart { script: script.downgrade(), since: std::time::Instant::now(), warned: false });
             return;
         }
         self.start_now(script);
@@ -682,17 +729,17 @@ impl ScriptRuntime {
         }
         let mut waiting = Vec::new();
         for mut entry in pending {
-            if entry.script.is_destroyed() {
+            let Some(script) = entry.script.upgrade().filter(|script| !script.is_destroyed()) else {
                 continue;
-            }
-            let missing = expose::missing_references(&self.shared.game, &entry.script);
+            };
+            let missing = expose::missing_references(&self.shared.game, &script);
             if missing.is_empty() {
-                self.start_now(&entry.script);
+                self.start_now(&script);
                 continue;
             }
             if !entry.warned && entry.since.elapsed() >= YIELD_WARNING {
                 entry.warned = true;
-                self.shared.output.warn(format!("Infinite yield possible: {} is waiting for {}", entry.script.full_name(), missing.join(", ")));
+                self.shared.output.warn(format!("Infinite yield possible: {} is waiting for {}", script.full_name(), missing.join(", ")));
             }
             waiting.push(entry);
         }
@@ -840,6 +887,8 @@ impl ScriptRuntime {
     }
 
     pub fn step(&self) {
+        crate::memory::maintain();
+        self.collect_garbage();
         if let Some(network) = &self.shared.network {
             network.pump(&self.lua);
         }
@@ -858,6 +907,42 @@ impl ScriptRuntime {
         if let Some(network) = &self.shared.network {
             network.flush_all();
         }
+    }
+
+    fn collect_garbage(&self) {
+        use std::sync::atomic::Ordering;
+        let completed = self.shared.gc_completed.load(Ordering::Acquire);
+        let Some(work) = crate::gc::work(completed) else {
+            return;
+        };
+        let round = match work {
+            crate::gc::Work::Full { round } => {
+                let _ = self.lua.gc_collect();
+                round
+            }
+            crate::gc::Work::Step { round, budget } => {
+                if self.shared.gc_round.swap(round, Ordering::AcqRel) != round {
+                    self.shared.gc_cycles.store(0, Ordering::Release);
+                }
+                let started = std::time::Instant::now();
+                let mut cycles = self.shared.gc_cycles.load(Ordering::Acquire);
+                while cycles < 2 && started.elapsed() < budget {
+                    match self.lua.gc_step() {
+                        Ok(true) => cycles += 1,
+                        Ok(false) => {}
+                        Err(_) => break,
+                    }
+                }
+                self.shared.gc_cycles.store(cycles, Ordering::Release);
+                if cycles < 2 {
+                    return;
+                }
+                round
+            }
+        };
+        self.shared.gc_completed.store(round, Ordering::Release);
+        self.shared.prune_script_data();
+        crate::gc::completed(round);
     }
 
     pub fn role(&self) -> NetworkRole {
@@ -931,7 +1016,17 @@ impl ScriptRuntime {
 impl Drop for ScriptRuntime {
     fn drop(&mut self) {
         self.persist_memory();
-        self.shared.scheduler.clear();
+        self.shared.scheduler.close();
+        if self.shared.behaviours {
+            behaviour::watch(&self.shared.game, false);
+        }
+        self.shared.owned_bindings.lock().clear();
+        self.shared.close_handlers.lock().clear();
+        self.shared.update_signals.lock().clear();
+        self.shared.pending_starts.lock().clear();
+        let attached: Vec<Attached> = self.shared.attached.lock().drain().map(|(_, entry)| entry).collect();
+        drop(attached);
+        crate::memory::runtime_ended();
     }
 }
 
@@ -1036,6 +1131,7 @@ pub fn dispatch_input(slot: Res<ScriptRuntimeSlot>, boot: Option<Res<BootRuntime
 }
 
 pub fn step_scripts(slot: Res<ScriptRuntimeSlot>, boot: Option<Res<BootRuntimeSlot>>) {
+    crate::memory::maintain();
     for runtime in runtimes(&slot, boot.as_deref()) {
         runtime.step();
     }

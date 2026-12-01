@@ -1,5 +1,6 @@
 pub mod fbx;
 pub mod import;
+pub mod simplify;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -120,6 +121,24 @@ impl ModelData {
     pub fn is_skinned(&self) -> bool {
         self.meshes.iter().any(|mesh| mesh.data.skin.is_some())
     }
+
+    pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        self.meshes
+            .iter()
+            .map(|mesh| {
+                let center = mesh.transform.w_axis.truncate();
+                let half = mesh.data.size * 0.5;
+                (center - half, center + half)
+            })
+            .reduce(|(min, max), (low, high)| (min.min(low), max.max(high)))
+    }
+
+    pub fn root_position(&self) -> Vec3 {
+        match self.bounds() {
+            Some((min, max)) => Vec3::new((min.x + max.x) * 0.5, min.y, (min.z + max.z) * 0.5),
+            None => Vec3::new(0.0, -0.5, 0.0),
+        }
+    }
 }
 
 pub fn is_model_path(path: &str) -> bool {
@@ -143,10 +162,11 @@ pub fn mesh_id(path: &str, mesh: &str) -> String {
 enum Slot {
     Loading,
     Ready { model: Weak<ModelData>, keep: Option<(Arc<ModelData>, Instant)> },
-    Failed(String),
+    Failed(String, Instant),
 }
 
 const KEEP_ALIVE: Duration = Duration::from_secs(10);
+const FAILED_RETRY: Duration = Duration::from_secs(30);
 
 static MODELS: LazyLock<Mutex<HashMap<PathBuf, Slot>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -157,16 +177,37 @@ fn parse(path: &Path) -> Result<ModelData, String> {
     }
 }
 
-fn expire(models: &mut HashMap<PathBuf, Slot>) {
+fn expire(models: &mut HashMap<PathBuf, Slot>) -> Vec<Weak<ModelData>> {
     let now = Instant::now();
+    let mut expired = Vec::new();
     for slot in models.values_mut() {
         if let Slot::Ready { keep, .. } = slot
             && keep.as_ref().is_some_and(|(_, touched)| now.duration_since(*touched) > KEEP_ALIVE)
         {
-            *keep = None;
+            expired.extend(keep.take().map(|(model, _)| model));
         }
     }
-    models.retain(|_, slot| !matches!(slot, Slot::Ready { model, keep: None } if model.strong_count() == 0));
+    let expired: Vec<Weak<ModelData>> = expired.into_iter().map(|model| Arc::downgrade(&model)).collect();
+    models.retain(|_, slot| match slot {
+        Slot::Ready { model, keep: None } => model.strong_count() > 0,
+        Slot::Failed(_, at) => now.duration_since(*at) < FAILED_RETRY,
+        _ => true,
+    });
+    crate::memory::shrink_map(models);
+    expired
+}
+
+pub fn expire_models() {
+    let expired = expire(&mut MODELS.lock());
+    drop(expired);
+}
+
+pub fn cached_models() -> usize {
+    MODELS.lock().values().filter(|slot| matches!(slot, Slot::Ready { model, keep } if keep.is_some() || model.strong_count() > 0)).count()
+}
+
+pub fn registered_meshes() -> usize {
+    MESH_INDEX.lock().values().filter(|entry| entry.data.strong_count() > 0).count()
 }
 
 fn take(slot: &mut Slot) -> Option<Arc<ModelData>> {
@@ -187,7 +228,7 @@ fn store(path: &Path, result: Result<ModelData, String>) -> Result<Arc<ModelData
             Ok(model)
         }
         Err(message) => {
-            models.insert(path.to_path_buf(), Slot::Failed(message.clone()));
+            models.insert(path.to_path_buf(), Slot::Failed(message.clone(), Instant::now()));
             Err(message)
         }
     }
@@ -195,13 +236,16 @@ fn store(path: &Path, result: Result<ModelData, String>) -> Result<Arc<ModelData
 
 pub fn cached(path: &Path) -> Option<Arc<ModelData>> {
     let mut models = MODELS.lock();
-    expire(&mut models);
-    models.get_mut(path).and_then(take)
+    let expired = expire(&mut models);
+    let model = models.get_mut(path).and_then(take);
+    drop(models);
+    drop(expired);
+    model
 }
 
 pub fn failure(path: &Path) -> Option<String> {
     match MODELS.lock().get(path) {
-        Some(Slot::Failed(message)) => Some(message.clone()),
+        Some(Slot::Failed(message, _)) => Some(message.clone()),
         _ => None,
     }
 }
@@ -228,9 +272,9 @@ pub async fn load(path: PathBuf) -> Result<Arc<ModelData>, String> {
 
 pub fn request(path: &Path) -> Option<Arc<ModelData>> {
     let mut models = MODELS.lock();
-    expire(&mut models);
+    let _expired = expire(&mut models);
     match models.get_mut(path) {
-        Some(Slot::Loading | Slot::Failed(_)) => return None,
+        Some(Slot::Loading | Slot::Failed(..)) => return None,
         Some(slot) => {
             if let Some(model) = take(slot) {
                 return Some(model);
@@ -247,7 +291,8 @@ pub fn request(path: &Path) -> Option<Arc<ModelData>> {
 }
 
 pub fn forget(path: &Path) {
-    MODELS.lock().remove(path);
+    let removed = MODELS.lock().remove(path);
+    drop(removed);
 }
 
 pub fn intersect_mesh(data: &MeshData, origin: Vec3, direction: Vec3) -> Option<(f32, Vec3)> {
@@ -309,6 +354,117 @@ mod tests {
         assert!(intersect_mesh(&data, Vec3::new(5.0, 5.0, 0.0), Vec3::NEG_Y).is_none());
     }
 
+    fn tent_model() -> ModelData {
+        let positions = vec![[-1.0, -0.5, -1.0], [1.0, -0.5, -1.0], [-1.0, -0.5, 1.0], [-1.0, -0.5, -1.0], [-1.0, -0.5, 1.0], [-1.0, 0.5, -1.0]];
+        let data = MeshData {
+            normals: vec![[0.0, 1.0, 0.0]; positions.len()],
+            uvs: vec![[0.0, 0.0]; positions.len()],
+            indices: (0..positions.len() as u32).collect(),
+            positions,
+            size: Vec3::new(2.0, 1.0, 2.0),
+            color: [1.0; 3],
+            texture: None,
+            skin: None,
+            colors: None,
+        };
+        let center = Vec3::new(3.0, 2.0, -1.0);
+        let node = ModelNode {
+            name: String::from("Tent"),
+            parent: None,
+            translation: center,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+            world: Mat4::from_translation(center),
+            is_bone: false,
+        };
+        ModelData { nodes: vec![node], meshes: vec![ModelMesh { name: String::from("Tent"), node: 0, data: Arc::new(data), transform: Mat4::from_translation(center) }], animations: Vec::new() }
+    }
+
+    fn age(path: &Path) {
+        if let Some(Slot::Ready { keep: Some((_, touched)), .. }) = MODELS.lock().get_mut(path) {
+            *touched = Instant::now().checked_sub(KEEP_ALIVE * 2).unwrap_or(*touched);
+        }
+    }
+
+    #[test]
+    fn mesh_parts_keep_their_mesh_after_the_model_cache_expires() {
+        use crate::datatypes::Vector3;
+        use crate::instance::{BasePart, ClassHandle};
+
+        let file = "keepalive-test/Tent.fbx";
+        let model = store(Path::new(file), Ok(tent_model())).unwrap();
+        let rig = import::build_model(file, "Tent", &model);
+        drop(model);
+        let part = rig.instance().find_first_child("Tent", false).and_then(|part| part.cast::<BasePart>()).unwrap();
+        let id = mesh_id(file, "Tent");
+        assert!(registered_mesh(&id).is_some());
+        let trimesh = |state: &crate::instance::parts::BasePartState| crate::physics::collider_for(state).0.shape().as_trimesh().is_some();
+        let ready = (0..500).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            part.read(|state| trimesh(state))
+        });
+        assert!(ready, "the mesh collider is built");
+
+        age(Path::new(file));
+        assert!(cached(Path::new("keepalive-test/Other.fbx")).is_none());
+        assert!(registered_mesh(&id).is_some(), "a live MeshPart keeps its mesh data after the model cache lets the file go");
+        let state = part.read(|state| state.clone());
+        assert!(trimesh(&state), "physics still uses the mesh collider");
+        let center = state.cframe.position;
+        let down = |x: f32, z: f32| crate::raycast::intersect_part(&state, Vector3::new(center.x + x, center.y + 5.0, center.z + z), Vector3::new(0.0, -1.0, 0.0));
+        assert!(down(0.6, 0.6).is_none(), "the ray passes beside the mesh instead of hitting a block");
+        assert!(down(-0.5, -0.5).is_some_and(|(distance, _)| (distance - 5.5).abs() < 1e-4));
+        drop(state);
+
+        drop(part);
+        drop(rig);
+        assert!(registered_mesh(&id).is_none(), "the mesh data is released once no part uses it");
+    }
+
+    #[test]
+    fn model_keep_alives_expire_without_new_requests() {
+        let file = Path::new("keepalive-test/Expiring.fbx");
+        let model = store(file, Ok(tent_model())).unwrap();
+        let weak = Arc::downgrade(&model);
+        drop(model);
+        assert!(weak.upgrade().is_some(), "a fresh model is kept for a while");
+        age(file);
+        expire_models();
+        assert!(weak.upgrade().is_none(), "the timer releases it without another request");
+        assert!(MODELS.lock().get(file).is_none());
+        store(Path::new("keepalive-test/Broken.fbx"), Err(String::from("broken"))).unwrap_err();
+        if let Some(Slot::Failed(_, at)) = MODELS.lock().get_mut(Path::new("keepalive-test/Broken.fbx")) {
+            *at = Instant::now().checked_sub(FAILED_RETRY * 2).unwrap_or(*at);
+        }
+        expire_models();
+        assert!(failure(Path::new("keepalive-test/Broken.fbx")).is_none(), "failed slots are retried later");
+    }
+
+    #[test]
+    fn idle_mesh_holds_release_their_data() {
+        let id = "hold-test/Idle.fbx#Idle";
+        let data = tent_model().meshes[0].data.clone();
+        register_mesh(id, &data);
+        let hold = hold_mesh(id).unwrap();
+        drop(data);
+        assert!(registered_mesh(id).is_some(), "the hold keeps the data");
+        let mut in_use = std::collections::HashSet::new();
+        in_use.insert(id.to_string());
+        release_idle_holds(&in_use);
+        assert!(registered_mesh(id).is_some());
+        release_idle_holds(&std::collections::HashSet::new());
+        if let Some(entry) = MESH_INDEX.lock().get_mut(id) {
+            entry.idle_since = Instant::now().checked_sub(HOLD_GRACE * 2);
+        }
+        release_idle_holds(&std::collections::HashSet::new());
+        assert!(registered_mesh(id).is_none(), "a mesh nothing in a Workspace uses is released");
+        let again = tent_model().meshes[0].data.clone();
+        register_mesh(id, &again);
+        drop(again);
+        assert!(registered_mesh(id).is_some(), "registering again refills the hold");
+        drop(hold);
+    }
+
     #[test]
     fn imports_split_fbx_meshes_when_available() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../DoorsAssets");
@@ -329,16 +485,88 @@ mod tests {
     }
 }
 
-static MESH_INDEX: LazyLock<Mutex<HashMap<String, Weak<MeshData>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+pub struct MeshHold(Mutex<Option<Arc<MeshData>>>);
+
+#[derive(Default)]
+struct IndexedMesh {
+    data: Weak<MeshData>,
+    hold: Weak<MeshHold>,
+    idle_since: Option<Instant>,
+}
+
+const HOLD_GRACE: Duration = Duration::from_secs(10);
+
+pub fn release_idle_holds(in_use: &std::collections::HashSet<String>) -> usize {
+    let now = Instant::now();
+    let released: Vec<Arc<MeshData>> = {
+        let mut index = MESH_INDEX.lock();
+        let mut released = Vec::new();
+        for (id, entry) in index.iter_mut() {
+            if in_use.contains(id) || id.starts_with(crate::editable::mesh::PREFIX) {
+                entry.idle_since = None;
+                continue;
+            }
+            let Some(hold) = entry.hold.upgrade() else {
+                continue;
+            };
+            let since = *entry.idle_since.get_or_insert(now);
+            if now.duration_since(since) >= HOLD_GRACE
+                && let Some(data) = hold.0.lock().take()
+            {
+                released.push(data);
+            }
+        }
+        released
+    };
+    released.len()
+}
+
+pub fn held_meshes() -> usize {
+    MESH_INDEX.lock().values().filter_map(|entry| entry.hold.upgrade()).filter(|hold| hold.0.lock().is_some()).count()
+}
+
+impl IndexedMesh {
+    fn live(&self) -> bool {
+        self.data.strong_count() > 0 || self.hold.strong_count() > 0
+    }
+}
+
+static MESH_INDEX: LazyLock<Mutex<HashMap<String, IndexedMesh>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+static MESH_INDEX_PRUNE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(64);
 
 pub fn register_mesh(mesh_id: &str, data: &Arc<MeshData>) {
-    let mut index = MESH_INDEX.lock();
-    index.retain(|_, mesh| mesh.strong_count() > 0);
-    index.insert(mesh_id.to_string(), Arc::downgrade(data));
+    let replaced = {
+        let mut index = MESH_INDEX.lock();
+        if index.len() >= MESH_INDEX_PRUNE.load(std::sync::atomic::Ordering::Relaxed) {
+            index.retain(|_, entry| entry.live());
+            crate::memory::shrink_map(&mut index);
+            MESH_INDEX_PRUNE.store((index.len() * 2).max(64), std::sync::atomic::Ordering::Relaxed);
+        }
+        let entry = index.entry(mesh_id.to_string()).or_default();
+        entry.data = Arc::downgrade(data);
+        entry.idle_since = None;
+        entry.hold.upgrade().and_then(|hold| hold.0.lock().replace(data.clone()))
+    };
+    drop(replaced);
 }
 
 pub fn registered_mesh(mesh_id: &str) -> Option<Arc<MeshData>> {
-    MESH_INDEX.lock().get(mesh_id).and_then(Weak::upgrade)
+    MESH_INDEX.lock().get(mesh_id).and_then(|entry| entry.data.upgrade())
+}
+
+pub fn hold_mesh(mesh_id: &str) -> Option<Arc<MeshHold>> {
+    if mesh_id.is_empty() {
+        return None;
+    }
+    let mut index = MESH_INDEX.lock();
+    let entry = index.entry(mesh_id.to_string()).or_default();
+    if let Some(hold) = entry.hold.upgrade() {
+        return Some(hold);
+    }
+    let hold = Arc::new(MeshHold(Mutex::new(entry.data.upgrade())));
+    entry.hold = Arc::downgrade(&hold);
+    Some(hold)
 }
 
 pub fn resolve_mesh(model: &ModelData, name: Option<&str>) -> Option<Arc<MeshData>> {

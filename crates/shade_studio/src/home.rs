@@ -356,9 +356,12 @@ pub fn home_ui(
     mut settings: ResMut<StudioSettings>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     mut commands: Commands,
+    mut updates: ResMut<crate::updates::Updates>,
+    time: Res<Time>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?.clone();
     crate::ui::apply_appearance(&ctx, &settings);
+    updates.tick(&mut settings, time.delta_secs());
     for event in home.events_rx.try_iter().collect::<Vec<_>>() {
         match event {
             StudioEvent::FolderPicked { purpose, path: Some(path) } => home.open(path, purpose == FolderPurpose::NewProject),
@@ -426,7 +429,8 @@ pub fn home_ui(
             ui.add_space(48.0);
             ui.heading(egui::RichText::new("Shade Studio").size(34.0).strong());
             ui.weak(format!("Version {}", env!("CARGO_PKG_VERSION")));
-            ui.add_space(24.0);
+            updates.home_status(ui);
+            ui.add_space(18.0);
             ui.horizontal(|ui| {
                 ui.add_space((ui.available_width() - 280.0).max(0.0) / 2.0);
                 let enabled = !home.loading;
@@ -485,6 +489,15 @@ pub fn home_ui(
         });
     });
     new_project_window(&ctx, &mut home);
+    if let Some(binary) = updates.show(&ctx, &mut settings) {
+        match shade_update::launch(&binary, &[]) {
+            Ok(()) => {
+                settings.save_in_background();
+                commands.write_message(AppExit::Success);
+            }
+            Err(error) => home.status = format!("Could not start {}: {error}", binary.display()),
+        }
+    }
     if let Some(path) = forget {
         settings.forget(&path);
     }

@@ -168,7 +168,27 @@ pub fn asset_methods(lua: &Lua, wrap_yielding: &Function) -> mlua::Result<Vec<(&
         });
         Ok((false, None::<String>))
     })?;
+    let read = lua.create_function(|lua, (thread, _, path): (Thread, Instance, String)| {
+        let relative = safe_relative_path(path.trim()).ok_or_else(|| Error::runtime(format!("{path} is not a valid asset path")))?;
+        let vfs = asset_root(lua)?;
+        let remote = runtime_handle(lua)?.scheduler.remote();
+        spawn(async move {
+            let args = match vfs.find(&relative) {
+                None => ResumeArgs::Failure(format!("Asset {relative} was not found")),
+                Some(entry) if entry.is_dir => ResumeArgs::Failure(format!("{relative} is a folder, not a file")),
+                Some(entry) => match vfs.read(&entry.path).await {
+                    Ok(bytes) => ResumeArgs::success(ResumeArgs::Callback(Box::new(move |lua| {
+                        mlua::IntoLuaMulti::into_lua_multi(lua.create_string(&bytes)?, lua)
+                    }))),
+                    Err(error) => ResumeArgs::Failure(format!("Could not read {relative}: {error}")),
+                },
+            };
+            remote.resume(thread, args);
+        });
+        Ok((false, None::<String>))
+    })?;
     Ok(vec![
+        ("ReadAsync", wrap_yielding.call::<Function>(read)?),
         ("LoadAsync", wrap_yielding.call::<Function>(load)?),
         ("SaveAsync", wrap_yielding.call::<Function>(save)?),
         ("GetAsset", lua.create_function(get_asset)?),
@@ -213,6 +233,7 @@ function GetAsset(self, path: string): AssetRef
 
 crate::luau_types!(crate::typedefs::TypeSection::ClassMembers("AssetService"), 0, r#"
 AssetAdded: GameBindableInput<Asset>
+function ReadAsync(self, path: string): string
 function LoadAsync(self, path: string): Asset
 function SaveAsync(self, asset: Asset, path: string): string
 function Get(self, id: string): Asset?

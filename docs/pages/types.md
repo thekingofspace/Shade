@@ -181,3 +181,84 @@ The class must be registered for its `ClassMembers` fragment to appear. See [Bui
 - **One member per line** in `ClassMembers`. Each non-empty line becomes one member of the class.
 - **No generic methods.** Declaration files cannot have generic methods, so use a field with a function type instead. `GetService: GetServiceFunction` is an example.
 - **Never declare `require`.** `declare function require` replaces Luau's built-in `require` and makes every require `any`.
+
+## Class reference
+
+The [class reference](api/classes/index.md) has one page per instance class. Like `types.d.luau`, it is generated from the class registry and the `ClassMembers` fragments, so regenerate it after adding a class or changing properties, methods or events:
+
+```bash
+cargo run -p shade_extensions --example class_docs
+```
+
+The example links the bundled extensions, so their classes (such as TweenService) get pages too. Pass a path to write into another `docs` folder; the default is the repository's. It writes:
+
+| Output | Contents |
+| --- | --- |
+| `docs/pages/api/classes/<Class>.md` | One page per registered class. Pages of classes that no longer exist are deleted. |
+| `docs/pages/api/classes/index.md` | Every class, grouped by area, and the inheritance tree. |
+| `docs/pages/nav.json` | The **Class reference** section of the sidebar. Other sections are left as they are. |
+| `docs/pages/scopes.json` | The scope label the site shows next to each service page's title: `Shared` (game and server scripts; scopes `Both` and `Shared`), `Game` (game scripts only; `Client`), `Server` or `Studio` (Studio plugins only). |
+
+Files are only rewritten when their contents change. Don't edit the generated pages; edit the class notes or the engine and run the generator again.
+
+| Part of a page | Comes from |
+| --- | --- |
+| Inherits, Inherited by, Abstract, Creatable, Service, Scope, Parent, Hidden | The class descriptor and its `ClassMeta` |
+| Property names, types, Read only, Not saved, Hidden | The class's own `PropertyDescriptor`s |
+| Property defaults | A fresh instance of each concrete class (`Instance::new_of`). An abstract class shows a default when all its concrete subclasses agree; a subclass whose default differs lists it under **Inherited defaults** |
+| Methods, events and Luau-only fields | The class's `luau_types!(TypeSection::ClassMembers(...))` fragments |
+| Summaries, descriptions, examples and extra sections | `docs/class-notes/<Class>.md` |
+| See also | Headings in the other docs pages whose text is exactly the class name |
+
+A page lists only the members its class declares. Inherited members stay on the page of the class that declares them, and the **Inherits** line links up the chain.
+
+### Class notes
+
+Hand-written text lives in `docs/class-notes/<Class>.md`, so running the generator never loses it. Write links as if the file were in `docs/pages/api/classes/`: `[Part](Part.md)`, `[World](../world.md)`.
+
+````markdown
+A one-line summary. The first paragraph is shown under the title and in the index.
+
+More introduction, shown under the class facts.
+
+## Properties
+
+### CurrentCamera
+
+Default: a Camera in Workspace
+
+The camera the game view renders from.
+
+## Methods
+
+### GetPartBoundsInBox [yields]
+
+Returns the parts whose bounds overlap a box.
+
+## Events
+
+### Touched(otherPart)
+
+Fires when another part starts touching this one.
+
+## Fonts
+
+Any other heading becomes a section of its own on the page, above the member tables if it comes before them here, below them otherwise.
+
+## Example
+
+```lua
+local part = Instance.new("Part")
+```
+
+## See also
+
+- [World](../world.md)
+````
+
+- A `### Name` under **Properties**, **Methods** or **Events** describes that member. The first paragraph (the first sentence for methods and events) goes in the member table; a longer note also gets its own section on the page.
+- `[yields]` after a method name marks it as yielding. Methods whose names end in `Async` are marked without it.
+- Argument names after an event name, as in `### Touched(otherPart)`, are paired with the types from the fragment.
+- A property note can start with `Default: text` to replace the default read from the engine, for values that are only set up later.
+- Without an **Example**, a service page shows `game:GetService` and a creatable class shows `Instance.new`.
+- The generator warns about notes for classes or members that don't exist, and lists the classes that have no notes yet.

@@ -111,6 +111,10 @@ pub fn is_mounted() -> bool {
     MOUNTED.read().is_some()
 }
 
+pub fn is_packed(path: &Path) -> bool {
+    MOUNTED.read().as_ref().is_some_and(|mounted| relative(mounted, path).is_some())
+}
+
 fn relative(mounted: &Mounted, path: &Path) -> Option<String> {
     let relative = path.strip_prefix(&mounted.base).ok()?;
     Some(relative.to_string_lossy().replace('\\', "/"))
@@ -169,8 +173,39 @@ pub fn files_under(directory: &Path) -> Option<Vec<String>> {
 mod tests {
     use super::*;
 
+    static MOUNTING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+    #[test]
+    fn opening_a_packed_game_writes_nothing() {
+        let _mounting = MOUNTING.lock();
+        let folder = std::env::temp_dir().join(format!("shade-packed-{}", uuid::Uuid::new_v4()));
+        let project = crate::project::Project::create(folder.join("source"), "Packed").unwrap();
+        let data = folder.join("game");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::copy(project.file_path(), data.join(crate::project::PROJECT_FILE)).unwrap();
+        let scene = project.scene_path(project.start_scene());
+        let mut files = BTreeMap::new();
+        files.insert(project.relative_path(&scene).unwrap(), std::fs::read(&scene).unwrap());
+        files.insert(String::from(crate::project::SHARED_FILE), std::fs::read(project.shared_path()).unwrap());
+        let key = random_key();
+        write_pack(&data.join(PACK_FILE), &files, key).unwrap();
+        mount(&data, key).unwrap();
+        let opened = crate::project::Project::open(&data);
+        let scenes = opened.as_ref().map(|opened| opened.scene_names()).unwrap_or_default();
+        let loaded = opened.as_ref().is_ok_and(|opened| opened.load_scene(opened.start_scene(), None).is_ok());
+        *MOUNTED.write() = None;
+        let mut entries: Vec<String> = std::fs::read_dir(&data).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().to_string()).collect();
+        entries.sort();
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(opened.is_ok());
+        assert_eq!(scenes, vec![String::from("Main")]);
+        assert!(loaded);
+        assert_eq!(entries, vec![String::from(PACK_FILE), String::from(crate::project::PROJECT_FILE)]);
+    }
+
     #[test]
     fn packs_round_trip_and_reject_wrong_keys() {
+        let _mounting = MOUNTING.lock();
         let folder = std::env::temp_dir().join(format!("shade-pack-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&folder).unwrap();
         let mut files = BTreeMap::new();

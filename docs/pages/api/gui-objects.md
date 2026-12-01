@@ -275,7 +275,7 @@ Shader sizes are in units, not pixels, so a shader looks the same in 3D and 2D. 
 | Depth | number | `0` | Depth of the box in units. 0 uses the shorter side of the rectangle. |
 | UnitSize | number | `20` | Pixels per unit. |
 
-It also has `SetParameter`, `GetParameter`, `ClearParameter`, `SetTexture`, `GetTexture` and `ClearTexture`, the same as [Material](world.md#material). Studio lists the shader's parameters in the Properties panel.
+It also has `SetParameter`, `GetParameter`, `ClearParameter`, `SetTexture`, `GetTexture` and `ClearTexture`, the same as [Material](world.md#material). `SetTexture(name, image)` fills one of the shader's image parameters with an image `AssetRef` or an EditableImage (see [Image parameters](../shaders.md#image-parameters)). Studio lists the shader's parameters and image slots in the Properties panel.
 
 In `MediumInput`, `position` is in units from the center, with Y up. `world` is the same as `position`, and `direction` always points into the screen.
 

@@ -217,7 +217,10 @@ pub fn lookup(instance: &Instance, name: &str) -> Option<(Vfs, VfsEntry)> {
 pub fn resolve_file_storage_child(storage: &Instance, name: &str) -> Option<Instance> {
     let (vfs, entry) = lookup(storage, name)?;
     match vfs.materialize(&entry) {
-        Ok(instance) => Some(instance),
+        Ok(instance) => {
+            crate::gc::note(&instance, instance.subtree_size(crate::gc::WEIGHT_LIMIT), crate::gc::Reason::FileStorage);
+            Some(instance)
+        }
         Err(error) => {
             bevy::log::warn!("could not load asset {}: {error}", entry.path);
             None

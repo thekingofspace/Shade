@@ -1,6 +1,6 @@
 # BuildService
 
-BuildService connects a running game or server to the program that hosts it, when the build is a [shared library](../../hosting.md). The host can be written in C#, JavaScript (Node), Python, C or anything else that can load a `.dll`/`.so`. Scripts send messages and requests to it, and receive messages from it. BuildService is hidden and exists on the client and on the server.
+BuildService connects a running game or server to the program that hosts it, when the build is a [shared library](../../hosting.md). The host can be written in C#, JavaScript (Node), Python, C or anything else that can load a `.dll`/`.so`. Scripts send messages and requests to it, and receive messages from it. BuildService is hidden and exists only on the server: only server scripts can talk to the host, so host a [server build](../../hosting.md) to use it. A hosted game (client) build still runs, but its scripts can't reach BuildService.
 
 In Studio and in normal executable builds there is no host: `IsHosted` is false, `PostAsync` returns false and `InvokeAsync` raises an error.
 

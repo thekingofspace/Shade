@@ -120,7 +120,7 @@ MyGame/build/
     ...
 ```
 
-Each compile deletes and rewrites the game and server folders for the platforms it builds.
+Each compile deletes and rewrites the game and server folders for the platforms it builds. A running build reads everything from `data.shadepak` and does not create project folders such as `scripts/` or `assets/` next to it.
 
 ### data.shadepak
 
@@ -132,11 +132,13 @@ Each compile deletes and rewrites the game and server folders for the platforms 
 | every scene in `scenes/` | `server.shadeserver` |
 | everything in `assets/` | everything in `assets/` |
 | everything in `scripts/` except `scripts/Server/` | `scripts/Server/`, `scripts/Shared/` and files directly in `scripts/` |
+| `.luau` files in the `DefaultPath` folders of scene services, GameModuleService and LoadingService | `.luau` files in the `DefaultPath` folders of ServerScriptService and GameModuleService |
 
 - `.luau` files are compiled to Luau bytecode. A script with a syntax error stops the compile.
 - Scenes, `shared.shadeshared` and `server.shadeserver` are converted to the [binary format](project-files.md#json-and-the-binary-format).
 - Files and folders whose names start with `.` are skipped.
-- Only `assets/` and `scripts/` are packed. Scripts in a `DefaultPath` outside `scripts/` are not included.
+- A `DefaultPath` folder (or SyncFolder) that belongs to the other build is left out, even when it sits inside `scripts/` or inside another `DefaultPath` folder.
+- Nothing else from the project folder is packed.
 
 Each file is LZ4 compressed and encrypted with ChaCha20-Poly1305 under the pack key. The list of files is encrypted too. The file starts with the magic bytes `SHPK`. A build only opens a pack made with its own key; any other key fails with `the pack key does not match this build`. When a pack is mounted, every engine read of project data goes through it.
 

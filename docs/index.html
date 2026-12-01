@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Shade Documentation</title>
 <meta name="description" content="Documentation for Shade, a game engine with Luau scripting, a Roblox-like instance model and its own editor, Shade Studio.">
-<meta name="theme-color" content="#7c5cff">
+<meta name="theme-color" content="#121215">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Shade">
 <meta property="og:title" content="Shade Documentation">
@@ -23,20 +23,72 @@
 <link rel="icon" href="logo.svg" type="image/svg+xml">
 <link rel="icon" href="logo.png" type="image/png" sizes="512x512">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<link rel="stylesheet" href="style.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,500;1,400&display=swap">
+<link rel="stylesheet" href="style.css?v=0.2.0-3">
 </head>
 <body>
-<header class="top">
-  <button class="menu" type="button" aria-label="Toggle navigation">Menu</button>
-  <a class="brand" href="#/index"><img class="brand-logo" src="logo.svg" alt="" width="22" height="22">Shade</a>
-  <input class="search" type="search" placeholder="Filter pages" aria-label="Filter pages">
-</header>
-<div class="layout">
-  <nav class="sidebar" aria-label="Pages"></nav>
-  <main class="content" tabindex="-1"><p class="status">Loading…</p></main>
+<div class="shell">
+  <div class="scrim"></div>
+  <div class="drawer">
+    <aside class="rail" aria-label="Site">
+      <a class="rail-brand" href="#/index"><img src="logo.svg" alt="" width="26" height="26"><span>Shade</span></a>
+      <nav class="rail-links">
+        <a class="rail-link" data-area="home" href="#/index">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1z"/></svg>
+          <span>Home</span>
+        </a>
+        <a class="rail-link" data-area="guides" href="#/getting-started">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.5C10 5 7 4.5 4 5v13c3-.5 6 0 8 1.5m0-13c2-1.5 5-2 8-1.5v13c-3-.5-6 0-8 1.5m0-13v13"/></svg>
+          <span>Guides</span>
+        </a>
+        <a class="rail-link" data-area="api" href="#/api/globals">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-2.5-12-3 14"/></svg>
+          <span>API</span>
+        </a>
+        <a class="rail-link" href="https://github.com/thekingofspace/Shade/releases" rel="noopener">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19h14"/></svg>
+          <span>Releases</span>
+        </a>
+      </nav>
+      <a class="rail-button" href="https://github.com/thekingofspace/Shade/releases/latest" rel="noopener">Download</a>
+      <div class="rail-bottom">
+        <a class="rail-link" href="https://github.com/thekingofspace/Shade" rel="noopener">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 19c-4 1.3-4-2-5.5-2.5M14.5 21v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12 12 0 0 0-6.2 0C6 2.8 4.9 3.1 4.9 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 3.5 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/></svg>
+          <span>GitHub</span>
+        </a>
+        <button class="rail-link collapse" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zm5 0v14"/></svg>
+          <span>Hide sidebar</span>
+        </button>
+      </div>
+    </aside>
+    <nav class="sidebar" aria-label="Pages">
+      <div class="sidebar-head">Documentation</div>
+      <label class="search-field">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m20 20-4.5-4.5M10.5 17a6.5 6.5 0 1 1 0-13 6.5 6.5 0 0 1 0 13z"/></svg>
+        <input class="search" type="search" placeholder="Search pages" aria-label="Search pages">
+      </label>
+      <div class="tree"></div>
+    </nav>
+  </div>
+  <div class="main">
+    <header class="top">
+      <button class="menu" type="button" aria-label="Toggle navigation">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h12M4 12h9M4 18h12m4-9-3 3 3 3"/></svg>
+      </button>
+      <nav class="crumbs" aria-label="Breadcrumbs"></nav>
+      <button class="find" type="button" aria-label="Search pages">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m20 20-4.5-4.5M10.5 17a6.5 6.5 0 1 1 0-13 6.5 6.5 0 0 1 0 13z"/></svg>
+      </button>
+      <a class="top-link" href="https://github.com/thekingofspace/Shade" rel="noopener">GitHub</a>
+    </header>
+    <main class="content" tabindex="-1"><p class="status">Loading…</p></main>
+  </div>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
-<script src="app.js"></script>
+<script src="app.js?v=0.2.0-3"></script>
 </body>
 </html>

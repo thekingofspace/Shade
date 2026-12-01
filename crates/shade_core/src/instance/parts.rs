@@ -30,6 +30,7 @@ pub struct BasePartState {
     pub angular_impulse: Vector3,
     pub use_part_color: bool,
     pub mesh_id: String,
+    pub mesh_hold: Option<std::sync::Arc<crate::mesh::MeshHold>>,
     pub texture_id: String,
     pub mesh_size: Vector3,
 }
@@ -57,6 +58,7 @@ impl Default for BasePartState {
             angular_impulse: Vector3::ZERO,
             use_part_color: false,
             mesh_id: String::new(),
+            mesh_hold: None,
             texture_id: String::new(),
             mesh_size: Vector3::ZERO,
         }
@@ -70,6 +72,11 @@ impl BasePartState {
 
     pub fn world_pivot(&self) -> CFrame {
         self.cframe * self.pivot
+    }
+
+    pub fn set_mesh_id(&mut self, id: String) {
+        self.mesh_hold = crate::mesh::hold_mesh(&id);
+        self.mesh_id = id;
     }
 }
 
@@ -410,7 +417,7 @@ pub static MESH_PART: ClassDescriptor = ClassDescriptor {
                 };
                 write(instance, |state: &mut BasePartState| {
                     if state.mesh_id != id {
-                        state.mesh_id = id;
+                        state.set_mesh_id(id);
                         state.mesh_size = Vector3::ZERO;
                     }
                 })
@@ -438,11 +445,12 @@ pub struct ModelState {
     pub primary_part: WeakInstance,
     pub world_pivot: Option<CFrame>,
     pub scale: f32,
+    pub nanite: Option<Box<super::nanite::NaniteGroupState>>,
 }
 
 impl Default for ModelState {
     fn default() -> Self {
-        Self { primary_part: WeakInstance::new(), world_pivot: None, scale: 1.0 }
+        Self { primary_part: WeakInstance::new(), world_pivot: None, scale: 1.0, nanite: None }
     }
 }
 
@@ -457,6 +465,9 @@ impl TrackedState for ModelState {
         }
         if before.scale != after.scale {
             changed.push("Scale");
+        }
+        if let (Some(before), Some(after)) = (&before.nanite, &after.nanite) {
+            changed.extend(<super::nanite::NaniteGroupState as TrackedState>::changed_properties(before, after));
         }
         changed
     }
@@ -1145,11 +1156,11 @@ impl BasePart {
     }
 
     pub fn take_angular_impulse(&self) -> Vector3 {
-        self.with_state_mut(|state: &mut BasePartState| std::mem::replace(&mut state.angular_impulse, Vector3::ZERO)).unwrap_or(Vector3::ZERO)
+        self.with_state_quiet(|state: &mut BasePartState| std::mem::replace(&mut state.angular_impulse, Vector3::ZERO)).unwrap_or(Vector3::ZERO)
     }
 
     pub fn take_impulse(&self) -> Vector3 {
-        self.with_state_mut(|state: &mut BasePartState| std::mem::replace(&mut state.impulse, Vector3::ZERO)).unwrap_or(Vector3::ZERO)
+        self.with_state_quiet(|state: &mut BasePartState| std::mem::replace(&mut state.impulse, Vector3::ZERO)).unwrap_or(Vector3::ZERO)
     }
 
     pub fn set_material(&self, material: Option<&Material>) {

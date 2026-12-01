@@ -98,6 +98,12 @@ fn studio_tab(ui: &mut egui::Ui, settings: &mut StudioSettings) {
             ui.weak("Used to compile games and extensions. Leave empty to use this Studio's own source.");
         });
         ui.end_row();
+        ui.label("Updates");
+        ui.vertical(|ui| {
+            ui.checkbox(&mut settings.check_updates, "Check for updates on startup");
+            ui.weak("Only tells you when a newer Shade is out. Nothing downloads until you choose Update. Help > Check for Updates checks now.");
+        });
+        ui.end_row();
     });
     if ui.button("Reset panel layout").clicked() {
         settings.layout = crate::settings::PanelLayout::default();

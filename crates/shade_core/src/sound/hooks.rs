@@ -18,7 +18,8 @@ const GAIN_SMOOTHING: f32 = 0.002;
 struct StreamShared {
     queue: Mutex<VecDeque<[f32; 2]>>,
     rate: u32,
-    target: Mutex<[f32; 2]>,
+    target: Mutex<([f32; 2], Option<super::dsp::Occlusion>)>,
+    occlusion: Mutex<super::occlusion::SourceCache>,
     volume: AtomicU32,
     emitter: Mutex<Option<WeakInstance>>,
     range: Mutex<(f32, f32)>,
@@ -46,7 +47,8 @@ impl AudioStream {
         let shared = Arc::new(StreamShared {
             queue: Mutex::new(VecDeque::new()),
             rate: sample_rate.clamp(1_000, 384_000),
-            target: Mutex::new([1.0, 1.0]),
+            target: Mutex::new(([1.0, 1.0], None)),
+            occlusion: Mutex::new(super::occlusion::SourceCache::default()),
             volume: AtomicU32::new(1.0f32.to_bits()),
             emitter: Mutex::new(None),
             range: Mutex::new((10.0, 100.0)),
@@ -190,7 +192,7 @@ fn attach(shared: &Arc<StreamShared>) {
     }
 }
 
-pub(crate) fn update_streams(listener: CFrame) {
+pub(crate) fn update_streams(listener: CFrame, mut pass: Option<&mut super::occlusion::Pass>) {
     let live: Vec<Arc<StreamShared>> = {
         let mut streams = STREAMS.lock();
         streams.retain(|stream| stream.upgrade().is_some_and(|stream| stream.alive.load(Ordering::Acquire)));
@@ -200,14 +202,27 @@ pub(crate) fn update_streams(listener: CFrame) {
         attach(&shared);
         let volume = f32::from_bits(shared.volume.load(Ordering::Acquire));
         let emitter = shared.emitter.lock().clone().and_then(|emitter| emitter.upgrade());
+        let part = emitter.as_ref().and_then(super::occlusion::emitter);
         let gains = match emitter {
-            Some(instance) => {
+            Some(_) => {
                 let (minimum, maximum) = *shared.range.lock();
-                super::spatial_gains(super::location(&instance), listener, minimum, maximum).map(|gain| gain * volume)
+                super::spatial_gains_of(part.as_ref(), listener, minimum, maximum).map(|gain| gain * volume)
             }
             None => [volume; 2],
         };
-        *shared.target.lock() = gains;
+        let occlusion = match pass.as_deref_mut() {
+            Some(pass) if part.is_some() => {
+                let mut cache = std::mem::take(&mut *shared.occlusion.lock());
+                let target = pass.targets(&mut cache, Arc::as_ptr(&shared) as u128, &[("stream", part.as_ref())])[0];
+                *shared.occlusion.lock() = cache;
+                target
+            }
+            _ => {
+                shared.occlusion.lock().reset();
+                None
+            }
+        };
+        *shared.target.lock() = (gains, occlusion);
     }
 }
 
@@ -221,6 +236,8 @@ struct StreamVoice {
     local: VecDeque<[f32; 2]>,
     gains: [f32; 2],
     target: [f32; 2],
+    occlusion: Option<super::dsp::Occlusion>,
+    occluder: super::dsp::Occluder,
     counter: u32,
     frame: [f32; 2],
     channel: usize,
@@ -229,7 +246,23 @@ struct StreamVoice {
 impl StreamVoice {
     fn new(shared: Arc<StreamShared>, rate: u32) -> Self {
         let step = shared.rate as f64 / rate.max(1) as f64;
-        Self { shared, rate, step, fraction: 0.0, current: [0.0; 2], next: [0.0; 2], local: VecDeque::new(), gains: [0.0; 2], target: [0.0; 2], counter: 0, frame: [0.0; 2], channel: 0 }
+        let occlusion = shared.target.lock().1;
+        Self {
+            shared,
+            rate,
+            step,
+            fraction: 0.0,
+            current: [0.0; 2],
+            next: [0.0; 2],
+            local: VecDeque::new(),
+            gains: [0.0; 2],
+            target: [0.0; 2],
+            occlusion,
+            occluder: super::dsp::Occluder::new(occlusion),
+            counter: 0,
+            frame: [0.0; 2],
+            channel: 0,
+        }
     }
 
     fn pull(&mut self) -> [f32; 2] {
@@ -246,7 +279,7 @@ impl StreamVoice {
         if self.counter % 256 == 0
             && let Some(target) = self.shared.target.try_lock()
         {
-            self.target = *target;
+            (self.target, self.occlusion) = *target;
         }
         self.counter = self.counter.wrapping_add(1);
         let fraction = self.fraction as f32;
@@ -257,6 +290,7 @@ impl StreamVoice {
             self.current = self.next;
             self.next = self.pull();
         }
+        frame = self.occluder.process(frame, self.occlusion, self.rate as f32);
         for channel in 0..2 {
             self.gains[channel] += (self.target[channel] - self.gains[channel]) * GAIN_SMOOTHING;
             frame[channel] *= self.gains[channel];
@@ -492,19 +526,35 @@ impl Drop for Microphone {
 mod tests {
     use super::*;
 
-    #[test]
-    fn stream_voices_resample_and_follow_their_gain() {
-        let shared = Arc::new(StreamShared {
+    fn shared_stream(target: ([f32; 2], Option<super::super::dsp::Occlusion>)) -> Arc<StreamShared> {
+        Arc::new(StreamShared {
             queue: Mutex::new(VecDeque::new()),
             rate: 24_000,
-            target: Mutex::new([0.5, 0.5]),
+            target: Mutex::new(target),
+            occlusion: Mutex::new(super::super::occlusion::SourceCache::default()),
             volume: AtomicU32::new(1.0f32.to_bits()),
             emitter: Mutex::new(None),
             range: Mutex::new((10.0, 100.0)),
             alive: AtomicBool::new(true),
             attached: AtomicBool::new(true),
             bound: AtomicBool::new(false),
-        });
+        })
+    }
+
+    #[test]
+    fn stream_voices_apply_occlusion() {
+        let occluded = super::super::dsp::Occlusion { gain: 0.5, cutoff: super::super::dsp::OPEN_CUTOFF, smoothing: 0.0 };
+        let shared = shared_stream(([1.0, 1.0], Some(occluded)));
+        shared.queue.lock().extend(std::iter::repeat_n([1.0, -1.0], 2_400));
+        let mut voice = StreamVoice::new(shared.clone(), 48_000);
+        voice.gains = [1.0, 1.0];
+        let samples: Vec<f32> = (&mut voice).take(4_000).collect();
+        assert!(samples[200..].chunks_exact(2).all(|frame| (frame[0] - 0.5).abs() < 1e-3 && (frame[1] + 0.5).abs() < 1e-3), "occlusion halves a 3D stream");
+    }
+
+    #[test]
+    fn stream_voices_resample_and_follow_their_gain() {
+        let shared = shared_stream(([0.5, 0.5], None));
         shared.queue.lock().extend(std::iter::repeat_n([1.0, -1.0], 2_400));
         let mut voice = StreamVoice::new(shared.clone(), 48_000);
         voice.gains = [0.5, 0.5];

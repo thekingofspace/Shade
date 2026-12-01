@@ -60,21 +60,6 @@ fn rename_free(directory: &std::path::Path, relative: &str, bytes: &[u8]) -> Res
     unreachable!("a free name always exists")
 }
 
-fn rewrite(text: &str, renamed: &HashMap<String, String>) -> String {
-    let mut text = text.to_string();
-    for (old, new) in renamed {
-        for quote in ['"', '\'', '`'] {
-            text = text.replace(&format!("{quote}{old}{quote}"), &format!("{quote}{new}{quote}"));
-            let old_name = old.rsplit('/').next().unwrap_or(old);
-            let new_name = new.rsplit('/').next().unwrap_or(new);
-            if old.rsplit_once('/').map(|(directory, _)| directory) == new.rsplit_once('/').map(|(directory, _)| directory) && old_name != new_name {
-                text = text.replace(&format!("{quote}{old_name}{quote}"), &format!("{quote}{new_name}{quote}"));
-            }
-        }
-    }
-    text
-}
-
 fn import_package(project: &shade_core::project::Project, bytes: &[u8], file: String) -> Result<Imported, String> {
     let package = shade_core::ssmf::decode(bytes)?;
     let assets = project.assets_dir();
@@ -101,7 +86,7 @@ fn import_package(project: &shade_core::project::Project, bytes: &[u8], file: St
         }
         let content = &package.assets[&original];
         let content = match std::str::from_utf8(content) {
-            Ok(text) if !renamed.is_empty() => rewrite(text, &renamed).into_bytes(),
+            Ok(text) if !renamed.is_empty() => shade_core::ssmf::rewrite_references(text, &renamed).into_bytes(),
             _ => content.clone(),
         };
         let path = assets.join(&target);
@@ -118,7 +103,7 @@ fn import_package(project: &shade_core::project::Project, bytes: &[u8], file: St
             if let Some(path) = shade_core::ssmf::script_path(&instance)
                 && let Some(source) = package.scripts.get(&path)
             {
-                sources.push((instance.clone(), if renamed.is_empty() { source.clone() } else { rewrite(source, &renamed) }));
+                sources.push((instance.clone(), if renamed.is_empty() { source.clone() } else { shade_core::ssmf::rewrite_references(source, &renamed) }));
             }
         }
     }
@@ -138,7 +123,7 @@ fn target_for(context: &StudioContext, destination: Destination) -> Option<Insta
         Destination::Modules => get_service(&context.state.shared_tree, "GameModuleService"),
         Destination::ServerScripts => get_service(&context.state.server_tree, "ServerScriptService"),
         Destination::Sounds => get_service(scene, "SoundService"),
-        Destination::Storage => get_service(scene, "RenderedStorage"),
+        Destination::Storage => get_service(scene, "GameStorage"),
     };
     found.or_else(|| get_service(scene, "Workspace"))
 }

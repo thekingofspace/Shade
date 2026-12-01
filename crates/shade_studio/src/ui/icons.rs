@@ -36,6 +36,7 @@ pub enum Icon {
     Globe,
     Drive,
     Storage,
+    Crate,
     Window,
     GameUi,
     Hourglass,
@@ -61,6 +62,7 @@ pub enum Icon {
     File,
     Mesh,
     Model,
+    ModelFile,
     Highlight,
     Animation,
     Rig,
@@ -108,6 +110,7 @@ pub enum Icon {
     Blades,
     EditableMesh,
     EditableImage,
+    SoundBlock,
     Generic,
     Extension,
 }
@@ -207,9 +210,10 @@ pub fn tint(icon: Icon) -> Option<Color32> {
         Icon::Film | Icon::Sliders => Color32::from_rgb(210, 140, 240),
         Icon::Server | Icon::Antenna | Icon::Key => Color32::from_rgb(110, 200, 210),
         Icon::Drive | Icon::Storage | Icon::Image | Icon::File => Color32::from_rgb(160, 180, 205),
+        Icon::Crate => Color32::from_rgb(214, 164, 104),
         Icon::Window | Icon::Speaker | Icon::Gear | Icon::Game | Icon::Shared | Icon::Input => Color32::from_rgb(180, 188, 200),
         Icon::Mesh => Color32::from_rgb(150, 160, 175),
-        Icon::Model => Color32::from_rgb(120, 196, 232),
+        Icon::Model | Icon::ModelFile => Color32::from_rgb(120, 196, 232),
         Icon::Highlight => Color32::from_rgb(255, 204, 70),
         Icon::Animation | Icon::Rig | Icon::Animator | Icon::Bone => Color32::from_rgb(242, 148, 120),
         Icon::Memory => Color32::from_rgb(140, 210, 160),
@@ -237,6 +241,7 @@ pub fn tint(icon: Icon) -> Option<Color32> {
         Icon::Blades => Color32::from_rgb(130, 200, 90),
         Icon::EditableMesh => Color32::from_rgb(150, 160, 175),
         Icon::EditableImage => Color32::from_rgb(160, 180, 205),
+        Icon::SoundBlock => Color32::from_rgb(214, 150, 110),
         _ => return None,
     })
 }
@@ -429,6 +434,11 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
                 c.line(&[(4.0, 11.0), (8.0, 11.0)], 1.2);
             }
         }
+        Icon::Crate => {
+            c.rect(2.5, 6.0, 13.5, 14.0, 1.0, 1.3);
+            c.rect(1.5, 2.5, 14.5, 6.0, 0.8, 1.3);
+            c.line(&[(6.0, 9.0), (10.0, 9.0)], 1.4);
+        }
         Icon::Window => {
             c.rect(1.5, 2.5, 14.5, 13.5, 1.0, 1.3);
             c.line(&[(1.5, 5.5), (14.5, 5.5)], 1.2);
@@ -478,6 +488,20 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             c.fill(&[(2.0, 6.0), (5.0, 6.0), (9.0, 2.5), (9.0, 13.5), (5.0, 10.0), (2.0, 10.0)], color);
             c.arc(9.0, 8.0, 3.0, -50.0, 50.0, 1.2);
             c.arc(9.0, 8.0, 5.5, -50.0, 50.0, 1.2);
+        }
+        Icon::SoundBlock => {
+            c.fill(&[(1.0, 6.5), (3.0, 6.5), (6.0, 4.0), (6.0, 12.0), (3.0, 9.5), (1.0, 9.5)], shade(color, 0.85));
+            c.arc(5.5, 8.0, 2.5, -45.0, 45.0, 1.1);
+            let rows: [(f32, &[(f32, f32)]); 3] = [
+                (1.5, &[(9.0, 11.75), (12.25, 15.0)]),
+                (6.25, &[(9.0, 10.25), (10.75, 13.5), (14.0, 15.0)]),
+                (11.0, &[(9.0, 11.75), (12.25, 15.0)]),
+            ];
+            for (y, bricks) in rows {
+                for (x0, x1) in bricks {
+                    c.rect_fill(*x0, y, *x1, y + 3.75, 0.4, color);
+                }
+            }
         }
         Icon::Server => {
             for y in [2.0, 6.5, 11.0] {
@@ -572,6 +596,16 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             c.rect_fill(4.0, 7.5, 8.5, 12.0, 0.8, color);
             c.rect_fill(9.0, 8.5, 12.0, 12.0, 0.8, shade(color, 0.75));
             c.disc(9.5, 5.5, 2.2, shade(color, 1.2));
+        }
+        Icon::ModelFile => {
+            let page = [(2.5, 1.5), (9.5, 1.5), (13.5, 5.5), (13.5, 14.5), (2.5, 14.5)];
+            c.fill(&page, shade(color, 0.3));
+            c.closed(&page, 1.2);
+            c.line(&[(9.5, 1.5), (9.5, 5.5), (13.5, 5.5)], 1.0);
+            let (top, left, right, bottom) = ((8.0, 6.0), (5.0, 7.7), (11.0, 7.7), (8.0, 9.4));
+            c.fill(&[top, right, bottom, left], color);
+            c.fill(&[left, bottom, (8.0, 13.0), (5.0, 11.3)], shade(color, 0.75));
+            c.fill(&[bottom, right, (11.0, 11.3), (8.0, 13.0)], shade(color, 0.55));
         }
         Icon::Highlight => {
             c.rect(1.5, 1.5, 14.5, 14.5, 2.5, 1.6);
@@ -910,6 +944,7 @@ fn known(class_name: &str) -> Option<Icon> {
         "Workspace" => Icon::Globe,
         "FileStorage" => Icon::Drive,
         "RenderedStorage" => Icon::Storage,
+        "GameStorage" => Icon::Crate,
         "GameUI" => Icon::GameUi,
         "GameScriptService" => Icon::Gear,
         "GameModuleService" => Icon::ModuleLibrary,
@@ -986,6 +1021,7 @@ fn known(class_name: &str) -> Option<Icon> {
         "EditableMesh" => Icon::EditableMesh,
         "EditableImage" => Icon::EditableImage,
         "InputSinkDetector" => Icon::Detector,
+        "SoundBehaviour" => Icon::SoundBlock,
         "SoundModifier" | "SoundEqualizer" | "SoundLowPass" | "SoundHighPass" | "SoundEcho" | "SoundReverb" | "SoundDistortion" | "SoundGain"
         | "SoundPitch" | "SoundTremolo" | "SoundChorus" | "SoundPan" | "SoundCompressor" => Icon::Sliders,
         _ => return None,
@@ -1004,7 +1040,16 @@ pub fn for_instance(instance: &Instance) -> Icon {
     if instance.is_data_model() && instance.name() == shade_core::instance::game::SHARED_NAME {
         return Icon::Shared;
     }
+    if is_model_file_folder(instance) {
+        return Icon::ModelFile;
+    }
     for_class(instance.class_name())
+}
+
+fn is_model_file_folder(instance: &Instance) -> bool {
+    instance.class_name() == "Folder"
+        && !instance.archivable()
+        && instance.find_first_child(shade_core::mesh::import::LOAD_MODEL, false).is_some_and(|model| model.class_name() == "Model")
 }
 
 pub fn color_for(ui: &egui::Ui, icon: Icon) -> Color32 {

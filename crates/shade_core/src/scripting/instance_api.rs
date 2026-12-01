@@ -372,7 +372,14 @@ fn base_instance_methods(lua: &Lua, wrap_yielding: &Function) -> mlua::Result<Ve
         ),
         ("GetFullName", method(lua, |_, this: Instance| Ok(this.full_name()))?),
         ("Destroy", method(lua, |_, this: Instance| this.destroy().map_err(to_lua_error))?),
-        ("Clone", method(lua, |_, this: Instance| this.clone_instance().map_err(to_lua_error))?),
+        (
+            "Clone",
+            method(lua, |_, this: Instance| {
+                let copy = this.clone_instance().map_err(to_lua_error)?;
+                crate::gc::note(&copy, copy.subtree_size(crate::gc::WEIGHT_LIMIT), crate::gc::Reason::Cloned);
+                Ok(copy)
+            })?,
+        ),
         (
             "ClearAllChildren",
             method(lua, |_, this: Instance| {
@@ -423,7 +430,10 @@ fn file_storage_methods(lua: &Lua, wrap_yielding: &Function) -> mlua::Result<Vec
         let remote = runtime_handle(lua)?.scheduler.remote();
         crate::tasks::spawn_blocking(move || {
             let args = match vfs.materialize(&entry) {
-                Ok(instance) => ResumeArgs::success(ResumeArgs::Variants(vec![Variant::Instance(Some(instance))])),
+                Ok(instance) => {
+                    crate::gc::note(&instance, instance.subtree_size(crate::gc::WEIGHT_LIMIT), crate::gc::Reason::FileStorage);
+                    ResumeArgs::success(ResumeArgs::Variants(vec![Variant::Instance(Some(instance))]))
+                }
                 Err(error) => ResumeArgs::Failure(format!("Could not load {}: {error}", entry.path)),
             };
             remote.resume(thread, args);
@@ -653,6 +663,7 @@ pub fn build_method_table(lua: &Lua, wrap_yielding: &Function, memory: &Table) -
             "SelectionService" => crate::plugin::selection_methods(lua)?,
             "SceneService" => scene_methods(lua, wrap_yielding)?,
             "FileStorage" | "FileDirectory" => file_storage_methods(lua, wrap_yielding)?,
+            "RenderedStorage" => super::preload_api::rendered_storage_methods(lua, wrap_yielding)?,
             "AssetService" => super::asset_api::asset_methods(lua, wrap_yielding)?,
             "RunService" => super::run_api::run_service_methods(lua)?,
             "NetworkingService" => super::network_api::networking_methods(lua)?,
@@ -664,6 +675,7 @@ pub fn build_method_table(lua: &Lua, wrap_yielding: &Function, memory: &Table) -
             "Camera" => super::input_api::camera_methods(lua)?,
             "Sound" | "SoundEmitter" => super::sound_api::sound_methods(lua)?,
             "WiredSound" => super::sound_api::wired_sound_methods(lua)?,
+            "SoundService" => super::sound_api::sound_service_methods(lua)?,
             "Material" | "Shadable" | "EffectMedium" | "EffectMedium2D" => super::shader_api::parameter_methods(lua)?,
             "DebrisService" => super::debris_api::debris_methods(lua)?,
             "CollectionService" => collection_methods(lua)?,
@@ -680,6 +692,7 @@ pub fn build_method_table(lua: &Lua, wrap_yielding: &Function, memory: &Table) -
             "DataStoreService" => super::datastore_api::datastore_methods(lua, wrap_yielding)?,
             "TimeOfDay" => super::world_api::time_of_day_methods(lua)?,
             "Model" => super::world_api::model_methods(lua)?,
+            "NaniteGroup" => super::nanite_api::nanite_methods(lua)?,
             "Animator" => super::animation_api::animator_methods(lua, wrap_yielding)?,
             _ => Vec::new(),
         };
@@ -697,8 +710,9 @@ pub fn create_instance_library(lua: &Lua) -> mlua::Result<Table> {
         "new",
         lua.create_function(|_, (class_name, parent): (String, Option<Instance>)| {
             let instance = Instance::new(&class_name).map_err(to_lua_error)?;
-            if let Some(parent) = parent {
-                instance.set_parent(Some(&parent)).map_err(to_lua_error)?;
+            match parent {
+                Some(parent) => instance.set_parent(Some(&parent)).map_err(to_lua_error)?,
+                None => crate::gc::note(&instance, 1, crate::gc::Reason::Created),
             }
             Ok(instance)
         })?,

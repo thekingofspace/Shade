@@ -4,7 +4,8 @@ use mlua::{Function, Lua, Table, Value};
 use super::instance_api::to_lua_error;
 use crate::datatypes::{CFrame, Vector3};
 use crate::instance::{BasePart, ClassHandle, Instance, InstanceError, Model, TimeOfDay};
-use crate::raycast::{FilterMode, RayFilter, raycast};
+use crate::raycast::{CastResult, FilterMode, RayFilter};
+use crate::render::ray_queries::RayBatch;
 
 fn filter_mode(value: Value) -> mlua::Result<FilterMode> {
     let name = match &value {
@@ -130,58 +131,80 @@ pub fn workspace_methods(lua: &Lua) -> mlua::Result<Vec<(&'static str, Function)
             })?,
         ),
         (
-        "Raycast",
-        lua.create_function(|lua, (this, origin, direction, params): (Instance, Vector3, Vector3, Option<Table>)| {
-            let filter = ray_filter(params)?;
-            super::editable_api::flush_meshes();
-            let part_hit = raycast(&this, origin, direction, &filter);
-            let voxel_hit = voxel_raycast(&this, origin, direction, &filter, part_hit.as_ref().map(|hit| hit.distance));
-            let result = lua.create_table()?;
-            match (part_hit, voxel_hit) {
-                (_, Some((service, position, normal, distance, material))) => {
-                    result.set("Instance", service)?;
-                    result.set("Position", position)?;
-                    result.set("Normal", normal)?;
-                    result.set("Distance", distance)?;
-                    result.set("Material", material)?;
+            "Raycast",
+            lua.create_function(|lua, (this, origin, direction, params): (Instance, Vector3, Vector3, Option<Table>)| {
+                let filter = ray_filter(params)?;
+                super::editable_api::flush_meshes();
+                match crate::raycast::cast(&this, origin, direction, &filter) {
+                    Some(hit) => Ok(Value::Table(result_table(lua, hit)?)),
+                    None => Ok(Value::Nil),
                 }
-                (Some(hit), None) => {
-                    result.set("Instance", hit.part.instance().clone())?;
-                    result.set("Position", hit.position)?;
-                    result.set("Normal", hit.normal)?;
-                    result.set("Distance", hit.distance)?;
-                    result.set("Material", hit.part.material().map(|material| material.instance().clone()))?;
+            })?,
+        ),
+        (
+            "BulkRaycastAsync",
+            super::async_function(lua, |(this, rays, params): (Instance, Table, Option<Table>)| {
+                let request = ray_filter(params).and_then(|filter| {
+                    let rays = read_rays(&rays)?;
+                    super::editable_api::flush_meshes();
+                    let (sender, receiver) = tokio::sync::oneshot::channel::<Vec<Option<CastResult>>>();
+                    crate::render::ray_queries::submit(RayBatch {
+                        root: this,
+                        rays,
+                        filter,
+                        reply: Box::new(move |results| {
+                            let _ = sender.send(results);
+                        }),
+                    });
+                    Ok(receiver)
+                });
+                async move {
+                    let results = request?.await.map_err(|_| mlua::Error::runtime("the raycast batch was dropped"))?;
+                    Ok(BulkResults(results))
                 }
-                (None, None) => return Ok(Value::Nil),
-            }
-            Ok(Value::Table(result))
-        })?,
+            })?,
         ),
     ])
 }
 
-fn voxel_raycast(workspace: &Instance, origin: Vector3, direction: Vector3, filter: &crate::raycast::RayFilter, limit: Option<f32>) -> Option<(Instance, Vector3, Vector3, f32, Option<Instance>)> {
-    let service = workspace.parent()?.find_first_child_of_class("VoxelService")?;
-    let listed = filter.instances.iter().any(|instance| *instance == service);
-    let wanted = match filter.mode {
-        crate::raycast::FilterMode::Exclude => !listed,
-        crate::raycast::FilterMode::Include => listed,
-    };
-    if !wanted {
-        return None;
+fn result_table(lua: &Lua, hit: CastResult) -> mlua::Result<Table> {
+    let result = lua.create_table()?;
+    result.set("Instance", hit.instance)?;
+    result.set("Position", hit.position)?;
+    result.set("Normal", hit.normal)?;
+    result.set("Distance", hit.distance)?;
+    result.set("Material", hit.material)?;
+    Ok(result)
+}
+
+struct BulkResults(Vec<Option<CastResult>>);
+
+impl mlua::IntoLua for BulkResults {
+    fn into_lua(self, lua: &Lua) -> mlua::Result<Value> {
+        let table = lua.create_table_with_capacity(self.0.len(), 0)?;
+        for (index, hit) in self.0.into_iter().enumerate() {
+            if let Some(hit) = hit {
+                table.raw_set(index + 1, result_table(lua, hit)?)?;
+            }
+        }
+        Ok(Value::Table(table))
     }
-    let field = service.with_state(|state: &crate::instance::voxel::VoxelServiceState| state.field.clone())?;
-    let guard = field.try_read()?;
-    if guard.block_count() == 0 {
-        return None;
+}
+
+fn read_rays(list: &Table) -> mlua::Result<Vec<(Vector3, Vector3)>> {
+    let mut rays = Vec::with_capacity(list.raw_len());
+    for (index, value) in list.sequence_values::<Value>().enumerate() {
+        let ray = match value? {
+            Value::UserData(data) => {
+                let ray = data.borrow::<super::ray_api::Ray>()?;
+                (ray.origin, ray.direction)
+            }
+            Value::Table(entry) => (entry.get::<Vector3>("Origin")?, entry.get::<Vector3>("Direction")?),
+            other => return Err(mlua::Error::runtime(format!("rays[{}] must be a Ray or a table with Origin and Direction, got {}", index + 1, other.type_name()))),
+        };
+        rays.push(ray);
     }
-    let origin = origin.to_vec3();
-    let direction = direction.to_vec3();
-    let length = limit.unwrap_or(direction.length()).min(direction.length());
-    let (distance, normal) = guard.raycast(origin, direction, length)?;
-    let position = origin + direction.normalize_or_zero() * distance;
-    let material = guard.material_at(position - normal * guard.voxel_size() * 0.5).and_then(|id| guard.palette().get(id as usize)).and_then(|entry| entry.material.upgrade());
-    Some((service.clone(), Vector3::from_vec3(position), Vector3::from_vec3(normal), distance, material))
+    Ok(rays)
 }
 
 fn part(instance: &Instance) -> mlua::Result<BasePart> {
@@ -289,6 +312,10 @@ export type RaycastResult = {
     Distance: number,
     Material: Material?,
 }
+export type RaycastRay = {
+    Origin: Vector3,
+    Direction: Vector3,
+}
 "#);
 
 crate::luau_types!(crate::typedefs::TypeSection::Globals, 50, r#"
@@ -313,6 +340,7 @@ export type OverlapParams = {
 
 crate::luau_types!(crate::typedefs::TypeSection::ClassMembers("Workspace"), 0, r#"
 function Raycast(self, origin: Vector3, direction: Vector3, params: RaycastParams?): RaycastResult?
+function BulkRaycastAsync(self, rays: { Ray | RaycastRay }, params: RaycastParams?): { RaycastResult? }
 function GetPartBoundsInBox(self, cframe: CFrame, size: Vector3, params: OverlapParams?): { BasePart }
 function GetPartBoundsInRadius(self, position: Vector3, radius: number, params: OverlapParams?): { BasePart }
 function GetPartsInPart(self, part: BasePart, params: OverlapParams?): { BasePart }

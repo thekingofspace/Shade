@@ -21,6 +21,7 @@ mod sound_graph_editor;
 mod state;
 mod templates;
 mod ui;
+mod updates;
 mod window_state;
 
 use std::path::PathBuf;
@@ -219,6 +220,7 @@ pub fn run_with_extensions(linked: &[&str]) {
     app.insert_resource(ClientNetwork::new(false))
         .insert_resource(settings)
         .init_resource::<HomeState>()
+        .init_resource::<updates::Updates>()
         .add_systems(Startup, setup_ui_camera)
         .add_systems(
             EguiPrimaryContextPass,

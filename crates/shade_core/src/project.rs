@@ -210,6 +210,9 @@ impl Project {
             settings.game_name = file.name.clone();
         }
         let project = Self { root, name: file.name, start_scene: file.start_scene, settings };
+        if crate::pack::is_packed(&project.root) {
+            return Ok(project);
+        }
         project.ensure_layout()?;
         if !project.scene_path(&project.start_scene).exists() {
             project.write_scene(&project.start_scene, &game::new_scene_game(None))?;
@@ -374,7 +377,7 @@ impl Project {
     }
 
     fn ensure_layout(&self) -> io::Result<()> {
-        for directory in [ASSETS_DIR, SCRIPTS_DIR, SCENES_DIR, EXTENSIONS_DIR] {
+        for directory in [ASSETS_DIR, SCENES_DIR, EXTENSIONS_DIR] {
             std::fs::create_dir_all(self.root.join(directory))?;
         }
         Ok(())
@@ -748,6 +751,37 @@ mod tests {
     use crate::datatypes::CFrame;
     use crate::enums::{CameraType, LightingTechnology};
     use crate::instance::{ClassHandle, DataModel, Folder, Script};
+
+    #[test]
+    fn shader_textures_round_trip_for_every_shader_class() {
+        let folder = Folder::new();
+        for class in ["Material", "Shadable", "EffectMedium", "EffectMedium2D"] {
+            let item = Instance::new(class).unwrap();
+            item.set_name_raw(class.to_string());
+            crate::shading::parameters::edit_shader_data(&item, |_, textures| {
+                textures.insert(String::from("Pattern"), format!("textures/{class}.png"));
+                textures.insert(String::from("Canvas"), String::from("textures/canvas.png"));
+            })
+            .unwrap();
+            item.attach_unchecked(folder.instance());
+        }
+        let textures_of = |root: &Instance| -> Vec<(String, BTreeMap<String, String>)> {
+            root.children()
+                .into_iter()
+                .map(|child| (child.class_name().to_string(), crate::shading::parameters::read_shader_data(&child, |_, textures| textures.clone()).unwrap()))
+                .collect()
+        };
+        let expected = textures_of(folder.instance());
+        assert_eq!(expected.len(), 4);
+        let serialized = serialize_instance(folder.instance()).unwrap();
+        let json = encode_model(folder.instance()).unwrap();
+        assert!(String::from_utf8_lossy(&json).contains("\"shader_textures\""));
+        assert_eq!(textures_of(&load_model_bytes(&json).unwrap()), expected);
+        let binary = crate::binary::encode(&serialized);
+        assert!(crate::binary::is_binary(&binary));
+        assert_eq!(textures_of(&load_model_bytes(&binary).unwrap()), expected);
+        assert_eq!(textures_of(&folder.instance().deep_clone()), expected);
+    }
 
     #[test]
     fn project_round_trip_preserves_tree_and_references() {

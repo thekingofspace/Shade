@@ -8,7 +8,7 @@ Physics, touch events, animations and the day cycle only run while the game runs
 
 The abstract base class of every physical part: [Part](#part), [MeshPart](#meshpart) and [Union](#union). Inherits from [BaseInstance](instance.md#baseinstance).
 
-Parts inside [Workspace](services/Workspace.md) are drawn and simulated. Parts in [RenderedStorage](services/RenderedStorage.md) are kept loaded but not shown. Parts anywhere else are just data.
+Parts inside [Workspace](services/Workspace.md) are drawn and simulated. Parts in [RenderedStorage](services/RenderedStorage.md) are kept loaded but not shown, with their meshes and textures preloaded. Parts anywhere else, including [GameStorage](services/GameStorage.md), are just data.
 
 A part parented to another part moves with it: changing the parent's `CFrame` moves every descendant part by the same amount. For physics, a part and the parts inside it form one rigid assembly, and an enabled [Weld](#weld) joins two assemblies into one. An assembly with any anchored part doesn't move; the others fall and collide.
 
@@ -129,7 +129,7 @@ It adds no methods or events.
 
 ## MeshPart
 
-A part drawn with a mesh from an FBX file. Inherits from [BasePart](#basepart).
+A part drawn with a mesh from an FBX file. Inherits from [BasePart](#basepart). See [FBX models](../models.md#fbx-models) for how meshes are named, sized and imported.
 
 The mesh is stretched to fill `Size`. Once the mesh has loaded, physics collides with its exact triangles when anchored and with its convex hull when not, and raycasts test its triangles. `MeshPart:ToEditable()` makes an [EditableMesh](editable.md#editablemesh) copy. The part isn't drawn until its mesh has loaded. Without a `MeshId` it is drawn as a block.
 
@@ -352,9 +352,9 @@ Removes a parameter. The shader goes back to the parameter's default.
 
 #### SetTexture
 
-`SetTexture(name: string, image: AssetRef?): ()`
+`SetTexture(name: string, image: (AssetRef | EditableImage)?): ()`
 
-Swaps a named texture in the shader. The shader names a texture with `@texture("Name")` in code, or with the Texture node's `Name` field in a graph. Passing `nil` goes back to the shader's own image. The asset must be an image.
+Sets one of the shader's image parameters. The shader declares it with `@texture("Name")` in code, with or without a default image, or with the Texture node's `Name` field in a graph (see [Image parameters](../shaders.md#image-parameters)). `image` is an image `AssetRef` from `AssetService:GetAsset` or an [EditableImage](editable.md#editableimage); `nil` goes back to the shader's default. A path string, a non-image asset or an empty name raises an error. A shader has up to 4 image slots, and a Material stores up to 64 image names.
 
 ```lua
 local assets = game:GetService("AssetService")
@@ -365,13 +365,13 @@ workspace.LavaMaterial:SetTexture("Flow", assets:GetAsset("textures/lava_flow.pn
 
 `GetTexture(name: string): AssetRef?`
 
-Returns the image set with `SetTexture`, or `nil`.
+Returns the image set with `SetTexture` as an `AssetRef`, or `nil`. The shader's own default isn't returned.
 
 #### ClearTexture
 
 `ClearTexture(name: string): ()`
 
-Removes a texture set with `SetTexture`, so the shader uses its own image again.
+Removes the image set with `SetTexture`, so the shader uses its default again. A slot with no default samples white.
 
 It adds no events.
 
@@ -450,13 +450,25 @@ Removes a parameter, so the shader uses its default.
 
 #### SetTexture
 
-`SetTexture(name: string, image: AssetRef?): ()`
+`SetTexture(name: string, image: (AssetRef | EditableImage)?): ()`
 
-Swaps a named texture in the shader. The shader names a texture with `@texture("Name")` in code, or with the Texture node's `Name` field in a graph. Passing `nil` goes back to the shader's own image. The asset must be an image.
+Sets one of the shader's image parameters, the same as on [Material](#material). It works for a Shadable on a part, on a GUI object and inside a BladeModifier. A shader can declare a slot without a default image, so each Shadable supplies its own:
+
+```wgsl
+@texture("Pattern")
+
+fn surface(input: ShadeInput) -> ShadeOutput {
+    var out = shade_output(input);
+    let image = texture("Pattern", input.uv);
+    out.color = image.rgb * input.color;
+    out.alpha = select(0.0, image.a * input.alpha, has_texture("Pattern"));
+    return out;
+}
+```
 
 ```lua
 local assets = game:GetService("AssetService")
-workspace.Orb.Shadable:SetTexture("Flow", assets:GetAsset("textures/lava_flow.png"))
+workspace.Orb.Shadable:SetTexture("Pattern", assets:GetAsset("textures/lava_flow.png"))
 ```
 
 #### GetTexture
@@ -469,7 +481,7 @@ Returns the image set with `SetTexture`, or `nil`.
 
 `ClearTexture(name: string): ()`
 
-Removes a texture set with `SetTexture`, so the shader uses its own image again.
+Removes the image set with `SetTexture`, so the shader uses its default again.
 
 It adds no events.
 
@@ -515,13 +527,13 @@ smoke:SetParameter("Speed", 0.8)
 
 Studio's Properties panel lists the shader's parameters and named textures under **Shader Parameters** (see [Shaders](../shaders.md#editing-in-studio)).
 
-EffectMedium has the same shader methods as [Material](#material): `SetParameter`, `GetParameter`, `ClearParameter`, `SetTexture`, `GetTexture` and `ClearTexture`.
+EffectMedium has the same shader methods as [Material](#material): `SetParameter`, `GetParameter`, `ClearParameter`, `SetTexture`, `GetTexture` and `ClearTexture`. `SetTexture` fills the shader's image parameters (`@texture("Name")`, with or without a default) with an image `AssetRef` or an EditableImage; see [Image parameters](../shaders.md#image-parameters).
 
 ```lua
 local fire = workspace.Campfire.Flames
 fire:SetTexture("Flipbook", game:GetService("AssetService"):GetAsset("textures/fire_sheet.png"))
 fire:SetParameter("Frame", 0)
-game:GetService("RunService").Heartbeat:Connect(function()
+game:GetService("RunService").Heartbeat:BindAction("flipbook", function()
     fire:SetParameter("Frame", math.floor(os.clock() * 24) % 16)
 end)
 ```

@@ -7,6 +7,10 @@ use parking_lot::Mutex;
 use crate::gui::text::content_text;
 
 const MAX_ENTRIES: usize = 5000;
+const MAX_BYTES: usize = 32 * 1024 * 1024;
+const COMPACT_ENTRIES: usize = 200;
+const COMPACT_BYTES: usize = 1024 * 1024;
+const ENTRY_OVERHEAD: usize = 160;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutputLevel {
@@ -61,6 +65,21 @@ const COMPACT_LIMIT: usize = 400;
 const PRETTY_INDENT: &str = "    ";
 
 impl OutputTable {
+    pub fn weight(&self) -> usize {
+        self.fields
+            .iter()
+            .map(|field| {
+                field.key.len()
+                    + 48
+                    + match &field.value {
+                        OutputValue::Text(text) => text.len(),
+                        OutputValue::Table(table) => table.weight(),
+                    }
+            })
+            .sum::<usize>()
+            + 32
+    }
+
     pub fn is_empty(&self) -> bool {
         self.fields.is_empty() && self.omitted == 0
     }
@@ -163,6 +182,19 @@ pub struct OutputEntry {
 }
 
 impl OutputEntry {
+    pub fn weight(&self) -> usize {
+        let parts = self.parts.as_ref().map_or(0, |parts| {
+            parts
+                .iter()
+                .map(|part| match part {
+                    OutputPart::Text(text) => text.len() + 32,
+                    OutputPart::Table(table) => table.weight(),
+                })
+                .sum()
+        });
+        ENTRY_OVERHEAD + self.message.len() + self.plain.as_ref().map_or(0, |plain| plain.len()) + parts
+    }
+
     pub fn text(&self) -> &str {
         self.plain.as_deref().unwrap_or(&self.message)
     }
@@ -191,11 +223,36 @@ pub fn parse_location(message: &str) -> Option<(&str, u32)> {
     None
 }
 
-#[derive(Default)]
 struct OutputBuffer {
-    entries: Vec<OutputEntry>,
+    entries: std::collections::VecDeque<(OutputEntry, usize)>,
     revision: u64,
     next_id: u64,
+    bytes: usize,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+impl OutputBuffer {
+    fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
+        Self { entries: std::collections::VecDeque::new(), revision: 0, next_id: 0, bytes: 0, max_entries: max_entries.max(1), max_bytes }
+    }
+
+    fn trim(&mut self) {
+        while self.entries.len() > 1 && (self.entries.len() > self.max_entries || self.bytes > self.max_bytes) {
+            if let Some((_, weight)) = self.entries.pop_front() {
+                self.bytes -= weight;
+            }
+        }
+        if self.entries.capacity() > 64 && self.entries.len() * 4 < self.entries.capacity() {
+            self.entries.shrink_to(self.entries.len() * 2);
+        }
+    }
+}
+
+impl Default for OutputBuffer {
+    fn default() -> Self {
+        Self::with_limits(MAX_ENTRIES, MAX_BYTES)
+    }
 }
 
 #[derive(Clone, Default, Resource)]
@@ -207,6 +264,26 @@ pub struct OutputSink {
 impl OutputSink {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
+        Self { buffer: Arc::new(Mutex::new(OutputBuffer::with_limits(max_entries, max_bytes))), source: None }
+    }
+
+    pub fn compact() -> Self {
+        Self::with_limits(COMPACT_ENTRIES, COMPACT_BYTES)
+    }
+
+    pub fn buffered_bytes(&self) -> usize {
+        self.buffer.lock().bytes
+    }
+
+    pub fn len(&self) -> usize {
+        self.buffer.lock().entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.buffer.lock().entries.is_empty()
     }
 
     pub fn with_source(&self, source: &str) -> Self {
@@ -257,14 +334,13 @@ impl OutputSink {
             OutputLevel::Warning => bevy::log::warn!(target: "shade::output", "{line}"),
             OutputLevel::Error => bevy::log::error!(target: "shade::output", "{line}"),
         }
+        let weight = entry.weight();
         let mut buffer = self.buffer.lock();
         buffer.next_id += 1;
         entry.id = buffer.next_id;
-        buffer.entries.push(entry);
-        if buffer.entries.len() > MAX_ENTRIES {
-            let excess = buffer.entries.len() - MAX_ENTRIES;
-            buffer.entries.drain(..excess);
-        }
+        buffer.entries.push_back((entry, weight));
+        buffer.bytes += weight;
+        buffer.trim();
         buffer.revision += 1;
     }
 
@@ -281,9 +357,13 @@ impl OutputSink {
     }
 
     pub fn clear(&self) {
-        let mut buffer = self.buffer.lock();
-        buffer.entries.clear();
-        buffer.revision += 1;
+        let removed = {
+            let mut buffer = self.buffer.lock();
+            buffer.bytes = 0;
+            buffer.revision += 1;
+            std::mem::take(&mut buffer.entries)
+        };
+        drop(removed);
     }
 
     pub fn revision(&self) -> u64 {
@@ -291,11 +371,11 @@ impl OutputSink {
     }
 
     pub fn snapshot(&self) -> Vec<OutputEntry> {
-        self.buffer.lock().entries.clone()
+        self.buffer.lock().entries.iter().map(|(entry, _)| entry.clone()).collect()
     }
 
     pub fn contains(&self, needle: &str) -> bool {
-        self.buffer.lock().entries.iter().any(|entry| entry.message.contains(needle) || entry.text().contains(needle))
+        self.buffer.lock().entries.iter().any(|(entry, _)| entry.message.contains(needle) || entry.text().contains(needle))
     }
 }
 
@@ -321,6 +401,28 @@ pub fn terminal_line(entry: &OutputEntry) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_buffer_keeps_a_byte_budget() {
+        let sink = OutputSink::with_limits(1000, 20_000);
+        for index in 0..1000 {
+            sink.info(format!("{index:04} {}", "x".repeat(200)));
+        }
+        let entries = sink.snapshot();
+        assert!(sink.buffered_bytes() <= 20_000);
+        assert!(entries.len() < 100 && !entries.is_empty());
+        assert!(entries.last().unwrap().message.starts_with("0999"), "the newest entries are kept");
+        let big = OutputTable { fields: (0..3000).map(|index| OutputField { key: format!("[{index}]"), value: OutputValue::Text("value".repeat(10)) }).collect(), omitted: 0 };
+        sink.write_parts(OutputLevel::Info, vec![OutputPart::Table(Arc::new(big))], None);
+        assert_eq!(sink.len(), 1, "one oversized entry is still kept on its own");
+        let compact = OutputSink::compact();
+        for index in 0..1000 {
+            compact.info(format!("line {index}"));
+        }
+        assert!(compact.len() <= COMPACT_ENTRIES);
+        sink.clear();
+        assert_eq!(sink.buffered_bytes(), 0);
+    }
 
     #[test]
     fn parses_error_locations() {

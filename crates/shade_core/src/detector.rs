@@ -1,10 +1,8 @@
-use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
 use bevy::math::Vec3;
 use bevy::prelude::{Res, ResMut};
 use parking_lot::Mutex;
-use uuid::Uuid;
 
 use crate::datatypes::Vector3;
 use crate::enums::UserInputType;
@@ -82,10 +80,15 @@ impl DetectorSignals {
     }
 }
 
-static SIGNALS: LazyLock<Mutex<HashMap<Uuid, Arc<DetectorSignals>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+#[derive(Default)]
+struct DetectorSlot(Arc<DetectorSignals>);
 
 pub fn signals(instance: &Instance) -> Arc<DetectorSignals> {
-    SIGNALS.lock().entry(instance.uuid()).or_default().clone()
+    instance.with_extra(|slot: &mut DetectorSlot| slot.0.clone())
+}
+
+pub fn existing_signals(instance: &Instance) -> Option<Arc<DetectorSignals>> {
+    instance.existing_extra(|slot: &mut DetectorSlot| slot.0.clone())
 }
 
 pub fn signal(instance: &Instance, name: &str) -> Option<GameBindableInput> {
@@ -96,8 +99,8 @@ pub fn signal(instance: &Instance, name: &str) -> Option<GameBindableInput> {
 }
 
 pub fn release(instance: &Instance) {
-    if let Some(signals) = SIGNALS.lock().remove(&instance.uuid()) {
-        signals.disconnect_all();
+    if let Some(slot) = instance.take_extra::<DetectorSlot>() {
+        slot.0.disconnect_all();
     }
 }
 
@@ -183,7 +186,7 @@ pub fn process_detectors(game: Res<ActiveGame>, capture: Res<InputCapture>, mut 
     }
     if state.scanned.is_none_or(|scanned| scanned.elapsed().as_secs_f32() >= DETECTOR_SCAN_SECONDS) {
         state.scanned = Some(std::time::Instant::now());
-        state.any = root.find_first_child_of_class("Workspace").is_some_and(|workspace| workspace.descendants().iter().any(|instance| instance.class_name() == "InputSinkDetector"));
+        state.any = root.find_first_child_of_class("Workspace").is_some_and(|workspace| !workspace.cached_matching("detectors", |instance| instance.class_name() == "InputSinkDetector").is_empty());
     }
     if !state.any && state.hovered.is_none() && state.drag.is_none() && state.pressed.iter().all(Option::is_none) {
         return;

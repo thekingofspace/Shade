@@ -4,7 +4,7 @@ use std::process::{Command, Stdio};
 
 use crossbeam_channel::Sender;
 use shade_core::environment::{Environment, EnvironmentKey, EnvironmentScope, KEY_DIRECTORY, KEY_FILE};
-use shade_core::layout::{SERVER_FOLDER, sanitize};
+use shade_core::layout::{SERVER_FOLDER, sanitize, sync_containers};
 use shade_core::net::NetworkRole;
 use shade_core::output::OutputSink;
 use shade_core::project::{
@@ -436,6 +436,45 @@ fn package(project: &Project, binaries: &Path, platform: Platform, game_name: &s
         }
     }
     std::fs::copy(project.file_path(), data.join(PROJECT_FILE)).map_err(|error| error.to_string())?;
+    let files = pack_files(project, server)?;
+    if server {
+        write_environment(project, &data, NetworkRole::Server, settings.include_environment_key)?;
+    } else {
+        write_environment(project, &data, NetworkRole::Client, true)?;
+    }
+    shade_core::pack::write_pack(&data.join(shade_core::pack::PACK_FILE), &files, key).map_err(|error| format!("Could not write the game data: {error}"))?;
+    Ok(folder)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    Client,
+    Server,
+    Both,
+}
+
+fn default_paths(project: &Project) -> Result<Vec<(String, Reach)>, String> {
+    let mut found = Vec::new();
+    let mut add = |tree: &shade_core::instance::Instance, fallback: Reach| {
+        for (container, base) in sync_containers(tree) {
+            let service = std::iter::once(container.clone()).chain(container.ancestors()).find(|instance| instance.is_service());
+            let reach = match service.as_ref().map(|service| service.class_name()) {
+                Some("ServerScriptService") => Reach::Server,
+                Some("LoadingService") => Reach::Client,
+                _ => fallback,
+            };
+            found.push((base, reach));
+        }
+    };
+    add(&project.load_shared().map_err(|error| format!("{SHARED_FILE}: {error}"))?, Reach::Both);
+    add(&project.load_server().map_err(|error| format!("{SERVER_FILE}: {error}"))?, Reach::Server);
+    for scene in project.scene_names() {
+        add(&project.load_scene(&scene, None).map_err(|error| format!("{scene}: {error}"))?, Reach::Client);
+    }
+    Ok(found)
+}
+
+fn pack_files(project: &Project, server: bool) -> Result<std::collections::BTreeMap<String, Vec<u8>>, String> {
     let mut files = std::collections::BTreeMap::new();
     if project.shared_path().exists() {
         files.insert(SHARED_FILE.to_string(), compiled_tree(&project.shared_path())?);
@@ -443,7 +482,12 @@ fn package(project: &Project, binaries: &Path, platform: Platform, game_name: &s
     collect_tree(&project.assets_dir(), ASSETS_DIR, &|_| false, &mut files)?;
     let scripts = project.scripts_dir();
     let server_scripts = scripts.join(SERVER_FOLDER);
-    let loading = LoadingSources::read(project);
+    let loading = if server { LoadingSources::default() } else { LoadingSources::read(project) };
+    let wanted = |reach: Reach| reach == Reach::Both || reach == if server { Reach::Server } else { Reach::Client };
+    let paths = default_paths(project)?;
+    let own: std::collections::BTreeSet<&str> = paths.iter().filter(|(_, reach)| wanted(*reach)).map(|(base, _)| base.as_str()).collect();
+    let foreign: Vec<PathBuf> = paths.iter().filter(|(base, reach)| !wanted(*reach) && !own.contains(base.as_str())).map(|(base, _)| project.resolve(base)).collect();
+    let excluded = |path: &Path| foreign.iter().any(|foreign| foreign == path) || (!server && path == server_scripts);
     if server {
         if project.server_path().exists() {
             files.insert(SERVER_FILE.to_string(), compiled_tree(&project.server_path())?);
@@ -451,21 +495,25 @@ fn package(project: &Project, binaries: &Path, platform: Platform, game_name: &s
         collect_scripts(
             &scripts,
             SCRIPTS_DIR,
-            &|path| path.parent() == Some(scripts.as_path()) && path.is_dir() && path != server_scripts && path.file_name().is_some_and(|name| name != "Shared"),
-            &LoadingSources::default(),
+            &|path| {
+                excluded(path)
+                    || (path.parent() == Some(scripts.as_path()) && path.is_dir() && path != server_scripts && path.file_name().is_some_and(|name| name != "Shared"))
+            },
+            &loading,
             &mut files,
         )?;
-        write_environment(project, &data, NetworkRole::Server, settings.include_environment_key)?;
     } else {
         for scene in project.scene_names() {
             let name = format!("{SCENES_DIR}/{scene}.{}", shade_core::project::SCENE_EXTENSION);
             files.insert(name, compiled_tree(&project.scene_path(&scene))?);
         }
-        collect_scripts(&scripts, SCRIPTS_DIR, &|path| path == server_scripts, &loading, &mut files)?;
-        write_environment(project, &data, NetworkRole::Client, true)?;
+        collect_scripts(&scripts, SCRIPTS_DIR, &excluded, &loading, &mut files)?;
     }
-    shade_core::pack::write_pack(&data.join(shade_core::pack::PACK_FILE), &files, key).map_err(|error| format!("Could not write the game data: {error}"))?;
-    Ok(folder)
+    let skip = |path: &Path| excluded(path) || (path.is_file() && path.extension().is_none_or(|extension| extension != "luau"));
+    for base in own {
+        collect_scripts(&project.resolve(base), base, &skip, &loading, &mut files)?;
+    }
+    Ok(files)
 }
 
 fn compile(project: &Project, engine_root: &Path, log: &OutputSink) -> Result<Vec<PathBuf>, String> {
@@ -581,4 +629,100 @@ function Hello(self, name: string): string
     std::fs::write(directory.join("Cargo.toml"), manifest).map_err(|error| error.to_string())?;
     std::fs::write(directory.join("src").join("lib.rs"), source).map_err(|error| error.to_string())?;
     Ok(directory)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shade_core::instance::{Instance, Variant, game};
+    use shade_core::layout::{apply_source_paths, execute_moves, plan_script_layout, template_map};
+
+    fn listing(root: &Path) -> Vec<String> {
+        let mut entries = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(directory) = stack.pop() {
+            for entry in std::fs::read_dir(&directory).unwrap().flatten() {
+                let path = entry.path();
+                let relative = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                if path.is_dir() {
+                    entries.push(format!("{relative}/"));
+                    stack.push(path);
+                } else {
+                    entries.push(relative);
+                }
+            }
+        }
+        entries.sort();
+        entries
+    }
+
+    fn add(class: &str, name: &str, parent: &Instance) -> Instance {
+        let instance = Instance::new(class).unwrap();
+        instance.set_name(name).unwrap();
+        instance.set_parent(Some(parent)).unwrap();
+        instance
+    }
+
+    fn service(tree: &Instance, class: &str, default_path: &str) -> Instance {
+        let service = game::get_service(tree, class).unwrap();
+        service.set_property("DefaultPath", Variant::String(default_path.to_string())).unwrap();
+        service
+    }
+
+    #[test]
+    fn packages_hold_only_what_the_game_needs() {
+        let root = std::env::temp_dir().join(format!("shade-package-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = Project::create(root.join("Game"), "Game").unwrap();
+        let scene = project.load_scene(project.start_scene(), None).unwrap();
+        let shared = project.load_shared().unwrap();
+        let server = project.load_server().unwrap();
+        add("Script", "Hello", &game::get_service(&scene, "Workspace").unwrap());
+        add("Script", "Client", &service(&scene, "GameScriptService", "src"));
+        add("ModuleScript", "Util", &service(&shared, "GameModuleService", "src/shared"));
+        let server_service = service(&server, "ServerScriptService", "src/server");
+        add("Script", "Boot", &server_service);
+        let secret = add("SyncFolder", "Secret", &server_service);
+        secret.set_property("DefaultPath", Variant::String(String::from("scripts/secret"))).unwrap();
+        add("Script", "Key", &secret);
+        let moves = plan_script_layout(&[(scene.clone(), project.start_scene()), (shared.clone(), project.start_scene()), (server.clone(), project.start_scene())]);
+        apply_source_paths(&moves);
+        assert!(execute_moves(&project, &moves, &template_map(&moves)).is_empty());
+        std::fs::write(project.resolve("src/notes.txt"), "not a script").unwrap();
+        project.write_scene(project.start_scene(), &scene).unwrap();
+        project.write_shared(&shared).unwrap();
+        project.write_server(&server).unwrap();
+
+        let client_files: Vec<String> = pack_files(&project, false).unwrap().into_keys().collect();
+        for expected in ["scripts/Main/Workspace/Hello.luau", "src/Client.script.luau", "src/shared/Util.luau", "scenes/Main.shadescene", "shared.shadeshared"] {
+            assert!(client_files.iter().any(|file| file == expected), "client pack is missing {expected}: {client_files:?}");
+        }
+        assert!(!client_files.iter().any(|file| file.starts_with("src/server/") || file.starts_with("scripts/secret/") || file == "src/notes.txt" || file == "server.shadeserver"), "{client_files:?}");
+        let server_files: Vec<String> = pack_files(&project, true).unwrap().into_keys().collect();
+        for expected in ["src/server/Boot.script.luau", "scripts/secret/Key.script.luau", "src/shared/Util.luau", "server.shadeserver", "shared.shadeshared"] {
+            assert!(server_files.iter().any(|file| file == expected), "server pack is missing {expected}: {server_files:?}");
+        }
+        assert!(!server_files.iter().any(|file| file == "src/Client.script.luau" || file.starts_with("scenes/") || file.starts_with("scripts/Main/")), "{server_files:?}");
+
+        let binaries = root.join("binaries");
+        std::fs::create_dir_all(&binaries).unwrap();
+        for file in ["game", "server", "libshade_game_library.so", "libshade_server_library.so"] {
+            std::fs::write(binaries.join(file), file).unwrap();
+        }
+        let key = shade_core::pack::random_key();
+        let data = |folder: &str| vec![format!("{folder}/"), format!("{folder}/data.shadepak"), format!("{folder}/project.shade")];
+        let host = ["host/", "host/ShadeHost.cs", "host/shade.h", "host/shade_host.mjs", "host/shade_host.py"].map(String::from);
+        let cases = [
+            (false, BuildMethod::Executable, [vec![String::from("Game")], data("game")].concat()),
+            (true, BuildMethod::Executable, [vec![String::from("GameServer")], data("server")].concat()),
+            (false, BuildMethod::SharedLibrary, [data("game"), host.to_vec(), vec![String::from("libGame.so")]].concat()),
+            (true, BuildMethod::SharedLibrary, [data("server"), host.to_vec(), vec![String::from("libGameServer.so")]].concat()),
+        ];
+        for (server, method, mut expected) in cases {
+            let folder = package(&project, &binaries, Platform::Linux, "Game", server, method, key).unwrap();
+            expected.sort();
+            assert_eq!(listing(&folder), expected, "server: {server}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

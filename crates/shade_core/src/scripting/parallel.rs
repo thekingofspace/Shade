@@ -488,7 +488,7 @@ struct Worker {
     lua: Lua,
     generation: u64,
     root: PathBuf,
-    compiled: HashMap<u64, Function>,
+    compiled: HashMap<u64, (std::sync::Weak<Template>, Function)>,
     deadline: Arc<AtomicU64>,
     started: Instant,
 }
@@ -537,9 +537,15 @@ fn new_worker(root: PathBuf, output: &OutputSink) -> mlua::Result<Worker> {
     Ok(Worker { lua, generation: GENERATION.load(Ordering::Acquire), root, compiled: HashMap::new(), deadline, started })
 }
 
-fn compile(worker: &mut Worker, template: &Template) -> mlua::Result<Function> {
-    if let Some(function) = worker.compiled.get(&template.id) {
+const COMPILED_PRUNE: usize = 32;
+
+fn compile(worker: &mut Worker, template: &Arc<Template>) -> mlua::Result<Function> {
+    if let Some((_, function)) = worker.compiled.get(&template.id) {
         return Ok(function.clone());
+    }
+    if worker.compiled.len() >= COMPILED_PRUNE {
+        worker.compiled.retain(|_, (template, _)| template.strong_count() > 0);
+        crate::memory::shrink_map(&mut worker.compiled);
     }
     let lua = &worker.lua;
     let values = lua.create_table()?;
@@ -567,7 +573,7 @@ fn compile(worker: &mut Worker, template: &Template) -> mlua::Result<Function> {
         Ok(super::messaging_api::post_serial(&topic, plain))
     })?)?;
     let function: Function = lua.load(template.chunk.as_str()).set_name(format!("=SubscribeAsync({})", template.topic)).call((values, require, messaging))?;
-    worker.compiled.insert(template.id, function.clone());
+    worker.compiled.insert(template.id, (Arc::downgrade(template), function.clone()));
     Ok(function)
 }
 

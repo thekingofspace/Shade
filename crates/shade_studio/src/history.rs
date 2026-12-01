@@ -4,6 +4,10 @@ use shade_core::instance::{Instance, Variant};
 use shade_core::shading::parameters::{ShaderParameter, edit_shader_data};
 
 const LIMIT: usize = 200;
+const BYTE_BUDGET: usize = 192 * 1024 * 1024;
+const INSTANCE_WEIGHT: usize = 2048;
+const EDIT_OVERHEAD: usize = 128;
+const WEIGHT_SCAN_LIMIT: usize = 1_000_000;
 const MERGE_WINDOW: Duration = Duration::from_millis(600);
 
 pub enum Edit {
@@ -32,6 +36,16 @@ impl Edit {
             Self::ShaderTexture { instance, name, .. } => format!("shader texture {name} of {}", instance.name()),
             Self::Group { label, .. } => label.clone(),
         }
+    }
+
+    fn weight(&self) -> usize {
+        EDIT_OVERHEAD
+            + match self {
+                Self::Parent { instance, from, to } if from.is_none() || to.is_none() => instance.subtree_size(WEIGHT_SCAN_LIMIT) * INSTANCE_WEIGHT,
+                Self::Parent { .. } | Self::Property { .. } | Self::Attribute { .. } | Self::Tag { .. } | Self::ShaderParameter { .. } | Self::ShaderTexture { .. } => 0,
+                Self::ScriptFile { before, after, .. } => before.len() + after.len(),
+                Self::Group { edits, .. } => edits.iter().map(Edit::weight).sum(),
+            }
     }
 
     fn attachments(&self, forward: bool, found: &mut Vec<(Instance, bool)>) {
@@ -120,9 +134,10 @@ impl Edit {
 
 #[derive(Default)]
 pub struct History {
-    undo: Vec<Edit>,
-    redo: Vec<Edit>,
+    undo: std::collections::VecDeque<(Edit, usize)>,
+    redo: Vec<(Edit, usize)>,
     last_record: Option<Instant>,
+    bytes: usize,
 }
 
 impl History {
@@ -131,32 +146,47 @@ impl History {
         self.last_record = Some(Instant::now());
         if recent
             && let Edit::Attribute { instance, name, to, .. } = &edit
-            && let Some(Edit::Attribute { instance: last_instance, name: last_name, to: last_to, from }) = self.undo.last_mut()
+            && let Some((Edit::Attribute { instance: last_instance, name: last_name, to: last_to, from }, _)) = self.undo.back_mut()
             && last_instance == instance
             && last_name == name
             && from.is_some() == to.is_some()
         {
             *last_to = to.clone();
-            self.redo.clear();
+            self.clear_redo();
             return;
         }
         if recent
             && let Edit::ShaderParameter { instance, name, to, .. } = &edit
-            && let Some(Edit::ShaderParameter { instance: last_instance, name: last_name, to: last_to, from }) = self.undo.last_mut()
+            && let Some((Edit::ShaderParameter { instance: last_instance, name: last_name, to: last_to, from }, _)) = self.undo.back_mut()
             && last_instance == instance
             && last_name == name
             && from.is_some() == to.is_some()
         {
             *last_to = *to;
-            self.redo.clear();
+            self.clear_redo();
             return;
         }
-        self.undo.push(edit);
-        if self.undo.len() > LIMIT {
-            self.undo.remove(0);
-        }
-        self.redo.clear();
+        self.clear_redo();
+        let weight = edit.weight();
+        self.bytes += weight;
+        self.undo.push_back((edit, weight));
+        self.trim();
     }
+
+    fn clear_redo(&mut self) {
+        for (_, weight) in self.redo.drain(..) {
+            self.bytes -= weight;
+        }
+    }
+
+    fn trim(&mut self) {
+        while self.undo.len() > 1 && (self.undo.len() > LIMIT || self.bytes > BYTE_BUDGET) {
+            if let Some((_, weight)) = self.undo.pop_front() {
+                self.bytes -= weight;
+            }
+        }
+    }
+
 
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
@@ -167,25 +197,27 @@ impl History {
     }
 
     pub fn undo(&mut self) -> Option<(Result<String, String>, Vec<(Instance, bool)>)> {
-        let edit = self.undo.pop()?;
+        let (edit, weight) = self.undo.pop_back()?;
         let result = edit.apply(false).map(|_| format!("Undid {}", edit.describe()));
         let mut attachments = Vec::new();
         edit.attachments(false, &mut attachments);
-        self.redo.push(edit);
+        self.redo.push((edit, weight));
         Some((result, attachments))
     }
 
     pub fn redo(&mut self) -> Option<(Result<String, String>, Vec<(Instance, bool)>)> {
-        let edit = self.redo.pop()?;
+        let (edit, weight) = self.redo.pop()?;
         let result = edit.apply(true).map(|_| format!("Redid {}", edit.describe()));
         let mut attachments = Vec::new();
         edit.attachments(true, &mut attachments);
-        self.undo.push(edit);
+        self.undo.push_back((edit, weight));
+        self.trim();
         Some((result, attachments))
     }
 
     pub fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();
+        self.bytes = 0;
     }
 }

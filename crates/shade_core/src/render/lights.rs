@@ -128,10 +128,10 @@ fn collect(game: &Instance) -> Vec<(Light, BasePart)> {
         return Vec::new();
     };
     workspace
-        .descendants()
-        .into_iter()
+        .cached_matching("lights", |instance| Light::cast(instance).is_some())
+        .iter()
         .filter_map(|instance| {
-            let light = Light::cast(&instance)?;
+            let light = Light::cast(instance)?;
             let part = instance.parent().and_then(|parent| BasePart::cast(&parent))?;
             Some((light, part))
         })

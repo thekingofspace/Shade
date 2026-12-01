@@ -6,7 +6,6 @@ use bevy::input::keyboard::KeyboardInput;
 use bevy::math::{Affine2, Vec2};
 use bevy::prelude::{MessageReader, Res, ResMut};
 use parking_lot::{Mutex, RwLock};
-use uuid::Uuid;
 
 use super::layout::{LayoutNode, LayoutTree, draw_order};
 use crate::enums::{KeyCode, ScrollingDirection, UserInputType};
@@ -302,10 +301,15 @@ impl SinkSignals {
     }
 }
 
-static SIGNALS: LazyLock<Mutex<HashMap<Uuid, std::sync::Arc<SinkSignals>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+#[derive(Default)]
+struct SinkSlot(std::sync::Arc<SinkSignals>);
 
 pub fn sink_signals(instance: &Instance) -> std::sync::Arc<SinkSignals> {
-    SIGNALS.lock().entry(instance.uuid()).or_default().clone()
+    instance.with_extra(|slot: &mut SinkSlot| slot.0.clone())
+}
+
+pub fn existing_sink_signals(instance: &Instance) -> Option<std::sync::Arc<SinkSignals>> {
+    instance.existing_extra(|slot: &mut SinkSlot| slot.0.clone())
 }
 
 pub fn sink_signal(instance: &Instance, name: &str) -> Option<GameBindableInput> {
@@ -316,8 +320,8 @@ pub fn sink_signal(instance: &Instance, name: &str) -> Option<GameBindableInput>
 }
 
 pub fn release(instance: &Instance) {
-    if let Some(signals) = SIGNALS.lock().remove(&instance.uuid()) {
-        signals.disconnect_all();
+    if let Some(slot) = instance.take_extra::<SinkSlot>() {
+        slot.0.disconnect_all();
     }
     let mut state = STATE.lock();
     if state.focused.as_ref() == Some(instance) {
@@ -471,24 +475,25 @@ pub struct Flags {
     pub wheel: bool,
 }
 
-static WIDGET_STATES: LazyLock<Mutex<HashMap<usize, InputState>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+#[derive(Default)]
+struct WidgetInput(InputState);
 
 pub fn process_widget_input(widget: &Instance, point: Option<Vec2>, messages: Vec<InputMessage>, typed: String) -> (Vec<GuiEvent>, Flags) {
-    let mut states = WIDGET_STATES.lock();
-    let state = states.entry(widget.ptr_id()).or_default();
     let position = point.unwrap_or(Vec2::splat(-1.0e6));
     let hits = point.map(|point| widget_hits_at(widget, point)).unwrap_or_default();
-    let (_, events, flags) = run_input(state, hits, position, messages, typed, false);
+    let mut state = widget.take_extra::<WidgetInput>().unwrap_or_default();
+    let (_, events, flags) = run_input(&mut state.0, hits, position, messages, typed, false);
+    widget.with_extra(|slot: &mut WidgetInput| *slot = state);
     (events, flags)
 }
 
 pub fn widget_focused(widget: &Instance) -> bool {
-    WIDGET_STATES.lock().get(&widget.ptr_id()).is_some_and(|state| state.focused.is_some())
+    widget.existing_extra(|state: &mut WidgetInput| state.0.focused.is_some()).unwrap_or(false)
 }
 
 pub fn forget_widget(widget: &Instance) {
-    if let Some(mut state) = WIDGET_STATES.lock().remove(&widget.ptr_id()) {
-        reset(&mut state);
+    if let Some(mut state) = widget.take_extra::<WidgetInput>() {
+        reset(&mut state.0);
     }
 }
 

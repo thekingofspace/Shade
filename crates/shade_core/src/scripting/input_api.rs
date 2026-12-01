@@ -374,7 +374,9 @@ fn vector3_args(value: Vec3) -> SignalArgs {
 
 pub fn fire_detector(event: crate::detector::DetectorEvent) {
     use crate::detector::DetectorEventKind;
-    let signals = crate::detector::signals(&event.detector);
+    let Some(signals) = crate::detector::existing_signals(&event.detector) else {
+        return;
+    };
     let (signal, args) = match &event.kind {
         DetectorEventKind::HoverEnter => (&signals.hover_enter, SignalArgs::Variants(Vec::new())),
         DetectorEventKind::HoverLeave => (&signals.hover_leave, SignalArgs::Variants(Vec::new())),
@@ -391,7 +393,9 @@ pub fn fire_detector(event: crate::detector::DetectorEvent) {
 
 pub fn fire_gui(event: crate::gui::input::GuiEvent) {
     use crate::gui::input::GuiEventKind;
-    let signals = crate::gui::input::sink_signals(&event.sink);
+    let Some(signals) = crate::gui::input::existing_sink_signals(&event.sink) else {
+        return;
+    };
     let position = event.position;
     let point = SignalArgs::Variants(vec![crate::instance::Variant::Number(position.x as f64), crate::instance::Variant::Number(position.y as f64)]);
     let with_delta = |delta: Vec2| {

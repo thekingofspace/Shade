@@ -16,6 +16,17 @@ enum Handler {
     Resume { thread: Thread, scheduler: Scheduler },
 }
 
+impl Handler {
+    fn live(&self) -> bool {
+        match self {
+            Self::Native(_) => true,
+            Self::Lua { scheduler, .. } | Self::Resume { scheduler, .. } => !scheduler.is_closed(),
+        }
+    }
+}
+
+const PRUNE_FLOOR: usize = 16;
+
 struct Slot {
     key: u64,
     id: Option<String>,
@@ -27,6 +38,15 @@ struct Slot {
 struct SignalState {
     next_key: u64,
     slots: Vec<Slot>,
+    prune_at: usize,
+}
+
+impl SignalState {
+    fn prune(&mut self) {
+        self.slots.retain(|slot| slot.handler.live());
+        self.prune_at = (self.slots.len() * 2).max(PRUNE_FLOOR);
+        crate::memory::shrink_vec(&mut self.slots);
+    }
 }
 
 struct SignalInner {
@@ -83,6 +103,10 @@ impl GameBindableInput {
         self.0.name
     }
 
+    pub fn handle_count(&self) -> usize {
+        Arc::strong_count(&self.0)
+    }
+
     pub fn same_as(&self, other: &GameBindableInput) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
@@ -91,6 +115,9 @@ impl GameBindableInput {
         let mut state = self.0.state.lock();
         if let Some(id) = &id {
             state.slots.retain(|slot| slot.id.as_ref() != Some(id));
+        }
+        if state.slots.len() >= state.prune_at {
+            state.prune();
         }
         let key = state.next_key;
         state.next_key += 1;
@@ -135,19 +162,26 @@ impl GameBindableInput {
     }
 
     pub fn has_bindings(&self) -> bool {
-        !self.0.state.lock().slots.is_empty()
+        self.0.state.lock().slots.iter().any(|slot| slot.handler.live())
     }
 
     pub fn binding_count(&self) -> usize {
-        self.0.state.lock().slots.len()
+        self.0.state.lock().slots.iter().filter(|slot| slot.handler.live()).count()
     }
 
     pub fn disconnect_all(&self) {
-        self.0.state.lock().slots.clear();
+        let slots = std::mem::take(&mut self.0.state.lock().slots);
+        drop(slots);
     }
 
     pub fn disconnect_scripts(&self) {
-        self.0.state.lock().slots.retain(|slot| matches!(slot.handler, Handler::Native(_)));
+        let removed: Vec<Slot> = {
+            let mut state = self.0.state.lock();
+            let (native, scripts) = std::mem::take(&mut state.slots).into_iter().partition(|slot| matches!(slot.handler, Handler::Native(_)));
+            state.slots = native;
+            scripts
+        };
+        drop(removed);
     }
 
     pub fn fire(&self, args: Vec<Variant>) {
@@ -162,13 +196,21 @@ impl GameBindableInput {
 fn take_handlers(signal: &SignalInner, only: Option<u64>) -> Vec<Handler> {
     let mut state = signal.state.lock();
     let mut handlers = Vec::new();
+    let mut dead = 0;
     state.slots.retain(|slot| {
+        if !slot.handler.live() {
+            dead += 1;
+            return false;
+        }
         let selected = only.is_none_or(|key| key == slot.key);
         if selected {
             handlers.push(slot.handler.clone());
         }
         !(selected && slot.once)
     });
+    if dead > 0 {
+        crate::memory::shrink_vec(&mut state.slots);
+    }
     handlers
 }
 
@@ -197,7 +239,11 @@ impl Binding {
 
     pub fn destroy(&self) {
         if let Some(signal) = self.signal.upgrade() {
-            signal.state.lock().slots.retain(|slot| slot.key != self.key);
+            let removed = {
+                let mut state = signal.state.lock();
+                state.slots.iter().position(|slot| slot.key == self.key).map(|index| state.slots.remove(index))
+            };
+            drop(removed);
         }
     }
 
@@ -205,5 +251,38 @@ impl Binding {
         if let Some(signal) = self.signal.upgrade() {
             dispatch(&signal, args, Some(self.key));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::output::OutputSink;
+
+    #[test]
+    fn handlers_of_closed_runtimes_are_dropped() {
+        let lua = mlua::Lua::new();
+        let scheduler = Scheduler::new(OutputSink::new());
+        let signal = GameBindableInput::new("Test");
+        for index in 0..100 {
+            signal.bind_lua(format!("handler{index}"), lua.create_function(|_, ()| Ok(())).unwrap(), scheduler.clone());
+        }
+        let native = signal.bind_native(None, |_| {});
+        assert_eq!(signal.binding_count(), 101);
+        scheduler.close();
+        assert_eq!(signal.binding_count(), 1);
+        signal.fire(Vec::new());
+        assert_eq!(scheduler.pending_work(), 0, "a closed scheduler takes no work");
+        assert_eq!(signal.0.state.lock().slots.len(), 1, "dead handlers are removed when the signal fires");
+        assert!(native.is_connected());
+        for round in 0..30 {
+            let runtime = Scheduler::new(OutputSink::new());
+            for index in 0..10 {
+                signal.bind_lua(format!("round{round}_{index}"), lua.create_function(|_, ()| Ok(())).unwrap(), runtime.clone());
+            }
+            runtime.close();
+        }
+        assert!(signal.0.state.lock().slots.len() < 140, "binding prunes dead handlers as the list grows");
+        assert_eq!(signal.binding_count(), 1);
     }
 }

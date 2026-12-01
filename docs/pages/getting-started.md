@@ -4,7 +4,45 @@ This page shows how to install Shade Studio (or build it from source), open a pr
 
 ## Install
 
-Run one command. It downloads the latest release from [GitHub](https://github.com/thekingofspace/Shade/releases), plus the engine source at the same version (with git when it is installed; Studio compiles games from it), and adds Shade Studio to your desktop and app menu.
+The Shade installer downloads the latest release from [GitHub](https://github.com/thekingofspace/Shade/releases), checks it, installs Shade Studio, the player, the server and the engine source at the same version (Studio compiles games from it), and adds shortcuts.
+
+### With the installer
+
+Download the installer for your system. These links always point to the latest release.
+
+| System | Download |
+| --- | --- |
+| Linux | [shade-installer-linux-x64](https://github.com/thekingofspace/Shade/releases/latest/download/shade-installer-linux-x64) |
+| Windows | [shade-installer-windows-x64.exe](https://github.com/thekingofspace/Shade/releases/latest/download/shade-installer-windows-x64.exe) |
+
+On Linux, make it executable and run it:
+
+```bash
+chmod +x shade-installer-linux-x64
+./shade-installer-linux-x64
+```
+
+On Windows, run the `.exe`. It isn't signed, so SmartScreen may warn about it: choose **More info > Run anyway**.
+
+The installer window shows:
+
+- **Latest release**: the newest version on GitHub, with its release notes.
+- **Install folder**: where Shade goes. Type a path or press **Browse…**. **Default** goes back to `~/.local/share/shade` (Linux) or `%LOCALAPPDATA%\Shade` (Windows). Below the field the installer says what is in the folder:
+  - a new or empty folder is fine;
+  - a folder with Shade in it shows the installed version, and the button becomes **Update to …** or **Reinstall …**;
+  - a folder with other files in it needs **Install into this folder anyway** ticked first, or **Use a Shade subfolder**;
+  - a folder that already has a `bin` or `source` folder of its own, a file, or a folder you can't write to is refused.
+- **Shortcuts**: **Desktop**, **App menu** (Linux) or **Start menu** (Windows), and on Linux the `shade-studio` terminal command.
+
+**Install** downloads the archive for your system, checks its SHA-256 against the release's `SHA256SUMS`, puts the programs in `<folder>/bin` and the engine source in `<folder>/source` (with git when it is installed, otherwise the release's source archive), adds the shortcuts and records the version. A progress bar shows each step, and **Details** lists them. **Launch Studio** opens Studio when it's done.
+
+If Shade is already installed somewhere else and you choose another folder, the installer asks whether to **move** it (install into the new folder, then remove the old one, keeping the engine's build cache) or **keep** it and install a second copy. Either way the shortcuts point to the new folder, and the installer remembers it for next time.
+
+When a newer installer than the one you are running is out, the window says so and links to it.
+
+### With a script
+
+The scripts do the same without a window, into the default folder.
 
 On Linux, in a terminal:
 
@@ -20,33 +58,49 @@ irm https://raw.githubusercontent.com/thekingofspace/Shade/master/install/instal
 
 On Linux, Shade Studio appears in the app menu and on the desktop, and the `shade-studio` command opens it from a terminal. On Windows, it appears in the Start menu and on the desktop. To pin it to the dock, taskbar or Start, right-click it there and choose pin.
 
+### Installer command line
+
+`shade_installer` (the installer, also copied into `<folder>/bin`) runs without a window when given one of `--install`, `--update`, `--uninstall` or `--check`:
+
+| Option | What it does |
+| --- | --- |
+| `--dir <folder>` | The install folder. Default: the folder the installer last installed to, else the default folder. Without a mode, opens the window with this folder filled in. |
+| `--install` | Installs the latest release into the folder, or updates it. |
+| `--update` | Updates an existing install when a newer release exists. Shortcuts are left as they are. |
+| `--uninstall` | Removes the install and its shortcuts. |
+| `--check` | Prints the latest release and the version installed in the folder. |
+| `--no-desktop`, `--no-menu`, `--no-command` | Skip the desktop shortcut, the app or Start menu shortcut, or the `shade-studio` command. |
+| `--keep-old` | When installing into a new folder, keep the previous install instead of moving it. |
+| `--force` | Reinstall even when the installed version is current. |
+| `--yes` | Install into a folder that has other files in it. |
+| `--launch` | Open Shade Studio afterwards. |
+
 ### Update
 
-Close Shade Studio and run the same command again. It replaces the programs and the engine source with the latest release and keeps your projects and settings.
+- **In Studio**: an installed Studio checks GitHub on startup and tells you when a newer Shade is out. Nothing is downloaded until you choose **Update**; then Studio installs it in the background and asks you to restart. **Help > Check for Updates…** checks right away. See [Updates](studio.md#updates).
+- **With the installer**: run it and press **Update to …**, or run `shade_installer --update`.
+- **With a script**: run the same command again.
 
-On Linux:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/thekingofspace/Shade/master/install/install.sh | sh
-```
-
-On Windows:
-
-```powershell
-irm https://raw.githubusercontent.com/thekingofspace/Shade/master/install/install.ps1 | iex
-```
+Updates replace the programs and the engine source and keep your projects and settings. Studio can stay open while the installer updates it; restart it to load the new version.
 
 ### Where it goes
 
 | | Linux | Windows |
 | --- | --- | --- |
-| Programs | `~/.local/share/shade/bin` | `%LOCALAPPDATA%\Shade\bin` |
-| Engine source | `~/.local/share/shade/source` | `%LOCALAPPDATA%\Shade\source` |
-| Shortcuts | `~/.local/share/applications/shade-studio.desktop`, the desktop | Start menu, the desktop |
+| Install folder (default) | `~/.local/share/shade` | `%LOCALAPPDATA%\Shade` |
+| Programs | `<folder>/bin` | `<folder>\bin` |
+| Engine source | `<folder>/source` | `<folder>\source` |
+| Installed version | `<folder>/version`, `<folder>/install.json` | the same |
+| Shortcuts | `~/.local/share/applications/shade-studio.desktop`, the desktop, `~/.local/bin/shade-studio` | Start menu, the desktop (`Shade Studio.lnk`) |
+| The folder the installer remembers | `~/.config/shade-installer/install.json` | `%APPDATA%\ShadeInstaller\install.json` |
+
+Downloads are unpacked in `<folder>/.staging` and replaced files wait in `<folder>/.trash`; both are removed when the install or update finishes (on Windows, files of a program that is still running are removed the next time Studio or the installer starts).
 
 ### Uninstall
 
-On Linux:
+Run the installer, pick the install folder and press **Uninstall…**, or run `shade_installer --uninstall --dir <folder>`. It removes the programs, the engine source and the shortcuts that point to that folder.
+
+Without the installer, on Linux:
 
 ```bash
 rm -rf ~/.local/share/shade ~/.local/bin/shade-studio ~/.local/share/applications/shade-studio.desktop ~/.local/share/icons/hicolor/256x256/apps/shade-studio.png "$(xdg-user-dir DESKTOP 2>/dev/null || echo ~/Desktop)/shade-studio.desktop"
@@ -59,6 +113,19 @@ Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Shade", "$([Environment]::GetFold
 ```
 
 Projects and Studio's settings are not removed.
+
+### Testing the installer and updates
+
+Every location can be overridden with an environment variable, so installs and updates can be tried without touching a real install:
+
+| Variable | Overrides |
+| --- | --- |
+| `SHADE_INSTALL_DIR` | The default install folder. |
+| `SHADE_INSTALLER_CONFIG` | The folder of the installer's own `install.json`. |
+| `SHADE_DESKTOP_DIR`, `SHADE_MENU_DIR` | Where desktop and app/Start menu shortcuts go. A desktop folder set this way is created if missing. |
+| `SHADE_ICONS_DIR`, `SHADE_COMMAND_DIR` | Linux: the icon folder and the folder of the `shade-studio` link. |
+| `SHADE_UPDATE_API`, `SHADE_UPDATE_WEB`, `SHADE_UPDATE_REPO` | The GitHub API base (`https://api.github.com`), the web base used for the source (`https://github.com`) and the repository (`thekingofspace/Shade`). Point them at a local server that serves `repos/<repo>/releases/latest` to test a fake release. |
+| `SHADE_UPDATE_NO_GIT` | Fetch the engine source as an archive even when git is installed. |
 
 ## Build from source
 
@@ -133,13 +200,12 @@ MyGame/
   scenes/Main.shadescene
   shared.shadeshared
   assets/
-  scripts/
   extensions/
   .vscode/settings.json
   types.d.luau
 ```
 
-Studio adds `sourcemap.json` and `fills.lsp` a moment after the project opens. [Project files](project-files.md) explains each file.
+`scripts/` appears with the first script that has no `DefaultPath`. Studio adds `sourcemap.json` and `fills.lsp` a moment after the project opens. [Project files](project-files.md) explains each file.
 
 ## The Studio window
 

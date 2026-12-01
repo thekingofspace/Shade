@@ -9,12 +9,17 @@ pub mod voxels;
 pub mod water;
 pub mod hooks;
 pub mod queries;
+pub mod ray_queries;
 pub mod popups;
 mod voxel_shaders;
 pub mod blades;
 pub mod editable_images;
 mod blade_shaders;
+pub mod batches;
+pub mod nanite;
+pub mod nanite_shapes;
 pub mod parts;
+pub mod preload;
 pub mod shad;
 pub mod shadow_dither;
 pub mod display;
@@ -119,7 +124,7 @@ impl Plugin for ShadeCorePlugin {
             .init_resource::<hooks::CameraOffset>()
             .init_resource::<hooks::GameCameraRig>()
             .init_resource::<display::DisplayControl>()
-            .add_plugins((crate::physics::ShadePhysicsPlugin, environment::EnvironmentPlugin, shad::ShadPlugin, medium::MediumPlugin, voxels::VoxelPlugin, blades::BladePlugin, shadow_dither::ShadowDitherPlugin, highlight::HighlightPlugin, water::WaterPlugin, queries::AreaQueryPlugin, popups::PopupPlugin))
+            .add_plugins((crate::physics::ShadePhysicsPlugin, environment::EnvironmentPlugin, shad::ShadPlugin, medium::MediumPlugin, voxels::VoxelPlugin, blades::BladePlugin, shadow_dither::ShadowDitherPlugin, highlight::HighlightPlugin, water::WaterPlugin, queries::AreaQueryPlugin, ray_queries::RayQueryPlugin, popups::PopupPlugin))
             .insert_resource(ClearColor(Color::srgb(0.09, 0.09, 0.10)))
             .add_systems(Startup, spawn_render_world)
             .add_systems(
@@ -151,13 +156,13 @@ impl Plugin for ShadeCorePlugin {
                         environment::gather_environment,
                         shad::poll_shader_graphs,
                         viewport_frames::prepare_viewport_frames,
-                        parts::render_parts,
+                        (nanite::evaluate_nanite, parts::render_parts).chain(),
                         medium::render_media,
                         voxels::render_voxels,
                         voxels::stamp_shores,
                         blades::render_blades,
                         editable_images::sync_editable_images,
-                        (gui_world::prepare_world_gui, popups::sync_popups, gui::render_gui).chain(),
+                        (gui_world::prepare_world_gui, popups::sync_popups, gui::render_gui, preload::prepare_preloads).chain(),
                         highlight::render_highlights,
                         lights::render_lights,
                         environment::apply_atmosphere,
@@ -168,7 +173,7 @@ impl Plugin for ShadeCorePlugin {
                         exit_when_requested,
                     )
                         .chain(),
-                    (display::measure_frame_rate, display::apply_anti_aliasing, display::apply_window_settings, display::apply_window_look, display::apply_render_scale, hooks::follow_game_views, hooks::request_frame_captures, queries::dispatch_queries, display::open_window_when_requested),
+                    (display::measure_frame_rate, display::apply_anti_aliasing, display::apply_window_settings, display::apply_window_look, display::apply_render_scale, hooks::follow_game_views, hooks::request_frame_captures, queries::dispatch_queries, display::open_window_when_requested, publish_memory_gauges, release_idle_meshes, ray_queries::dispatch_ray_batches),
                 )
                     .chain(),
             )
@@ -281,6 +286,45 @@ fn step_sounds(
     }
     let root = project.as_ref().map(|project| project.vfs.root().to_path_buf());
     crate::sound::step(game.0.as_ref(), &popups, root.as_deref(), listener, time.delta_secs());
+}
+
+#[allow(clippy::too_many_arguments)]
+fn publish_memory_gauges(
+    time: Res<Time>,
+    mut elapsed: Local<f32>,
+    visuals: Query<(), With<parts::PartVisual>>,
+    bodies: Query<(), With<crate::physics::AssemblyBody>>,
+    materials: Res<Assets<shadow_dither::PartMaterial>>,
+    meshes: Res<Assets<Mesh>>,
+    images: Res<Assets<Image>>,
+    textures: Res<textures::TextureCache>,
+    gui: Res<gui::GuiRenderer>,
+) {
+    *elapsed += time.delta_secs();
+    if *elapsed < 0.5 {
+        return;
+    }
+    *elapsed = 0.0;
+    use crate::memory::{Gauge, set_gauge};
+    set_gauge(Gauge::PartVisuals, visuals.iter().count());
+    set_gauge(Gauge::PhysicsBodies, bodies.iter().count());
+    set_gauge(Gauge::PartMaterials, materials.len());
+    set_gauge(Gauge::GpuMeshes, meshes.len());
+    set_gauge(Gauge::GpuImages, images.len());
+    set_gauge(Gauge::Textures, textures.resident());
+    set_gauge(Gauge::GuiElements, gui.element_count());
+}
+
+fn release_idle_meshes(time: Res<Time>, mut elapsed: Local<f32>, game: Res<ActiveGame>) {
+    *elapsed += time.delta_secs();
+    if *elapsed < 2.0 {
+        return;
+    }
+    *elapsed = 0.0;
+    let mut games = crate::memory::tracked_games();
+    games.extend(game.0.clone());
+    let in_use = crate::memory::meshes_in_use(&games);
+    crate::mesh::release_idle_holds(&in_use);
 }
 
 fn sync_camera(game: Res<ActiveGame>, offset: Res<hooks::CameraOffset>, mut rig: ResMut<hooks::GameCameraRig>, mut cameras: Query<(&mut Transform, &mut Projection), With<GameCamera>>) {

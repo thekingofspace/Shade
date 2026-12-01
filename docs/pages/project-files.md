@@ -13,7 +13,7 @@ MyGame/
   server.shadeserver       the Server tree (ServerScriptService)
   environment.shadeenv     encrypted environment values
   assets/                  textures, meshes, sounds, shaders, models
-  scripts/
+  scripts/                 scripts without a DefaultPath, created on demand
     Main/                  client scripts of the Main scene
     Shared/                modules in GameModuleService
     Server/                server scripts
@@ -27,7 +27,7 @@ MyGame/
   build/                   compiled games
 ```
 
-Studio creates `assets/`, `scripts/`, `scenes/` and `extensions/` when it opens a project, if they are missing. `server.shadeserver` appears on the first save. `environment.shadeenv` appears when you add the first environment value. `plugins/` is only read if you create it; see [Studio plugins](plugins.md). `build/` appears after the first compile.
+Studio creates `assets/`, `scenes/` and `extensions/` when it opens a project, if they are missing. `scripts/` and its subfolders only appear when a script without a `DefaultPath` gets its file, and Studio removes a script folder again once moving or deleting scripts leaves it empty. `server.shadeserver` appears on the first save. `environment.shadeenv` appears when you add the first environment value. `plugins/` is only read if you create it; see [Studio plugins](plugins.md). `build/` appears after the first compile.
 
 ## project.shade
 
@@ -246,7 +246,7 @@ These folders sync both ways while you edit:
 - A nested SyncFolder with its own `DefaultPath` is scanned on its own.
 - Sync is off during Play.
 
-Compile only packs `assets/` and `scripts/` into a build. Keep `DefaultPath` folders inside `scripts/`, for example `scripts/src`, or compiled games will not find those files.
+Compile packs the `.luau` files of every `DefaultPath` folder into the builds that run those scripts: client folders into the game, ServerScriptService folders into the server, GameModuleService folders into both.
 
 ## sourcemap.json and fills.lsp
 

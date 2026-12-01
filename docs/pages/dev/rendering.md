@@ -146,7 +146,30 @@ Render systems mostly read. When they write back to an instance, they use `updat
 | --- | --- |
 | `Workspace` | `Visible` |
 | `RenderedStorage` | `CachedHidden`: entities exist but are hidden, so moving an instance into `Workspace` shows it at once. |
-| anything else | `NotRendered` |
+| anything else | `NotRendered` (including `GameStorage`) |
+
+### Preloading
+
+`preload::prepare_preloads` (`render/preload.rs`, after `render_gui`) runs `crate::preload::scan` over the active game's `RenderedStorage` and over every other RenderedStorage a script has used the preload API on. `scan` walks the storage subtree plus the targets added with `RenderedStorage:Preload`, and for each item:
+
+- pins CPU data in `crate::preload` (`PinSet`): `MeshData` for MeshParts and mesh assets, whole `ModelData` for `.fbx` targets, decoded `Pcm` for sounds, and warms the part's mesh collider once (`physics::warm_mesh_collider`). The pin set is rebuilt each frame, so an item that leaves RenderedStorage releases its pins on the next frame;
+- asks the `Preparer` (`Drawn`) for GPU readiness: `PartRenderer::prepare_part` (model mesh, `TextureId`, material and `Texture` maps, tiled mesh for the part's scale, material and Shadable shaders), GUI images as `TextureKey::Ui`, `GuiFonts::prepare` for custom fonts, compiled shaders and their textures. Calling the caches each frame keeps their entries from being evicted.
+
+Readiness comes from `TextureCache::misses`/`failures` (a `get` that returned `None` while loading or after a failure), `ModelMeshes`/`TiledMeshes` entries, `ShaderLibrary::error_for` and `mesh::failure`. `preload::publish` stores the counts and wakes `WaitForPreload` waiters and `PreloadAsync` batches.
+
+`PreloadAsync(items, callback?, timeout?)` adds every item as a pinned target (`preload::add`) and registers one `Batch` (`preload::wait_batch`). Each `publish` checks the batch's items against the fresh target states: an item that turned `Ready` or `Failed` queues its callback as a `Pending::call` on the caller's `SchedulerRemote`, and when every item is done the caller's resume is queued after those callbacks, guarded like other waits. Items already settled at registration are handled the same way, so callbacks always run before `PreloadAsync` returns. A timeout is a `schedule_callback` that calls `preload::expire_batch`, which fails the unfinished items and resumes the caller with `false`.
+
+### Residency
+
+Assets stay loaded only while something drawn, something in RenderedStorage or a preload target uses them:
+
+- `TextureCache` evicts entries 600 frames after their last `get`, `ModelMeshes`/`TiledMeshes` after 900 frames, custom fonts (`GuiFonts::sweep`) after 1200 frames. Shared part materials (`LookMaterials`) are reference counted.
+- GUI images of hidden objects (`Visible = false` on the object or an ancestor, tracked by `SyncContext::hidden`) are not fetched, and their `ImageNode` is reset so it drops its handle.
+- `mesh::hold_mesh` keeps a MeshPart's `MeshData` for colliders and raycasts. `render::release_idle_meshes` (every 2 s) collects the mesh ids used under the Workspace of the active game and of every runtime's game (`memory::track_game`) and `mesh::release_idle_holds` empties holds unused for 10 s. Registering the mesh again refills them.
+- Sounds request their PCM only while playing, while a voice exists, or once per `SoundId` to learn `TimeLength`, so `sound::expire_pcm` frees it 20 s later. Wired sounds load graph samples only while playing.
+- `ShaderGraphs` remembers the compiled id per shader path and releases the previous id's handles when a path compiles to a new id.
+
+A new part's entity is spawned with its final `Transform`, visibility and mesh, so a part moved or cloned out of RenderedStorage is drawn correctly on its first frame.
 
 ### Parts
 

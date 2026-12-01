@@ -56,6 +56,10 @@
         "title": "Importing and exporting models"
       },
       {
+        "path": "large-maps",
+        "title": "Large maps"
+      },
+      {
         "path": "building",
         "title": "Building games"
       },
@@ -248,6 +252,10 @@
         "title": "RenderedStorage"
       },
       {
+        "path": "api/services/GameStorage",
+        "title": "GameStorage"
+      },
+      {
         "path": "api/services/GameScriptService",
         "title": "GameScriptService"
       },
@@ -304,6 +312,564 @@
       {
         "path": "ai",
         "title": "AI use"
+      }
+    ]
+  },
+  {
+    "title": "Class reference",
+    "pages": [
+      {
+        "path": "api/classes/index",
+        "title": "Class index"
+      }
+    ],
+    "groups": [
+      {
+        "title": "Core",
+        "pages": [
+          {
+            "path": "api/classes/BaseInstance",
+            "title": "BaseInstance"
+          },
+          {
+            "path": "api/classes/DataModel",
+            "title": "DataModel"
+          }
+        ]
+      },
+      {
+        "title": "Services",
+        "pages": [
+          {
+            "path": "api/classes/AssetService",
+            "title": "AssetService"
+          },
+          {
+            "path": "api/classes/BuildService",
+            "title": "BuildService"
+          },
+          {
+            "path": "api/classes/CollectionService",
+            "title": "CollectionService"
+          },
+          {
+            "path": "api/classes/DataStoreService",
+            "title": "DataStoreService"
+          },
+          {
+            "path": "api/classes/DebrisService",
+            "title": "DebrisService"
+          },
+          {
+            "path": "api/classes/EnvironmentService",
+            "title": "EnvironmentService"
+          },
+          {
+            "path": "api/classes/FileStorage",
+            "title": "FileStorage"
+          },
+          {
+            "path": "api/classes/GameModuleService",
+            "title": "GameModuleService"
+          },
+          {
+            "path": "api/classes/GameScriptService",
+            "title": "GameScriptService"
+          },
+          {
+            "path": "api/classes/GameStorage",
+            "title": "GameStorage"
+          },
+          {
+            "path": "api/classes/GameUI",
+            "title": "GameUI"
+          },
+          {
+            "path": "api/classes/LightingService",
+            "title": "LightingService"
+          },
+          {
+            "path": "api/classes/LoadingService",
+            "title": "LoadingService"
+          },
+          {
+            "path": "api/classes/MemoryService",
+            "title": "MemoryService"
+          },
+          {
+            "path": "api/classes/MessagingService",
+            "title": "MessagingService"
+          },
+          {
+            "path": "api/classes/NetworkingService",
+            "title": "NetworkingService"
+          },
+          {
+            "path": "api/classes/PhysicsService",
+            "title": "PhysicsService"
+          },
+          {
+            "path": "api/classes/PopupService",
+            "title": "PopupService"
+          },
+          {
+            "path": "api/classes/RenderedStorage",
+            "title": "RenderedStorage"
+          },
+          {
+            "path": "api/classes/RunService",
+            "title": "RunService"
+          },
+          {
+            "path": "api/classes/SceneService",
+            "title": "SceneService"
+          },
+          {
+            "path": "api/classes/ServerScriptService",
+            "title": "ServerScriptService"
+          },
+          {
+            "path": "api/classes/ServiceInstance",
+            "title": "ServiceInstance"
+          },
+          {
+            "path": "api/classes/SoundService",
+            "title": "SoundService"
+          },
+          {
+            "path": "api/classes/TweenService",
+            "title": "TweenService"
+          },
+          {
+            "path": "api/classes/UserInputService",
+            "title": "UserInputService"
+          },
+          {
+            "path": "api/classes/VoxelService",
+            "title": "VoxelService"
+          },
+          {
+            "path": "api/classes/Workspace",
+            "title": "Workspace"
+          }
+        ]
+      },
+      {
+        "title": "3D",
+        "pages": [
+          {
+            "path": "api/classes/BasePart",
+            "title": "BasePart"
+          },
+          {
+            "path": "api/classes/Camera",
+            "title": "Camera"
+          },
+          {
+            "path": "api/classes/EditableMesh",
+            "title": "EditableMesh"
+          },
+          {
+            "path": "api/classes/EffectMedium",
+            "title": "EffectMedium"
+          },
+          {
+            "path": "api/classes/Highlight",
+            "title": "Highlight"
+          },
+          {
+            "path": "api/classes/InputSinkDetector",
+            "title": "InputSinkDetector"
+          },
+          {
+            "path": "api/classes/Material",
+            "title": "Material"
+          },
+          {
+            "path": "api/classes/MeshPart",
+            "title": "MeshPart"
+          },
+          {
+            "path": "api/classes/Model",
+            "title": "Model"
+          },
+          {
+            "path": "api/classes/NaniteGroup",
+            "title": "NaniteGroup"
+          },
+          {
+            "path": "api/classes/Part",
+            "title": "Part"
+          },
+          {
+            "path": "api/classes/PhysicsObject",
+            "title": "PhysicsObject"
+          },
+          {
+            "path": "api/classes/Shadable",
+            "title": "Shadable"
+          },
+          {
+            "path": "api/classes/Texture",
+            "title": "Texture"
+          },
+          {
+            "path": "api/classes/Union",
+            "title": "Union"
+          },
+          {
+            "path": "api/classes/Weld",
+            "title": "Weld"
+          }
+        ]
+      },
+      {
+        "title": "UI",
+        "pages": [
+          {
+            "path": "api/classes/BillboardGui",
+            "title": "BillboardGui"
+          },
+          {
+            "path": "api/classes/CanvasGroup",
+            "title": "CanvasGroup"
+          },
+          {
+            "path": "api/classes/EditableImage",
+            "title": "EditableImage"
+          },
+          {
+            "path": "api/classes/EffectMedium2D",
+            "title": "EffectMedium2D"
+          },
+          {
+            "path": "api/classes/Frame",
+            "title": "Frame"
+          },
+          {
+            "path": "api/classes/GuiBase2d",
+            "title": "GuiBase2d"
+          },
+          {
+            "path": "api/classes/GuiObject",
+            "title": "GuiObject"
+          },
+          {
+            "path": "api/classes/ImageLabel",
+            "title": "ImageLabel"
+          },
+          {
+            "path": "api/classes/LayerCollector",
+            "title": "LayerCollector"
+          },
+          {
+            "path": "api/classes/ScreenGui",
+            "title": "ScreenGui"
+          },
+          {
+            "path": "api/classes/ScrollingFrame",
+            "title": "ScrollingFrame"
+          },
+          {
+            "path": "api/classes/SurfaceGui",
+            "title": "SurfaceGui"
+          },
+          {
+            "path": "api/classes/TextLabel",
+            "title": "TextLabel"
+          },
+          {
+            "path": "api/classes/UIAspectRatioConstraint",
+            "title": "UIAspectRatioConstraint"
+          },
+          {
+            "path": "api/classes/UIComponent",
+            "title": "UIComponent"
+          },
+          {
+            "path": "api/classes/UICorner",
+            "title": "UICorner"
+          },
+          {
+            "path": "api/classes/UIGradient",
+            "title": "UIGradient"
+          },
+          {
+            "path": "api/classes/UIGridLayout",
+            "title": "UIGridLayout"
+          },
+          {
+            "path": "api/classes/UILayout",
+            "title": "UILayout"
+          },
+          {
+            "path": "api/classes/UIListLayout",
+            "title": "UIListLayout"
+          },
+          {
+            "path": "api/classes/UIPadding",
+            "title": "UIPadding"
+          },
+          {
+            "path": "api/classes/UIScale",
+            "title": "UIScale"
+          },
+          {
+            "path": "api/classes/UISink",
+            "title": "UISink"
+          },
+          {
+            "path": "api/classes/UISizeConstraint",
+            "title": "UISizeConstraint"
+          },
+          {
+            "path": "api/classes/UIStroke",
+            "title": "UIStroke"
+          },
+          {
+            "path": "api/classes/UITextSizeConstraint",
+            "title": "UITextSizeConstraint"
+          },
+          {
+            "path": "api/classes/ViewportFrame",
+            "title": "ViewportFrame"
+          }
+        ]
+      },
+      {
+        "title": "Scripting",
+        "pages": [
+          {
+            "path": "api/classes/BaseScript",
+            "title": "BaseScript"
+          },
+          {
+            "path": "api/classes/BehaviourScript",
+            "title": "BehaviourScript"
+          },
+          {
+            "path": "api/classes/ModuleScript",
+            "title": "ModuleScript"
+          },
+          {
+            "path": "api/classes/Script",
+            "title": "Script"
+          }
+        ]
+      },
+      {
+        "title": "Lighting",
+        "pages": [
+          {
+            "path": "api/classes/Atmosphere",
+            "title": "Atmosphere"
+          },
+          {
+            "path": "api/classes/Clouds",
+            "title": "Clouds"
+          },
+          {
+            "path": "api/classes/Light",
+            "title": "Light"
+          },
+          {
+            "path": "api/classes/LightManager",
+            "title": "LightManager"
+          },
+          {
+            "path": "api/classes/PartLight",
+            "title": "PartLight"
+          },
+          {
+            "path": "api/classes/PointLight",
+            "title": "PointLight"
+          },
+          {
+            "path": "api/classes/PostProcessing",
+            "title": "PostProcessing"
+          },
+          {
+            "path": "api/classes/Skybox",
+            "title": "Skybox"
+          },
+          {
+            "path": "api/classes/SpotLight",
+            "title": "SpotLight"
+          },
+          {
+            "path": "api/classes/SurfaceLight",
+            "title": "SurfaceLight"
+          },
+          {
+            "path": "api/classes/TimeOfDay",
+            "title": "TimeOfDay"
+          }
+        ]
+      },
+      {
+        "title": "Animation",
+        "pages": [
+          {
+            "path": "api/classes/Animation",
+            "title": "Animation"
+          },
+          {
+            "path": "api/classes/AnimationController",
+            "title": "AnimationController"
+          },
+          {
+            "path": "api/classes/Animator",
+            "title": "Animator"
+          },
+          {
+            "path": "api/classes/Bone",
+            "title": "Bone"
+          }
+        ]
+      },
+      {
+        "title": "Sound",
+        "pages": [
+          {
+            "path": "api/classes/Sound",
+            "title": "Sound"
+          },
+          {
+            "path": "api/classes/SoundBehaviour",
+            "title": "SoundBehaviour"
+          },
+          {
+            "path": "api/classes/SoundChorus",
+            "title": "SoundChorus"
+          },
+          {
+            "path": "api/classes/SoundCompressor",
+            "title": "SoundCompressor"
+          },
+          {
+            "path": "api/classes/SoundDistortion",
+            "title": "SoundDistortion"
+          },
+          {
+            "path": "api/classes/SoundEcho",
+            "title": "SoundEcho"
+          },
+          {
+            "path": "api/classes/SoundEmitter",
+            "title": "SoundEmitter"
+          },
+          {
+            "path": "api/classes/SoundEqualizer",
+            "title": "SoundEqualizer"
+          },
+          {
+            "path": "api/classes/SoundGain",
+            "title": "SoundGain"
+          },
+          {
+            "path": "api/classes/SoundHighPass",
+            "title": "SoundHighPass"
+          },
+          {
+            "path": "api/classes/SoundLowPass",
+            "title": "SoundLowPass"
+          },
+          {
+            "path": "api/classes/SoundModifier",
+            "title": "SoundModifier"
+          },
+          {
+            "path": "api/classes/SoundOutput",
+            "title": "SoundOutput"
+          },
+          {
+            "path": "api/classes/SoundPan",
+            "title": "SoundPan"
+          },
+          {
+            "path": "api/classes/SoundPitch",
+            "title": "SoundPitch"
+          },
+          {
+            "path": "api/classes/SoundReverb",
+            "title": "SoundReverb"
+          },
+          {
+            "path": "api/classes/SoundTremolo",
+            "title": "SoundTremolo"
+          },
+          {
+            "path": "api/classes/Wire",
+            "title": "Wire"
+          },
+          {
+            "path": "api/classes/WiredSound",
+            "title": "WiredSound"
+          }
+        ]
+      },
+      {
+        "title": "Voxels",
+        "pages": [
+          {
+            "path": "api/classes/BladeModifier",
+            "title": "BladeModifier"
+          },
+          {
+            "path": "api/classes/VoxelChunk",
+            "title": "VoxelChunk"
+          },
+          {
+            "path": "api/classes/VoxelGraph",
+            "title": "VoxelGraph"
+          },
+          {
+            "path": "api/classes/VoxelModifier",
+            "title": "VoxelModifier"
+          },
+          {
+            "path": "api/classes/WaveModifier",
+            "title": "WaveModifier"
+          }
+        ]
+      },
+      {
+        "title": "Utility",
+        "pages": [
+          {
+            "path": "api/classes/FileAsset",
+            "title": "FileAsset"
+          },
+          {
+            "path": "api/classes/FileDirectory",
+            "title": "FileDirectory"
+          },
+          {
+            "path": "api/classes/Folder",
+            "title": "Folder"
+          },
+          {
+            "path": "api/classes/SyncFolder",
+            "title": "SyncFolder"
+          }
+        ]
+      },
+      {
+        "title": "Studio",
+        "pages": [
+          {
+            "path": "api/classes/PluginGUI",
+            "title": "PluginGUI"
+          },
+          {
+            "path": "api/classes/PluginWidget",
+            "title": "PluginWidget"
+          },
+          {
+            "path": "api/classes/SelectionService",
+            "title": "SelectionService"
+          }
+        ]
       }
     ]
   }

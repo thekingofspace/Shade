@@ -474,7 +474,10 @@ mod tests {
             let game = project.load_scene(project.start_scene(), None).unwrap();
             let scripts: Vec<Instance> = game.descendants().into_iter().filter(|instance| instance.class_name() == "Script").collect();
             match template {
-                Template::Blank => assert!(scripts.is_empty()),
+                Template::Blank => {
+                    assert!(scripts.is_empty());
+                    assert!(!project.scripts_dir().exists());
+                }
                 _ => {
                     assert_eq!(scripts.len(), 1);
                     let path = shade_core::ssmf::script_path(&scripts[0]).unwrap();

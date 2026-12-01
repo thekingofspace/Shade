@@ -1,7 +1,20 @@
+mod bvh;
+pub(crate) mod cache;
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Weak};
+
+use bevy::math::Vec3;
+use parking_lot::Mutex;
+
 use crate::datatypes::{CFrame, Vector3};
 use crate::enums::PartShape;
 use crate::instance::parts::BasePartState;
 use crate::instance::{BasePart, ClassHandle, Instance};
+use crate::mesh::MeshData;
+
+pub use cache::{GpuScene, RayCacheSlot, RayScene};
 
 const EPSILON: f32 = 1e-6;
 
@@ -11,6 +24,15 @@ pub struct RayHit {
     pub position: Vector3,
     pub normal: Vector3,
     pub distance: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct CastResult {
+    pub instance: Instance,
+    pub position: Vector3,
+    pub normal: Vector3,
+    pub distance: f32,
+    pub material: Option<Instance>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -29,18 +51,121 @@ pub struct RayFilter {
     pub ignore_can_query: bool,
 }
 
+pub(crate) const UNION: u8 = 1;
+pub(crate) const CAN_COLLIDE: u8 = 2;
+pub(crate) const CAN_QUERY: u8 = 4;
+pub(crate) const HIDDEN: u8 = 8;
+
+#[derive(Clone, Copy)]
+pub(crate) struct FlagMask {
+    reject: u8,
+    require: u8,
+}
+
+impl FlagMask {
+    pub(crate) fn passes(self, flags: u8) -> bool {
+        flags & self.reject == 0 && flags & self.require == self.require
+    }
+}
+
+pub(crate) fn state_flags(union: bool, state: &BasePartState) -> u8 {
+    let mut flags = 0;
+    if union {
+        flags |= UNION;
+    }
+    if state.can_collide {
+        flags |= CAN_COLLIDE;
+    }
+    if state.can_query {
+        flags |= CAN_QUERY;
+    }
+    if state.transparency >= 1.0 {
+        flags |= HIDDEN;
+    }
+    flags
+}
+
 impl RayFilter {
-    fn accepts(&self, part: &BasePart, state: &BasePartState) -> bool {
-        if (self.respect_can_collide && !state.can_collide) || (!self.ignore_can_query && !state.can_query) {
-            return false;
+    pub(crate) fn flag_mask(&self) -> FlagMask {
+        let mut reject = UNION;
+        if !self.include_hidden {
+            reject |= HIDDEN;
         }
-        if !self.include_hidden && state.transparency >= 1.0 {
-            return false;
+        let mut require = 0;
+        if self.respect_can_collide {
+            require |= CAN_COLLIDE;
         }
-        let listed = self.instances.iter().any(|instance| instance == part.instance() || part.is_descendant_of(instance));
-        match self.mode {
-            FilterMode::Exclude => !listed,
-            FilterMode::Include => listed,
+        if !self.ignore_can_query {
+            require |= CAN_QUERY;
+        }
+        FlagMask { reject, require }
+    }
+
+    pub(crate) fn includes(&self) -> bool {
+        self.mode == FilterMode::Include
+    }
+}
+
+const WRITE_CAPACITY: usize = 16384;
+
+struct PartWrites {
+    sequence: u64,
+    ids: Vec<usize>,
+}
+
+static PART_WRITES: Mutex<PartWrites> = Mutex::new(PartWrites { sequence: 0, ids: Vec::new() });
+static WRITE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+pub fn part_written(id: usize) {
+    let mut writes = PART_WRITES.lock();
+    let index = (writes.sequence % WRITE_CAPACITY as u64) as usize;
+    if writes.ids.len() < WRITE_CAPACITY {
+        writes.ids.push(id);
+    } else {
+        writes.ids[index] = id;
+    }
+    writes.sequence += 1;
+    WRITE_SEQUENCE.store(writes.sequence, Ordering::Release);
+}
+
+pub(crate) fn write_sequence() -> u64 {
+    WRITE_SEQUENCE.load(Ordering::Acquire)
+}
+
+pub(crate) fn writes_since(since: u64, ids: &mut Vec<usize>) -> Option<u64> {
+    let writes = PART_WRITES.lock();
+    if since > writes.sequence || writes.sequence - since > WRITE_CAPACITY as u64 {
+        return None;
+    }
+    ids.extend((since..writes.sequence).map(|sequence| writes.ids[(sequence % WRITE_CAPACITY as u64) as usize]));
+    Some(writes.sequence)
+}
+
+pub(crate) enum Listed {
+    Nothing,
+    Slots(Arc<Vec<u32>>),
+    Ancestors(Vec<usize>),
+}
+
+impl Listed {
+    pub(crate) fn ancestors(instances: &[Instance]) -> Self {
+        if instances.is_empty() {
+            return Self::Nothing;
+        }
+        let mut ids: Vec<usize> = instances.iter().map(Instance::ptr_id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        Self::Ancestors(ids)
+    }
+
+    pub(crate) fn contains(&self, slot: u32, part: &Instance) -> bool {
+        match self {
+            Self::Nothing => false,
+            Self::Slots(slots) => slots.binary_search(&slot).is_ok(),
+            Self::Ancestors(ids) => {
+                let has = |id: usize| if ids.len() <= 8 { ids.contains(&id) } else { ids.binary_search(&id).is_ok() };
+                has(part.ptr_id()) || part.ancestors().any(|ancestor| has(ancestor.ptr_id()))
+            }
         }
     }
 }
@@ -83,21 +208,18 @@ fn convex(planes: &[Plane], origin: [f32; 3], direction: [f32; 3]) -> Option<(f3
     (enter >= 0.0 && enter <= exit).then_some((enter, normal))
 }
 
-fn box_planes(half: [f32; 3]) -> Vec<Plane> {
-    let mut planes = Vec::with_capacity(6);
-    for axis in 0..3 {
-        for sign in [1.0, -1.0] {
-            let mut normal = [0.0; 3];
-            normal[axis] = sign;
-            planes.push(Plane { normal, offset: half[axis] });
-        }
-    }
-    planes
+fn box_planes(half: [f32; 3]) -> [Plane; 6] {
+    let plane = |axis: usize, sign: f32| {
+        let mut normal = [0.0; 3];
+        normal[axis] = sign;
+        Plane { normal, offset: half[axis] }
+    };
+    [plane(0, 1.0), plane(0, -1.0), plane(1, 1.0), plane(1, -1.0), plane(2, 1.0), plane(2, -1.0)]
 }
 
-fn wedge_planes(half: [f32; 3]) -> Vec<Plane> {
+fn wedge_planes(half: [f32; 3]) -> [Plane; 5] {
     let length = (half[2] * half[2] + half[1] * half[1]).sqrt().max(EPSILON);
-    vec![
+    [
         Plane { normal: [1.0, 0.0, 0.0], offset: half[0] },
         Plane { normal: [-1.0, 0.0, 0.0], offset: half[0] },
         Plane { normal: [0.0, -1.0, 0.0], offset: half[1] },
@@ -164,17 +286,21 @@ fn cylinder(radius: f32, half_length: f32, origin: [f32; 3], direction: [f32; 3]
     (enter >= 0.0 && enter <= exit).then_some((enter, normal))
 }
 
+fn intersect_mesh_part(data: &MeshData, cframe: CFrame, size: Vector3, origin: Vector3, direction: Vector3) -> Option<(f32, Vector3)> {
+    let scale = size.to_vec3() / data.size.max(Vec3::splat(1e-4));
+    let inverse = cframe.inverse();
+    let local_origin = inverse.point_to_world_space(origin).to_vec3() / scale;
+    let local_direction = inverse.vector_to_world_space(direction).to_vec3() / scale;
+    let (distance, normal) = crate::mesh::intersect_mesh(data, local_origin, local_direction)?;
+    let world_normal = cframe.vector_to_world_space(Vector3::from_vec3((normal / scale).normalize_or_zero())).unit();
+    Some((distance, world_normal))
+}
+
 pub fn intersect_part(state: &BasePartState, origin: Vector3, direction: Vector3) -> Option<(f32, Vector3)> {
     if !state.mesh_id.is_empty()
         && let Some(data) = crate::mesh::registered_mesh(&state.mesh_id)
     {
-        let scale = state.size.to_vec3() / data.size.max(bevy::math::Vec3::splat(1e-4));
-        let inverse = state.cframe.inverse();
-        let local_origin = inverse.point_to_world_space(origin).to_vec3() / scale;
-        let local_direction = inverse.vector_to_world_space(direction).to_vec3() / scale;
-        let (distance, normal) = crate::mesh::intersect_mesh(&data, local_origin, local_direction)?;
-        let world_normal = state.cframe.vector_to_world_space(Vector3::from_vec3((normal / scale).normalize_or_zero())).unit();
-        return Some((distance, world_normal));
+        return intersect_mesh_part(&data, state.cframe, state.size, origin, direction);
     }
     intersect_shape(state.shape, state.cframe, state.size, origin, direction)
 }
@@ -196,15 +322,74 @@ pub fn intersect_shape(shape: PartShape, cframe: CFrame, size: Vector3, origin: 
     Some((hit.0, normal))
 }
 
-fn bounding_radius(state: &BasePartState) -> f32 {
-    state.size.magnitude() * 0.5
-}
-
 fn sphere_reachable(center: Vector3, radius: f32, origin: Vector3, direction: Vector3, length: f32) -> bool {
     let offset = center - origin;
     let along = offset.dot(direction).clamp(0.0, length);
     let closest = origin + direction * along;
     (center - closest).magnitude() <= radius
+}
+
+struct MeshBounds {
+    data: Weak<MeshData>,
+    min: Vec3,
+    max: Vec3,
+}
+
+static MESH_BOUNDS: LazyLock<Mutex<(HashMap<usize, MeshBounds>, usize)>> = LazyLock::new(|| Mutex::new((HashMap::new(), 0)));
+
+pub(crate) fn mesh_bounds(data: &Arc<MeshData>) -> (Vec3, Vec3) {
+    let key = Arc::as_ptr(data) as usize;
+    if let Some(known) = MESH_BOUNDS.lock().0.get(&key)
+        && known.data.upgrade().is_some_and(|alive| Arc::ptr_eq(&alive, data))
+    {
+        return (known.min, known.max);
+    }
+    let (min, max) = data
+        .positions
+        .iter()
+        .fold((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)), |(min, max), position| {
+            let point = Vec3::from_array(*position);
+            (min.min(point), max.max(point))
+        });
+    let mut cache = MESH_BOUNDS.lock();
+    let (map, live) = &mut *cache;
+    if map.len() > 64 && map.len() > *live * 2 {
+        map.retain(|_, known| known.data.strong_count() > 0);
+        *live = map.len();
+    }
+    map.insert(key, MeshBounds { data: Arc::downgrade(data), min, max });
+    (min, max)
+}
+
+struct BrutePart {
+    flags: u8,
+    shape: PartShape,
+    cframe: CFrame,
+    size: Vector3,
+    mesh: Option<String>,
+}
+
+fn part_hit(part: &BasePart, origin: Vector3, unit: Vector3, length: f32, mask: FlagMask, listed: &Listed, include: bool) -> Option<RayHit> {
+    let union = part.class_name() == "Union";
+    let probe = part.read(|state| BrutePart {
+        flags: state_flags(union, state),
+        shape: state.shape,
+        cframe: state.cframe,
+        size: state.size,
+        mesh: (!state.mesh_id.is_empty()).then(|| state.mesh_id.clone()),
+    });
+    if !mask.passes(probe.flags) || listed.contains(u32::MAX, part.instance()) != include {
+        return None;
+    }
+    if !sphere_reachable(Vector3::from_vec3(probe.cframe.position), probe.size.magnitude() * 0.5, origin, unit, length) {
+        return None;
+    }
+    let registered = probe.mesh.as_deref().and_then(crate::mesh::registered_mesh);
+    let (distance, normal) = match registered {
+        Some(data) => intersect_mesh_part(&data, probe.cframe, probe.size, origin, unit)?,
+        None => intersect_shape(probe.shape, probe.cframe, probe.size, origin, unit)?,
+    };
+    (distance <= length).then(|| RayHit { part: part.clone(), position: origin + unit * distance, normal, distance })
 }
 
 pub fn raycast_parts<'a>(parts: impl IntoIterator<Item = &'a BasePart>, origin: Vector3, direction: Vector3, filter: &RayFilter) -> Option<RayHit> {
@@ -213,74 +398,155 @@ pub fn raycast_parts<'a>(parts: impl IntoIterator<Item = &'a BasePart>, origin: 
         return None;
     }
     let unit = direction * (1.0 / length);
+    let mask = filter.flag_mask();
+    let listed = Listed::ancestors(&filter.instances);
     let mut best: Option<RayHit> = None;
     for part in parts {
-        let state = part.read(Clone::clone);
-        if part.class_name() == "Union" || !filter.accepts(part, &state) {
-            continue;
-        }
-        if !sphere_reachable(Vector3::from_vec3(state.cframe.position), bounding_radius(&state), origin, unit, length) {
-            continue;
-        }
-        let Some((distance, normal)) = intersect_part(&state, origin, unit) else {
+        let Some(hit) = part_hit(part, origin, unit, length, mask, &listed, filter.includes()) else {
             continue;
         };
-        if distance > length || best.as_ref().is_some_and(|best| best.distance <= distance) {
+        if best.as_ref().is_some_and(|best| best.distance <= hit.distance) {
             continue;
         }
-        best = Some(RayHit { part: part.clone(), position: origin + unit * distance, normal, distance });
+        best = Some(hit);
     }
     best
 }
 
+pub fn raycast_all<'a>(parts: impl IntoIterator<Item = &'a BasePart>, origin: Vector3, direction: Vector3, filter: &RayFilter) -> Vec<RayHit> {
+    let length = direction.magnitude();
+    if length < EPSILON {
+        return Vec::new();
+    }
+    let unit = direction * (1.0 / length);
+    let mask = filter.flag_mask();
+    let listed = Listed::ancestors(&filter.instances);
+    let mut hits: Vec<RayHit> = parts.into_iter().filter_map(|part| part_hit(part, origin, unit, length, mask, &listed, filter.includes())).collect();
+    hits.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+    hits
+}
+
+pub fn workspace_of(root: &Instance) -> Option<Instance> {
+    if root.class_name() == "Workspace" { Some(root.clone()) } else { root.find_first_child_of_class("Workspace") }
+}
+
 pub fn workspace_parts(root: &Instance) -> Vec<BasePart> {
-    let workspace = if root.class_name() == "Workspace" { Some(root.clone()) } else { root.find_first_child_of_class("Workspace") };
-    workspace
-        .map(|workspace| workspace.descendants().iter().filter_map(BasePart::cast).collect())
-        .unwrap_or_default()
+    workspace_of(root).map(|workspace| workspace.cached_descendants().iter().filter_map(BasePart::cast).collect()).unwrap_or_default()
+}
+
+pub fn parts_near(root: &Instance, center: Vec3, reach: f32) -> Vec<BasePart> {
+    let Some(workspace) = workspace_of(root) else {
+        return Vec::new();
+    };
+    match cache::scene(&workspace) {
+        Some(scene) => scene.near(center, reach),
+        None => workspace_parts(&workspace),
+    }
+}
+
+pub fn scene(root: &Instance) -> Option<RayScene> {
+    cache::scene(&workspace_of(root)?)
 }
 
 pub fn raycast(root: &Instance, origin: Vector3, direction: Vector3, filter: &RayFilter) -> Option<RayHit> {
-    let parts = workspace_parts(root);
-    raycast_parts(parts.iter(), origin, direction, filter)
+    let workspace = workspace_of(root)?;
+    let (scene, listed) = cache::prepare(&workspace, filter)?;
+    scene.nearest(origin, direction, filter, &listed)
+}
+
+pub fn raycast_all_in(root: &Instance, origin: Vector3, direction: Vector3, filter: &RayFilter) -> Vec<RayHit> {
+    let Some(workspace) = workspace_of(root) else {
+        return Vec::new();
+    };
+    let Some((scene, listed)) = cache::prepare(&workspace, filter) else {
+        return Vec::new();
+    };
+    scene.all(origin, direction, filter, &listed)
+}
+
+pub struct Terrain {
+    service: Instance,
+    field: crate::voxel::field::SharedField,
+}
+
+impl Terrain {
+    pub fn of(workspace: &Instance, filter: &RayFilter) -> Option<Self> {
+        let service = workspace.parent()?.find_first_child_of_class("VoxelService")?;
+        let listed = filter.instances.contains(&service);
+        if listed != filter.includes() {
+            return None;
+        }
+        let field = service.with_state(|state: &crate::instance::voxel::VoxelServiceState| state.field.clone())?;
+        Some(Self { service, field })
+    }
+
+    pub fn hit(&self, origin: Vector3, direction: Vector3, limit: Option<f32>) -> Option<CastResult> {
+        let guard = self.field.try_read()?;
+        if guard.block_count() == 0 {
+            return None;
+        }
+        let origin = origin.to_vec3();
+        let direction = direction.to_vec3();
+        let length = limit.unwrap_or(direction.length()).min(direction.length());
+        let (distance, normal) = guard.raycast(origin, direction, length)?;
+        let position = origin + direction.normalize_or_zero() * distance;
+        let material = guard.material_at(position - normal * guard.voxel_size() * 0.5).and_then(|id| guard.palette().get(id as usize)).and_then(|entry| entry.material.upgrade());
+        Some(CastResult { instance: self.service.clone(), position: Vector3::from_vec3(position), normal: Vector3::from_vec3(normal), distance, material })
+    }
+}
+
+pub fn merge_terrain(terrain: Option<&Terrain>, origin: Vector3, direction: Vector3, part: Option<RayHit>) -> Option<CastResult> {
+    let limit = part.as_ref().map(|hit| hit.distance);
+    if let Some(hit) = terrain.and_then(|terrain| terrain.hit(origin, direction, limit)) {
+        return Some(hit);
+    }
+    part.map(|hit| CastResult {
+        instance: hit.part.instance().clone(),
+        position: hit.position,
+        normal: hit.normal,
+        distance: hit.distance,
+        material: hit.part.material().map(|material| material.instance().clone()),
+    })
+}
+
+pub struct BatchScene {
+    scene: RayScene,
+    listed: Listed,
+    filter: RayFilter,
+    terrain: Option<Terrain>,
+}
+
+impl BatchScene {
+    pub fn new(workspace: &Instance, filter: RayFilter) -> Option<Self> {
+        let scene = cache::scene(workspace)?;
+        let listed = scene.resolve(&filter);
+        let terrain = Terrain::of(workspace, &filter);
+        Some(Self { scene, listed, filter, terrain })
+    }
+
+    pub fn cast(&self, origin: Vector3, direction: Vector3) -> Option<CastResult> {
+        let part = self.scene.nearest(origin, direction, &self.filter, &self.listed);
+        merge_terrain(self.terrain.as_ref(), origin, direction, part)
+    }
+
+    pub fn refine(&self, origin: Vector3, direction: Vector3, gpu: [u32; 4]) -> (Option<CastResult>, bool) {
+        let (part, fallback) = self.scene.refine(origin, direction, &self.filter, &self.listed, gpu);
+        (merge_terrain(self.terrain.as_ref(), origin, direction, part), fallback)
+    }
+
+    pub fn gpu_scene(&self, workspace: &Instance) -> Arc<GpuScene> {
+        cache::gpu_scene(workspace, &self.scene)
+    }
+
+    pub fn mask(&self) -> Vec<u32> {
+        self.scene.mask(&self.filter, &self.listed)
+    }
+}
+
+pub fn cast(workspace: &Instance, origin: Vector3, direction: Vector3, filter: &RayFilter) -> Option<CastResult> {
+    let part = raycast(workspace, origin, direction, filter);
+    merge_terrain(Terrain::of(workspace, filter).as_ref(), origin, direction, part)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::instance::{DataModel, Part, Variant};
-
-    #[test]
-    fn rays_hit_every_shape_and_respect_filters() {
-        let game = DataModel::new(None);
-        let workspace = game.workspace().unwrap();
-        let shapes = [PartShape::Block, PartShape::Ball, PartShape::Cylinder, PartShape::Wedge];
-        let mut parts = Vec::new();
-        for (index, shape) in shapes.into_iter().enumerate() {
-            let part = Part::new();
-            part.set_shape(shape);
-            part.set_size(Vector3::new(2.0, 2.0, 2.0));
-            part.set_position(Vector3::new(index as f32 * 10.0, 0.0, 0.0));
-            part.set_parent(Some(workspace.instance())).unwrap();
-            parts.push(part);
-        }
-        for (index, part) in parts.iter().enumerate() {
-            let origin = Vector3::new(index as f32 * 10.0, 10.0, -0.5);
-            let hit = raycast(game.instance(), origin, Vector3::new(0.0, -20.0, 0.0), &RayFilter::default()).expect("ray hits the shape");
-            assert_eq!(hit.part.instance(), part.instance());
-            assert!(hit.normal.y > 0.5, "{:?} normal {}", part.shape(), hit.normal);
-        }
-        let block = raycast(game.instance(), Vector3::new(0.0, 10.0, 0.0), Vector3::new(0.0, -20.0, 0.0), &RayFilter::default()).unwrap();
-        assert!((block.position.y - 1.0).abs() < 1e-4);
-        assert!((block.distance - 9.0).abs() < 1e-4);
-        let side = raycast(game.instance(), Vector3::new(-10.0, 0.0, 0.0), Vector3::new(20.0, 0.0, 0.0), &RayFilter::default()).unwrap();
-        assert!(side.normal.x < -0.9);
-        let excluded = RayFilter { instances: vec![parts[0].instance().clone()], ..RayFilter::default() };
-        assert!(raycast(game.instance(), Vector3::new(0.0, 10.0, 0.0), Vector3::new(0.0, -20.0, 0.0), &excluded).is_none());
-        let short = raycast(game.instance(), Vector3::new(0.0, 10.0, 0.0), Vector3::new(0.0, -5.0, 0.0), &RayFilter::default());
-        assert!(short.is_none());
-        parts[0].set_property("CanCollide", Variant::Bool(false)).unwrap();
-        let solid = RayFilter { respect_can_collide: true, ..RayFilter::default() };
-        assert!(raycast(game.instance(), Vector3::new(0.0, 10.0, 0.0), Vector3::new(0.0, -20.0, 0.0), &solid).is_none());
-    }
-}
+mod tests;

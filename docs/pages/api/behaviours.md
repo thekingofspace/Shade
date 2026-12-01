@@ -167,7 +167,7 @@ A BehaviourScript (file suffix `.b.luau`) never runs on its own. Every instance 
 | Property | Type | Default | Description |
 | --- | --- | --- | --- |
 | Behaviour | BehaviourScript? | `nil` | The behaviour to run for this instance. |
-| Awake | boolean | `true` | Whether the behaviour runs. Set it to `false` on a template, clone the template, and set the clone's `Awake` to `true` to start it. |
+| Awake | boolean | `true` | Whether the behaviour runs. Setting it to `false` while the game runs closes the running behaviour: its code stops, `script.Closed` fires, and what it already changed stays. Setting it back to `true` starts a fresh run. Set it to `false` on a template, clone the template, and set the clone's `Awake` to `true` to start it. |
 | DenyExternalEditing | boolean | `true` | Only the behaviour's own run can read or change its exposed values; turn it off to allow `instance.Expose` from other scripts. Shown in Studio while the instance has a Behaviour; reset to `true` when the Behaviour changes. |
 
 While an instance is in a running game, has a Behaviour and is Awake, the behaviour runs once for it, as its own script. Inside, `script.Container` is that instance:

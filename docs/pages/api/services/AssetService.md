@@ -26,7 +26,7 @@ logo.Image = AssetService:GetAsset("ui/logo.png")
 AssetService:GetAsset(path: string): AssetRef
 ```
 
-Returns a reference to a file inside `assets/`. The path uses `/` and is relative to the `assets/` folder. For a mesh inside an `.fbx` file, add `#` and the mesh name, as in `"models/Door.fbx#Handle"`. It raises an error when the file does not exist, when the path is a folder, or when the path leaves the `assets/` folder.
+Returns a reference to a file inside `assets/`. The path uses `/` and is relative to the `assets/` folder. For a mesh inside an `.fbx` file, add `#` and the mesh name, as in `"models/Door.fbx#Handle"`. For an animation clip inside one, add `#anim:` and the clip name, as in `"models/Robot.fbx#anim:Walk"` (see [FBX animations](../animation.md#fbx-animations)). It raises an error when the file does not exist, when the path is a folder, or when the path leaves the `assets/` folder.
 
 ```lua
 local AssetService = game:GetService("AssetService")
@@ -35,6 +35,33 @@ local sound = Instance.new("Sound")
 sound.SoundId = AssetService:GetAsset("audio/click.ogg")
 sound.Parent = game:GetService("SoundService")
 ```
+
+### ReadAsync
+
+```lua
+AssetService:ReadAsync(path: string): string
+```
+
+Reads any file in `assets/` and returns its contents as a string, exactly as stored. Use it for data in your own formats: JSON, CSV, plain text, level layouts, dialogue scripts, anything. The path is relative to `assets/` and uses `/`. The calling script yields while the file is read. Nothing is kept in the [asset store](#the-asset-store), so every call reads the file again; keep the result in a variable if you use it often.
+
+It raises an error when the file does not exist, when the path is a folder, or when the path leaves the `assets/` folder. Files in `assets/` are packed into compiled builds, so `ReadAsync` works the same in Studio, in the player and on the server.
+
+Add files by dropping them into `assets/`, or with **Import Files…**, **New Text File** or **New JSON File** in Studio's [Assets panel](../../studio.md#assets-panel).
+
+```lua
+local AssetService = game:GetService("AssetService")
+
+local text = AssetService:ReadAsync("data/dialogue.txt")
+for line in string.gmatch(text, "[^\n]+") do
+	print(line)
+end
+
+local layout = AssetService:ReadAsync("levels/level1.map")
+local rows = string.split(layout, "\n")
+print(#rows, "rows")
+```
+
+To get the bytes as a `buffer`, or to share the data with other scripts through the asset store, use [LoadAsync](#loadasync) instead.
 
 ### LoadAsync
 

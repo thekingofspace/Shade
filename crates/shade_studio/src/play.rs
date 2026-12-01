@@ -102,6 +102,7 @@ pub fn stop(context: &mut StudioContext) {
     let server = session.server.take();
     shade_core::popup::close_all();
     shade_core::scripting::messaging_api::clear();
+    shade_core::host::clear_topics();
     shade_core::datasection::close_all();
     let connection = context.network.connection.write().take();
     let hubs: Vec<shade_core::net::NetworkHub> = [session.client_hub.take(), session.server_hub.take(), connection].into_iter().flatten().collect();

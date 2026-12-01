@@ -41,6 +41,34 @@ fn inspect<R>(instance: &Instance, reader: impl FnOnce(&ShaderParameters, &Shade
     read_shader_data(instance, reader)
 }
 
+fn texture_name(name: &str) -> mlua::Result<&str> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(mlua::Error::runtime("SetTexture needs a texture name"));
+    }
+    Ok(trimmed)
+}
+
+fn texture_reference(value: &Value) -> mlua::Result<Option<String>> {
+    if let Value::UserData(userdata) = value
+        && let Ok(instance) = userdata.borrow::<super::instance_api::LuaInstance>().map(|instance| instance.0.clone())
+    {
+        if !instance.is_a("EditableImage") {
+            return Err(mlua::Error::runtime(format!("SetTexture takes an image AssetRef or an EditableImage, not a {}", instance.class_name())));
+        }
+        crate::instance::editable::image_pixels(&instance);
+        return Ok(Some(crate::editable::image::path_for(instance.uuid())));
+    }
+    let path = super::asset_api::asset_reference(value)?;
+    if let Some(path) = &path
+        && !path.starts_with(crate::editable::image::PREFIX)
+        && !crate::instance::AssetFilter::Image.accepts(path)
+    {
+        return Err(mlua::Error::runtime(format!("SetTexture needs an image asset, but {path} is not one")));
+    }
+    Ok(path)
+}
+
 fn read(instance: &Instance, name: &str) -> Option<ShaderParameter> {
     inspect(instance, |parameters, _| parameters.get(name).copied()).flatten()
 }
@@ -79,26 +107,28 @@ pub fn parameter_methods(lua: &Lua) -> mlua::Result<Vec<(&'static str, Function)
         (
             "SetTexture",
             lua.create_function(|_, (this, name, asset): (Instance, String, Value)| {
-                let path = super::asset_api::asset_reference(&asset)?;
-                if let Some(path) = &path
-                    && !crate::instance::AssetFilter::Image.accepts(path)
-                {
-                    return Err(mlua::Error::runtime(format!("SetTexture needs an image asset, but {path} is not one")));
-                }
-                edit(&this, |_, textures| match path {
+                let name = texture_name(&name)?.to_string();
+                let path = texture_reference(&asset)?;
+                let stored = edit(&this, |_, textures| match path {
                     Some(path) => {
+                        if textures.len() >= MAX_NAMES && !textures.contains_key(&name) {
+                            return false;
+                        }
                         textures.insert(name, path);
+                        true
                     }
                     None => {
                         textures.remove(&name);
+                        true
                     }
-                })
+                })?;
+                if stored { Ok(()) } else { Err(mlua::Error::runtime(format!("{} already has {MAX_NAMES} textures", this.class_name()))) }
             })?,
         ),
         (
             "GetTexture",
             lua.create_function(|lua, (this, name): (Instance, String)| {
-                match inspect(&this, |_, textures| textures.get(&name).cloned()).flatten() {
+                match inspect(&this, |_, textures| textures.get(name.trim()).cloned()).flatten() {
                     Some(path) => lua.create_userdata(super::asset_api::LuaAssetRef(path)).map(Value::UserData),
                     None => Ok(Value::Nil),
                 }
@@ -108,7 +138,7 @@ pub fn parameter_methods(lua: &Lua) -> mlua::Result<Vec<(&'static str, Function)
             "ClearTexture",
             lua.create_function(|_, (this, name): (Instance, String)| {
                 edit(&this, |_, textures| {
-                    textures.remove(&name);
+                    textures.remove(name.trim());
                 })
             })?,
         ),
@@ -119,7 +149,7 @@ const MEMBERS: &str = r#"
 function SetParameter(self, name: string, value: number | boolean | Vector2 | Vector3 | Color3): ()
 function GetParameter(self, name: string): (number | boolean | Vector2 | Vector3 | Color3)?
 function ClearParameter(self, name: string): ()
-function SetTexture(self, name: string, image: AssetRef?): ()
+function SetTexture(self, name: string, image: (AssetRef | EditableImage)?): ()
 function GetTexture(self, name: string): AssetRef?
 function ClearTexture(self, name: string): ()
 "#;

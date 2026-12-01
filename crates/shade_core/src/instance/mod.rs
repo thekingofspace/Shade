@@ -1,4 +1,5 @@
 pub mod animation;
+pub mod changes;
 mod class;
 pub mod classes;
 pub mod game;
@@ -6,6 +7,7 @@ pub mod gui;
 mod handles;
 pub mod lighting;
 pub mod medium;
+pub mod nanite;
 pub mod voxel;
 pub mod physics_object;
 pub mod editable;
@@ -20,7 +22,7 @@ pub mod texture;
 mod props;
 mod variant;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Weak};
@@ -34,7 +36,7 @@ pub use class::{
 };
 pub use handles::{
     BaseScript, Camera, ClassHandle, DataModel, FileAsset, FileDirectory, FileStorage, Folder, GameModuleService,
-    GameScriptService,
+    GameScriptService, GameStorage,
     GameUI, LightingService, ModuleScript, NetworkingService, RenderedStorage, Script, ServerScriptService,
     ServiceInstance, Skybox, SoundService, Workspace,
 };
@@ -43,12 +45,24 @@ pub use lighting::{Atmosphere, Clouds, Highlight, Light, LightManager, PartLight
 pub use parts::{BasePart, Material, MeshPart, Model, Part, Union, Weld};
 pub use sound::{Sound, SoundEmitter, SoundOutput, WiredSound, Wire};
 pub use shadable::Shadable;
+pub use nanite::NaniteGroup;
 pub use texture::Texture;
 pub use variant::{AssetFilter, PropertyKind, SerializedValue, Variant};
 
 use crate::signal::GameBindableInput;
 
 static STRUCTURE_LOCK: Mutex<()> = Mutex::new(());
+static LIVE_INSTANCES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub fn live_instances() -> usize {
+    LIVE_INSTANCES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn live_instances_by_class() -> Vec<(&'static str, usize)> {
+    let mut counts: Vec<(&'static str, usize)> = class_registry().all().iter().filter(|class| class.meta.live() > 0).map(|class| (class.name, class.meta.live())).collect();
+    counts.sort_unstable();
+    counts
+}
 
 pub trait TrackedState: Clone + 'static {
     fn changed_properties(before: &Self, after: &Self) -> Vec<&'static str>;
@@ -106,6 +120,9 @@ fn release_runtime_state(instance: &Instance) {
     }
     if instance.class_name() == "InputSinkDetector" {
         crate::detector::release(instance);
+    }
+    if instance.class_name() == "EditableMesh" {
+        crate::editable::mesh::release(instance);
     }
 }
 
@@ -215,7 +232,7 @@ struct InstanceData {
     name: String,
     archivable: bool,
     parent: Option<WeakInstance>,
-    children: Vec<Instance>,
+    children: VecDeque<Instance>,
     destroyed: bool,
     state: Box<dyn ClassState>,
     attributes: BTreeMap<String, Variant>,
@@ -226,11 +243,110 @@ struct InstanceData {
     deny_external_editing: bool,
 }
 
+static STRUCTURE_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+const MAX_CACHED_WALKS: usize = 64;
+
+struct CachedWalk {
+    key: usize,
+    root: WeakInstance,
+    revision: u64,
+    items: std::sync::Arc<Vec<Instance>>,
+}
+
+static CACHED_WALKS: parking_lot::Mutex<Vec<CachedWalk>> = parking_lot::Mutex::new(Vec::new());
+
+struct CachedMatch {
+    key: usize,
+    name: &'static str,
+    root: WeakInstance,
+    revision: u64,
+    items: std::sync::Arc<Vec<Instance>>,
+}
+
+static CACHED_MATCHES: parking_lot::Mutex<Vec<CachedMatch>> = parking_lot::Mutex::new(Vec::new());
+
+pub fn structure_revision() -> u64 {
+    STRUCTURE_REVISION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+type Extra = Box<dyn std::any::Any + Send + Sync>;
+
 struct InstanceInner {
     class: &'static ClassDescriptor,
     uuid: Uuid,
     data: RwLock<InstanceData>,
     signals: InstanceSignals,
+    revision: std::sync::atomic::AtomicU64,
+    subtree: std::sync::atomic::AtomicU64,
+    watch: std::sync::atomic::AtomicU8,
+    queued: std::sync::atomic::AtomicU8,
+    extras: Mutex<Vec<Extra>>,
+}
+
+struct DataWrite<'a> {
+    guard: Option<parking_lot::RwLockWriteGuard<'a, InstanceData>>,
+    instance: &'a Instance,
+}
+
+impl std::ops::Deref for DataWrite<'_> {
+    type Target = InstanceData;
+
+    fn deref(&self) -> &InstanceData {
+        match &self.guard {
+            Some(guard) => guard,
+            None => unreachable!(),
+        }
+    }
+}
+
+impl std::ops::DerefMut for DataWrite<'_> {
+    fn deref_mut(&mut self) -> &mut InstanceData {
+        match &mut self.guard {
+            Some(guard) => guard,
+            None => unreachable!(),
+        }
+    }
+}
+
+impl Drop for DataWrite<'_> {
+    fn drop(&mut self) {
+        self.guard.take();
+        let inner = &self.instance.0;
+        inner.revision.fetch_add(1, std::sync::atomic::Ordering::Release);
+        if inner.class.inherits(&parts::BASE_PART) {
+            crate::raycast::part_written(self.instance.ptr_id());
+        }
+        let watch = inner.watch.load(std::sync::atomic::Ordering::Acquire);
+        if watch != 0 {
+            changes::notify(self.instance, watch);
+        }
+    }
+}
+
+impl Drop for InstanceInner {
+    fn drop(&mut self) {
+        LIVE_INSTANCES.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        self.class.meta.count_live(false);
+    }
+}
+
+fn remove_child(children: &mut VecDeque<Instance>, child: &Instance) {
+    let count = children.len();
+    for offset in 0..count.div_ceil(2) {
+        if children[offset] == *child {
+            children.remove(offset);
+            break;
+        }
+        let back = count - 1 - offset;
+        if children[back] == *child {
+            children.remove(back);
+            break;
+        }
+    }
+    if children.capacity() > 64 && children.len() * 4 < children.capacity() {
+        children.shrink_to(children.len() * 2);
+    }
 }
 
 #[derive(Clone)]
@@ -246,6 +362,10 @@ impl WeakInstance {
 
     pub fn upgrade(&self) -> Option<Instance> {
         self.0.upgrade().map(Instance)
+    }
+
+    pub fn is_alive(&self) -> bool {
+        self.0.strong_count() > 0
     }
 }
 
@@ -316,6 +436,8 @@ impl Instance {
         archivable: bool,
         state: Box<dyn ClassState>,
     ) -> Instance {
+        LIVE_INSTANCES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        class.meta.count_live(true);
         Instance(Arc::new(InstanceInner {
             class,
             uuid,
@@ -323,7 +445,7 @@ impl Instance {
                 name,
                 archivable,
                 parent: None,
-                children: Vec::new(),
+                children: VecDeque::new(),
                 destroyed: false,
                 state,
                 attributes: BTreeMap::new(),
@@ -334,7 +456,56 @@ impl Instance {
                 deny_external_editing: true,
             }),
             signals: InstanceSignals::new(),
+            revision: std::sync::atomic::AtomicU64::new(0),
+            subtree: std::sync::atomic::AtomicU64::new(0),
+            watch: std::sync::atomic::AtomicU8::new(0),
+            queued: std::sync::atomic::AtomicU8::new(0),
+            extras: Mutex::new(Vec::new()),
         }))
+    }
+
+    pub fn with_extra<T: Default + Send + Sync + 'static, R>(&self, action: impl FnOnce(&mut T) -> R) -> R {
+        let mut extras = self.0.extras.lock();
+        let index = match extras.iter().position(|extra| extra.is::<T>()) {
+            Some(index) => index,
+            None => {
+                extras.push(Box::<T>::default());
+                extras.len() - 1
+            }
+        };
+        let extra = extras[index].downcast_mut::<T>().expect("extras are stored by type");
+        action(extra)
+    }
+
+    pub fn existing_extra<T: 'static, R>(&self, action: impl FnOnce(&mut T) -> R) -> Option<R> {
+        let mut extras = self.0.extras.lock();
+        extras.iter_mut().find_map(|extra| extra.downcast_mut::<T>()).map(action)
+    }
+
+    pub fn take_extra<T: 'static>(&self) -> Option<T> {
+        let mut extras = self.0.extras.lock();
+        let index = extras.iter().position(|extra| extra.is::<T>())?;
+        extras.swap_remove(index).downcast::<T>().ok().map(|extra| *extra)
+    }
+
+    pub fn strong_count(&self) -> usize {
+        Arc::strong_count(&self.0)
+    }
+
+    pub fn subtree_size(&self, limit: usize) -> usize {
+        let mut count = 1;
+        let mut stack = vec![self.clone()];
+        while let Some(next) = stack.pop() {
+            let children = next.0.data.read().children.iter().cloned().collect::<Vec<_>>();
+            for child in children {
+                count += 1;
+                if count >= limit {
+                    return count;
+                }
+                stack.push(child);
+            }
+        }
+        count
     }
 
     pub fn attribute(&self, name: &str) -> Option<Variant> {
@@ -351,7 +522,7 @@ impl Instance {
             return Err(InstanceError::InvalidValue(format!("{} can't be stored in an attribute", value.type_name())));
         }
         let changed = {
-            let mut data = self.0.data.write();
+            let mut data = self.data_mut();
             match value {
                 Variant::Nil => data.attributes.remove(name).is_some(),
                 value => data.attributes.insert(name.to_string(), value.clone()).as_ref() != Some(&value),
@@ -373,7 +544,7 @@ impl Instance {
 
     pub fn set_behaviour(&self, behaviour: Option<&Instance>) {
         let changed = {
-            let mut data = self.0.data.write();
+            let mut data = self.data_mut();
             let current = data.behaviour.as_ref().and_then(WeakInstance::upgrade);
             if current.as_ref() == behaviour {
                 false
@@ -396,7 +567,7 @@ impl Instance {
 
     pub fn set_behaviour_expose(&self, text: String) {
         let changed = {
-            let mut data = self.0.data.write();
+            let mut data = self.data_mut();
             std::mem::replace(&mut data.behaviour_expose, text.clone()) != text
         };
         if changed {
@@ -410,7 +581,7 @@ impl Instance {
 
     pub fn set_deny_external_editing(&self, deny: bool) {
         let changed = {
-            let mut data = self.0.data.write();
+            let mut data = self.data_mut();
             std::mem::replace(&mut data.deny_external_editing, deny) != deny
         };
         if changed {
@@ -424,7 +595,7 @@ impl Instance {
             (data.behaviour_expose.clone(), data.deny_external_editing)
         };
         self.set_behaviour(behaviour);
-        let mut data = self.0.data.write();
+        let mut data = self.data_mut();
         data.behaviour_expose = expose;
         data.deny_external_editing = deny;
     }
@@ -435,7 +606,7 @@ impl Instance {
 
     pub fn set_awake(&self, awake: bool) {
         let changed = {
-            let mut data = self.0.data.write();
+            let mut data = self.data_mut();
             std::mem::replace(&mut data.awake, awake) != awake
         };
         if changed {
@@ -459,7 +630,7 @@ impl Instance {
     pub fn add_tag(&self, tag: &str) -> Result<bool, InstanceError> {
         collection::validate_tag(tag)?;
         let added = {
-            let mut data = self.0.data.write();
+            let mut data = self.data_mut();
             if data.tags.iter().any(|existing| existing == tag) {
                 false
             } else {
@@ -475,7 +646,7 @@ impl Instance {
 
     pub fn remove_tag(&self, tag: &str) -> bool {
         let removed = {
-            let mut data = self.0.data.write();
+            let mut data = self.data_mut();
             let before = data.tags.len();
             data.tags.retain(|existing| existing != tag);
             data.tags.len() != before
@@ -522,6 +693,35 @@ impl Instance {
         self.0.uuid
     }
 
+    fn data_mut(&self) -> DataWrite<'_> {
+        DataWrite { guard: Some(self.0.data.write()), instance: self }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.0.revision.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn subtree_revision(&self) -> u64 {
+        self.0.subtree.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn bump_subtree(&self) {
+        let mut node = Some(self.clone());
+        while let Some(current) = node {
+            current.0.subtree.fetch_add(1, std::sync::atomic::Ordering::Release);
+            node = current.parent();
+        }
+    }
+
+    pub fn children_revision(&self) -> u64 {
+        self.0.data.read().children.iter().fold(0u64, |total, child| total.wrapping_add(child.revision()))
+    }
+
+    pub fn with_state_quiet<T: 'static, R>(&self, write: impl FnOnce(&mut T) -> R) -> Option<R> {
+        let mut data = self.0.data.write();
+        data.state.as_any_mut().downcast_mut::<T>().map(write)
+    }
+
     pub fn signals(&self) -> &InstanceSignals {
         &self.0.signals
     }
@@ -535,7 +735,7 @@ impl Instance {
     }
 
     pub(crate) fn set_name_raw(&self, name: String) {
-        self.0.data.write().name = name;
+        self.data_mut().name = name;
     }
 
     pub fn archivable(&self) -> bool {
@@ -547,7 +747,7 @@ impl Instance {
     }
 
     pub(crate) fn set_archivable_raw(&self, archivable: bool) {
-        self.0.data.write().archivable = archivable;
+        self.data_mut().archivable = archivable;
     }
 
     pub fn is_destroyed(&self) -> bool {
@@ -559,7 +759,55 @@ impl Instance {
     }
 
     pub fn children(&self) -> Vec<Instance> {
-        self.0.data.read().children.clone()
+        self.0.data.read().children.iter().cloned().collect()
+    }
+
+    pub fn child_count(&self) -> usize {
+        self.0.data.read().children.len()
+    }
+
+    pub fn cached_descendants(&self) -> std::sync::Arc<Vec<Instance>> {
+        let revision = self.subtree_revision();
+        let key = self.ptr_id();
+        {
+            let mut walks = CACHED_WALKS.lock();
+            walks.retain(|walk| walk.root.upgrade().is_some_and(|root| root.subtree_revision() == walk.revision));
+            if let Some(walk) = walks.iter().find(|walk| walk.key == key) {
+                return walk.items.clone();
+            }
+        }
+        let items = std::sync::Arc::new(self.descendants());
+        if self.subtree_revision() == revision {
+            let mut walks = CACHED_WALKS.lock();
+            walks.retain(|walk| walk.key != key);
+            if walks.len() >= MAX_CACHED_WALKS {
+                walks.remove(0);
+            }
+            walks.push(CachedWalk { key, root: self.downgrade(), revision, items: items.clone() });
+        }
+        items
+    }
+
+    pub fn cached_matching(&self, name: &'static str, filter: fn(&Instance) -> bool) -> std::sync::Arc<Vec<Instance>> {
+        let revision = self.subtree_revision();
+        let key = self.ptr_id();
+        {
+            let mut matches = CACHED_MATCHES.lock();
+            matches.retain(|cached| cached.root.upgrade().is_some_and(|root| root.subtree_revision() == cached.revision));
+            if let Some(cached) = matches.iter().find(|cached| cached.key == key && cached.name == name) {
+                return cached.items.clone();
+            }
+        }
+        let items = std::sync::Arc::new(self.cached_descendants().iter().filter(|instance| filter(instance)).cloned().collect::<Vec<_>>());
+        if self.subtree_revision() == revision {
+            let mut matches = CACHED_MATCHES.lock();
+            matches.retain(|cached| !(cached.key == key && cached.name == name));
+            if matches.len() >= MAX_CACHED_WALKS * 2 {
+                matches.remove(0);
+            }
+            matches.push(CachedMatch { key, name, root: self.downgrade(), revision, items: items.clone() });
+        }
+        items
     }
 
     pub fn descendants(&self) -> Vec<Instance> {
@@ -679,18 +927,33 @@ impl Instance {
                 if !force && parent.class().meta.leaf {
                     return Err(InstanceError::ParentLocked(format!("{} cannot have children", parent.class_name())));
                 }
+                if !force && self.class().meta.strict_parents && !self.class().accepts_parent(parent) {
+                    return Err(InstanceError::ParentLocked(format!(
+                        "{} can only be parented to a {}, not {}",
+                        self.class_name(),
+                        self.class().meta.parents.join(" or "),
+                        parent.class_name()
+                    )));
+                }
             }
             let old_parent = self.parent();
             if old_parent.as_ref() == parent {
                 return Ok(());
             }
             if let Some(old) = &old_parent {
-                old.0.data.write().children.retain(|child| child != self);
+                remove_child(&mut old.data_mut().children, self);
             }
             if let Some(parent) = parent {
-                parent.0.data.write().children.push(self.clone());
+                parent.data_mut().children.push_back(self.clone());
             }
-            self.0.data.write().parent = parent.map(Instance::downgrade);
+            self.data_mut().parent = parent.map(Instance::downgrade);
+            if let Some(old) = &old_parent {
+                old.bump_subtree();
+            }
+            if let Some(parent) = parent {
+                parent.bump_subtree();
+            }
+            STRUCTURE_REVISION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             old_parent
         };
         if collection::any_tagged() {
@@ -698,6 +961,9 @@ impl Instance {
         }
         if crate::scripting::behaviour::any_used() {
             crate::scripting::behaviour::touched(self);
+        }
+        if parent.is_none() && old_parent.is_some() && !self.is_destroyed() {
+            crate::gc::note(self, self.subtree_size(crate::memory::DETACH_COUNT_LIMIT), crate::gc::Reason::Detached);
         }
         let payload = || vec![Variant::Instance(Some(self.clone()))];
         if let Some(old) = old_parent {
@@ -714,31 +980,39 @@ impl Instance {
         if self.is_service() || self.is_data_model() {
             return Err(InstanceError::CannotDestroy(format!("Cannot destroy {}", self.full_name())));
         }
-        self.destroy_internal();
+        let destroyed = self.destroy_internal();
+        if destroyed > 0 {
+            crate::gc::note(self, destroyed, crate::gc::Reason::Destroyed);
+        }
         Ok(())
     }
 
-    fn destroy_internal(&self) {
+    fn destroy_internal(&self) -> usize {
         {
-            let mut data = self.0.data.write();
+            let mut data = self.data_mut();
             if data.destroyed {
-                return;
+                return 0;
             }
             data.destroyed = true;
         }
         self.signals().destroying.fire(vec![]);
+        let mut destroyed = 1;
         for child in self.children() {
-            child.destroy_internal();
+            destroyed += child.destroy_internal();
         }
         let _ = self.reparent(None, true);
         release_runtime_state(self);
         self.signals().disconnect_all();
+        destroyed
     }
 
     pub fn clear_all_children(&self) {
         for child in self.children() {
             if !child.is_service() {
-                child.destroy_internal();
+                let destroyed = child.destroy_internal();
+                if destroyed > 0 {
+                    crate::gc::note(&child, destroyed, crate::gc::Reason::Destroyed);
+                }
             }
         }
     }
@@ -775,7 +1049,7 @@ impl Instance {
         };
         let copy = Self::from_parts(self.class(), Uuid::new_v4(), name, archivable, state);
         {
-            let mut data = copy.0.data.write();
+            let mut data = copy.data_mut();
             data.attributes = attributes;
             data.tags = tags;
             data.behaviour = behaviour;
@@ -784,13 +1058,13 @@ impl Instance {
             data.deny_external_editing = deny_external_editing;
         }
         clones.insert(self.ptr_id(), copy.clone());
-        let copied_children: Vec<Instance> = children.iter().map(|child| child.clone_recursive(clones)).collect();
+        let copied_children: VecDeque<Instance> = children.iter().map(|child| child.clone_recursive(clones)).collect();
         {
-            let mut data = copy.0.data.write();
+            let mut data = copy.data_mut();
             data.children = copied_children.clone();
         }
         for child in copied_children {
-            child.0.data.write().parent = Some(copy.downgrade());
+            child.data_mut().parent = Some(copy.downgrade());
         }
         copy
     }
@@ -864,7 +1138,7 @@ impl Instance {
     pub fn update_state<T: TrackedState, R>(&self, update: impl FnOnce(&mut T) -> R) -> Option<R> {
         let track = self.signals().wants_changes();
         let (result, changed) = {
-            let mut data = self.0.data.write();
+            let mut data = self.data_mut();
             let state = data.state.as_any_mut().downcast_mut::<T>()?;
             if track {
                 let before = state.clone();
@@ -894,7 +1168,7 @@ impl Instance {
     }
 
     pub fn with_state_mut<T: 'static, R>(&self, write: impl FnOnce(&mut T) -> R) -> Option<R> {
-        let mut data = self.0.data.write();
+        let mut data = self.data_mut();
         data.state.as_any_mut().downcast_mut::<T>().map(write)
     }
 }
@@ -956,6 +1230,79 @@ mod tests {
         let camera = copy.current_camera().unwrap();
         assert!(camera.is_descendant_of(&copy));
         assert_ne!(camera.uuid(), game.current_camera().unwrap().uuid());
+    }
+
+    #[test]
+    fn runtime_signals_die_with_their_instance() {
+        let part = Instance::new("Part").unwrap();
+        let touched = crate::physics::touch_signal(&part, "Touched").unwrap();
+        let binding = touched.bind_native(None, |_| {});
+        drop(touched);
+        assert!(binding.is_connected());
+        part.set_parent(Some(&Instance::new("Folder").unwrap())).unwrap();
+        drop(part);
+        assert!(!binding.is_connected(), "the Touched signal is freed with its part");
+
+        let sound = Instance::new("Sound").unwrap();
+        let played = crate::sound::signal(&sound, "Played").unwrap();
+        let binding = played.bind_native(None, |_| {});
+        drop(played);
+        drop(sound);
+        assert!(!binding.is_connected(), "sound signals are freed with the sound");
+
+        let sink = Instance::new("UISink").unwrap();
+        let clicked = crate::gui::input::sink_signal(&sink, "Activated").unwrap();
+        let binding = clicked.bind_native(None, |_| {});
+        drop(clicked);
+        drop(sink);
+        assert!(!binding.is_connected());
+    }
+
+    #[test]
+    fn live_counts_follow_instances() {
+        let lights: Vec<Instance> = (0..50).map(|_| Instance::new("PointLight").unwrap()).collect();
+        let held = class_registry().get("PointLight").unwrap().meta.live();
+        assert!(held >= 50);
+        assert!(live_instances() >= 50);
+        assert!(live_instances_by_class().iter().any(|(class, count)| *class == "PointLight" && *count >= 50));
+        drop(lights);
+        assert_eq!(class_registry().get("PointLight").unwrap().meta.live(), held - 50);
+    }
+
+    #[test]
+    fn removing_children_keeps_order_from_either_end() {
+        let parent = Instance::new("Folder").unwrap();
+        let children: Vec<Instance> = (0..10)
+            .map(|index| {
+                let child = Instance::new("Folder").unwrap();
+                child.set_name(index.to_string()).unwrap();
+                child.set_parent(Some(&parent)).unwrap();
+                child
+            })
+            .collect();
+        for index in [0, 9, 5, 2] {
+            children[index].set_parent(None).unwrap();
+        }
+        let names: Vec<String> = parent.children().iter().map(Instance::name).collect();
+        assert_eq!(names, ["1", "3", "4", "6", "7", "8"]);
+        let big = Instance::new("Folder").unwrap();
+        for _ in 0..20_000 {
+            Instance::new("Folder").unwrap().set_parent(Some(&big)).unwrap();
+        }
+        let started = std::time::Instant::now();
+        big.clear_all_children();
+        assert_eq!(big.child_count(), 0);
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    }
+
+    #[test]
+    fn extras_are_typed_per_instance() {
+        let folder = Instance::new("Folder").unwrap();
+        assert_eq!(folder.existing_extra(|value: &mut u32| *value), None);
+        folder.with_extra(|value: &mut u32| *value = 7);
+        assert_eq!(folder.existing_extra(|value: &mut u32| *value), Some(7));
+        assert_eq!(folder.take_extra::<u32>(), Some(7));
+        assert_eq!(folder.take_extra::<u32>(), None);
     }
 
     #[test]

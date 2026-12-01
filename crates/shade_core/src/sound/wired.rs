@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 
-use super::dsp::{Effect, EffectKind};
+use super::dsp::{Effect, EffectKind, Occluder, Occlusion};
 use super::graph::{CompiledGraph, GraphPlayer, SoundGraph, compile};
-use super::{ENGINE, Engine, Pcm, audio_failure, child_chain, location, request_pcm, spatial_gains, with_runtime};
+use super::{ENGINE, Engine, Pcm, audio_failure, child_chain, occlusion, occlusion_targets, request_pcm, spatial_gains_of, with_runtime};
 use crate::datatypes::CFrame;
 use crate::instance::Instance;
 use crate::instance::sound::{ModifierState, WiredSoundState};
@@ -74,6 +74,7 @@ struct GraphParams {
     paused: bool,
     effects: Vec<(EffectKind, ModifierState)>,
     parameters: Vec<f32>,
+    occlusion: Option<Occlusion>,
 }
 
 struct GraphControl {
@@ -123,6 +124,7 @@ struct GraphVoice {
     params: GraphParams,
     version: u64,
     chain: Vec<(EffectKind, Effect)>,
+    occluder: Occluder,
     gains: [f32; 2],
     frame: [f32; 2],
     channel: usize,
@@ -139,6 +141,7 @@ impl GraphVoice {
             params: GraphParams::default(),
             version: 0,
             chain: Vec::new(),
+            occluder: Occluder::new(params.occlusion),
             gains: [0.0; 2],
             frame: [0.0; 2],
             channel: 0,
@@ -202,6 +205,7 @@ impl GraphVoice {
                 frame = effect.process(*kind, frame, settings, self.player.rate);
             }
         }
+        frame = self.occluder.process(frame, self.params.occlusion, self.player.rate);
         for channel in 0..2 {
             self.gains[channel] += (self.params.gains[channel] - self.gains[channel]) * GAIN_SMOOTHING;
             frame[channel] *= self.gains[channel];
@@ -269,6 +273,10 @@ impl WiredRuntime {
         }
     }
 
+    pub(super) fn has_voice(&self) -> bool {
+        self.voice.is_some()
+    }
+
     pub(super) fn disconnect_all(&self) {
         self.sound_event.disconnect_all();
         for signal in self.named.values() {
@@ -308,17 +316,20 @@ pub fn graph_path(instance: &Instance, root: &Path) -> Option<PathBuf> {
     instance.with_state(|state: &WiredSoundState| state.graph.clone()).filter(|graph| !graph.is_empty()).map(|graph| root.join(graph))
 }
 
-pub(super) fn step_wired(source: &Instance, root: Option<&Path>, listener: CFrame, delta: f32, engine: Option<&Engine>, gain: f32) {
+pub(super) fn step_wired(source: &Instance, root: Option<&Path>, listener: CFrame, delta: f32, engine: Option<&Engine>, gain: f32, pass: Option<&mut occlusion::Pass>) {
     let Some(state) = source.with_state(|state: &WiredSoundState| state.clone()) else {
         return;
     };
     let graph = root.filter(|_| !state.graph.is_empty()).and_then(|root| request_graph(&root.join(&state.graph)));
+    let sounding = state.playing || with_runtime(source, |runtime| runtime.wired.has_voice());
     let samples = match (&graph, root) {
-        (Some(graph), Some(root)) => load_samples(graph, root),
+        (Some(graph), Some(root)) if sounding => load_samples(graph, root),
         _ => None,
     };
     let (effects, _) = child_chain(source);
-    let spatial = spatial_gains(location(source), listener, state.roll_off_min, state.roll_off_max);
+    let emitter = occlusion::emitter(source);
+    let spatial = spatial_gains_of(emitter.as_ref(), listener, state.roll_off_min, state.roll_off_max);
+    let occluded = occlusion_targets(source, pass, state.playing, &[("wired", emitter.as_ref())])[0];
     let mut fire: Vec<(GameBindableInput, Vec<Variant>)> = Vec::new();
     let mut ended = false;
     let clock = with_runtime(source, |runtime| {
@@ -328,6 +339,9 @@ pub(super) fn step_wired(source: &Instance, root: Option<&Path>, listener: CFram
             for tick in runtime.ticks.iter_mut() {
                 tick.last = 0;
             }
+        }
+        if occluded.is_none() {
+            runtime.occlusion.reset();
         }
         let wired = &mut runtime.wired;
         wired.loaded = graph.clone();
@@ -364,6 +378,7 @@ pub(super) fn step_wired(source: &Instance, root: Option<&Path>, listener: CFram
             paused: !state.playing,
             effects: effects.clone(),
             parameters: parameters(graph, wired),
+            occlusion: occluded,
         };
         if let (Some(voice), Some(current)) = (wired.voice.clone(), wired.graph.clone()) {
             voice.set(params(&current, wired));
@@ -493,6 +508,7 @@ impl Preview {
             paused: false,
             effects: Vec::new(),
             parameters: graph.parameters.iter().map(|(name, _)| self.parameters.get(name).copied().unwrap_or(f32::NAN)).collect(),
+            occlusion: None,
         }
     }
 

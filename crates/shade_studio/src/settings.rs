@@ -70,6 +70,8 @@ pub struct StudioSettings {
     pub engine_path: String,
     pub window: WindowState,
     pub output: OutputSettings,
+    pub check_updates: bool,
+    pub skipped_version: String,
 }
 
 impl Default for StudioSettings {
@@ -82,6 +84,8 @@ impl Default for StudioSettings {
             engine_path: String::new(),
             window: WindowState::default(),
             output: OutputSettings::default(),
+            check_updates: true,
+            skipped_version: String::new(),
         }
     }
 }

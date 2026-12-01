@@ -170,6 +170,7 @@ type StaleReport = Vec<PathBuf>;
 pub struct ShaderGraphs {
     pub library: ShaderLibrary,
     registered: HashMap<u64, Vec<Handle<Shader>>>,
+    sources: HashMap<PathBuf, u64>,
     stale_tx: Sender<StaleReport>,
     stale_rx: Receiver<StaleReport>,
     checking: bool,
@@ -183,6 +184,7 @@ impl Default for ShaderGraphs {
         Self {
             library: ShaderLibrary::default(),
             registered: HashMap::new(),
+            sources: HashMap::new(),
             stale_tx,
             stale_rx,
             checking: false,
@@ -212,7 +214,30 @@ impl ShaderGraphs {
             }
             self.registered.insert(compiled.id, handles);
         }
+        if let Some(previous) = self.sources.insert(path.to_path_buf(), compiled.id)
+            && previous != compiled.id
+        {
+            self.release(previous);
+        }
         Some(compiled)
+    }
+
+    fn release(&mut self, id: u64) {
+        if self.sources.values().any(|used| *used == id) {
+            return;
+        }
+        let Some(handles) = self.registered.remove(&id) else {
+            return;
+        };
+        SHADERS.write().remove(&id);
+        UI_SHADERS.write().remove(&id);
+        MEDIUM_SHADERS.write().remove(&id);
+        MEDIUM_UI_SHADERS.write().remove(&(id ^ MEDIUM_UI_KEY));
+        drop(handles);
+    }
+
+    pub fn registered_count(&self) -> usize {
+        self.registered.len()
     }
 
     pub fn compiled(&mut self, path: &Path, root: Option<&Path>) -> Option<Arc<CompiledShader>> {

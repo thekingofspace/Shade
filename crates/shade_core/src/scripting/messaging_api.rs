@@ -182,7 +182,13 @@ pub fn messaging_methods(lua: &Lua) -> mlua::Result<Vec<(&'static str, Function)
             "SubscribeSerial",
             lua.create_function(|lua, (_, topic, callback): (Instance, String, Function)| {
                 let runtime = client_only(lua)?;
-                let signal = TOPICS.lock().entry(topic).or_insert_with(|| GameBindableInput::new("Message")).clone();
+                let signal = {
+                    let mut topics = TOPICS.lock();
+                    if topics.len() >= 64 {
+                        topics.retain(|_, signal| signal.has_bindings());
+                    }
+                    topics.entry(topic).or_insert_with(|| GameBindableInput::new("Message")).clone()
+                };
                 let id = format!("subscription_{}", NEXT.fetch_add(1, Ordering::Relaxed));
                 let binding = signal.bind_lua(id, callback.clone(), runtime.scheduler.clone());
                 runtime.track_binding(&callback, &binding);

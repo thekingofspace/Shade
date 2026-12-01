@@ -107,7 +107,7 @@ pub fn overlap(root: &Instance, volume: &Volume, filter: &OverlapFilter, skip: O
     let masks = filter.collision_group.as_ref().map(|group| groups.masks(group));
     let (center, radius) = bounding_sphere(volume);
     let mut found = Vec::new();
-    for part in crate::raycast::workspace_parts(root) {
+    for part in crate::raycast::parts_near(root, center, radius + EPSILON) {
         if part.class_name() == "Union" || skip.is_some_and(|skip| skip == part.instance()) {
             continue;
         }
@@ -181,5 +181,88 @@ mod tests {
         assert!(!rectangles_overlap(a, rotated));
         let touching = [Vec2::new(8.0, 5.0), Vec2::new(13.0, 0.0), Vec2::new(18.0, 5.0), Vec2::new(13.0, 10.0)];
         assert!(rectangles_overlap(a, touching));
+    }
+
+    fn reference(root: &Instance, volume: &Volume, filter: &OverlapFilter, skip: Option<&Instance>) -> Vec<BasePart> {
+        let groups = crate::instance::collision::groups_of(root);
+        let masks = filter.collision_group.as_ref().map(|group| groups.masks(group));
+        let (center, radius) = bounding_sphere(volume);
+        let mut found = Vec::new();
+        for part in crate::raycast::workspace_parts(root) {
+            if part.class_name() == "Union" || skip.is_some_and(|skip| skip == part.instance()) {
+                continue;
+            }
+            let state = part.read(Clone::clone);
+            if !accepts(filter, &part, &state, masks, &groups) {
+                continue;
+            }
+            let candidate = part_volume(&state);
+            let (other_center, other_radius) = bounding_sphere(&candidate);
+            if center.distance(other_center) > radius + other_radius + EPSILON {
+                continue;
+            }
+            if volumes_overlap(volume, &candidate) {
+                found.push(part);
+                if filter.max_parts > 0 && found.len() >= filter.max_parts {
+                    break;
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn cached_overlap_matches_a_full_scan() {
+        let game = DataModel::new(None);
+        let workspace = game.workspace().unwrap();
+        let mut seed = 99u64;
+        let mut next = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 40) as f32) / (1u64 << 24) as f32
+        };
+        let mut parts = Vec::new();
+        for index in 0..3000 {
+            let part = Part::new();
+            part.set_shape([crate::enums::PartShape::Block, crate::enums::PartShape::Ball][index % 2]);
+            part.set_size(Vector3::new(0.5 + next() * 6.0, 0.5 + next() * 6.0, 0.5 + next() * 6.0));
+            part.set_cframe(CFrame::from_euler_angles_yxz(next() * 6.0, next() * 6.0, 0.0).with_position(Vector3::new(next() * 200.0 - 100.0, next() * 200.0 - 100.0, next() * 200.0 - 100.0)));
+            if index % 7 == 0 {
+                part.instance().set_property("CanQuery", Variant::Bool(false)).unwrap();
+            }
+            part.instance().set_parent(Some(workspace.instance())).unwrap();
+            parts.push(part);
+        }
+        let mut full_scan = std::time::Duration::ZERO;
+        let mut cached = std::time::Duration::ZERO;
+        for round in 0..300 {
+            if round % 50 == 49 {
+                for part in parts.iter().step_by(13) {
+                    part.set_position(part.position() + Vector3::new(next() * 10.0 - 5.0, 0.0, 0.0));
+                }
+            }
+            let center = Vector3::new(next() * 220.0 - 110.0, next() * 220.0 - 110.0, next() * 220.0 - 110.0);
+            let volume = if round % 2 == 0 {
+                Volume::Sphere { center: center.to_vec3(), radius: next() * 20.0 }
+            } else {
+                Volume::Box { cframe: CFrame::from_euler_angles_yxz(next() * 3.0, 0.2, 0.0).with_position(center), size: Vec3::new(next() * 30.0, next() * 30.0, next() * 30.0) }
+            };
+            let filter = OverlapFilter {
+                instances: if round % 3 == 0 { vec![parts[round].instance().clone()] } else { Vec::new() },
+                mode: if round % 5 == 0 { FilterMode::Include } else { FilterMode::Exclude },
+                respect_can_collide: round % 4 == 0,
+                max_parts: if round % 6 == 0 { 3 } else { 0 },
+                collision_group: None,
+            };
+            let skip = (round % 8 == 0).then(|| parts[round * 3].instance().clone());
+            let started = std::time::Instant::now();
+            let expected = reference(game.instance(), &volume, &filter, skip.as_ref());
+            full_scan += started.elapsed();
+            let started = std::time::Instant::now();
+            let actual = overlap(game.instance(), &volume, &filter, skip.as_ref());
+            cached += started.elapsed();
+            let names = |found: &[BasePart]| found.iter().map(|part| part.instance().ptr_id()).collect::<Vec<_>>();
+            assert_eq!(names(&expected), names(&actual), "round {round}");
+        }
+        println!("300 overlap queries over 3000 parts: full scan {:.1} ms, cached tree {:.1} ms", full_scan.as_secs_f64() * 1000.0, cached.as_secs_f64() * 1000.0);
     }
 }

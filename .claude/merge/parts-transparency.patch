@@ -1,0 +1,20 @@
+--- a/crates/shade_core/src/render/parts.rs
++++ b/crates/shade_core/src/render/parts.rs
+@@ render_parts
+         let is_mesh = !state.mesh_id.is_empty() && crate::instance::ClassHandle::instance(&part).is_a("MeshPart");
+-        let model_mesh = if is_mesh { model_meshes.get(&state.mesh_id, root.as_deref(), &mut meshes) } else { None };
++        let stripped = visible && state.transparency >= 1.0;
++        let model_mesh = if is_mesh && !stripped { model_meshes.get(&state.mesh_id, root.as_deref(), &mut meshes) } else { None };
+@@
+-        let texture_id = if is_mesh { Some(state.texture_id.clone()).filter(|id| !id.is_empty()) } else { None };
++        let texture_id = if is_mesh && !stripped { Some(state.texture_id.clone()).filter(|id| !id.is_empty()) } else { None };
+@@
+         let mut resolved = match &texture {
++            _ if stripped => Textures::default(),
+             Some(texture) => resolve_textures(&mut textures, root.as_deref(), &texture_surface(texture)),
+@@
+         let graph = look
+             .surface
+             .as_ref()
++            .filter(|_| !stripped)
+             .and_then(|surface| map_path(root.as_deref()?, &surface.shader))

@@ -9,7 +9,7 @@ I set the structure, the style and the rules, and checked the pages.
 
 ## Code
 
-AI assisted in the code. The majority of the code is written by me.
+AI assisted in the code. The majority of the code is written by me. Claude Code was used in some parts of the code to help port over code from older projects.
 
 ## Tests
 

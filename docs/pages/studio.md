@@ -27,7 +27,7 @@ Use the **View** menu to show or hide the Assets, Explorer, Properties and Outpu
 | View | Asset Browser, Explorer, Properties, Output |
 | Insert | The insert menu (see [Inserting objects](#inserting-objects)) |
 | Project | New Extension…, Open Extensions Folder, Open Build Folder |
-| Help | About Shade Studio |
+| Help | About Shade Studio, Check for Updates…, Release Notes (after a check) |
 
 ## Ribbon tabs
 
@@ -116,7 +116,7 @@ The Explorer shows three sections:
 
 - the open scene (named after it), with its services;
 - **Shared**, with GameModuleService;
-- **Server**, with ServerScriptService.
+- **Server**, with ServerScriptService and the server's own GameStorage.
 
 Hidden services, such as RunService and NetworkingService, are not shown. Scripts reach them with `game:GetService`. The parts inside a Union are not shown either.
 
@@ -150,6 +150,8 @@ The insert menu opens from **Insert** in the menu bar, from **+** on an Explorer
 ## Properties
 
 The Properties panel shows the class of the selected instance and its properties, grouped by category. Each change is one undo step.
+
+Some properties only appear while a switch on the same instance is on. For example, SoundService's `Occlusion*` tuning properties show only while `SoundOcclusion` is checked.
 
 | Type | Editor |
 | --- | --- |
@@ -188,10 +190,15 @@ Double-clicking a file in Assets does this:
 | `.shad` | Opens the [shader graph editor](#shader-editors). |
 | `.shadsg` | Opens the [sound graph editor](#sound-graph-editor). |
 | `.shadanim` | Opens the [animation editor](#animation-editor). |
-| `.fbx` | Inserts the file as a Model of MeshParts in front of the camera. |
+| `.fbx` | Inserts the file as a Model of MeshParts in front of the camera. See [FBX models](models.md#inserting-a-model-in-studio). |
 | Anything else | Opens it in your system's default program. |
 
-The right-click menu on a file has **Open** (or **Edit Graph**, **Edit Animation**), **Show in Folder** and **Delete**. Shader graphs also have **Open as Text**. FBX files have **Insert LoadModel** and an **Insert Part** submenu that inserts a single mesh. Right-click the Assets header or a folder for **New Shader Graph**, **New Code Shader** and **New Sound Graph**.
+The right-click menu on a file has **Open** (or **Edit Graph**, **Edit Animation**), **Show in Folder** and **Delete**. Shader graphs also have **Open as Text**. FBX files have **Insert LoadModel** and an **Insert Part** submenu that inserts a single mesh. Right-click the Assets header or a folder for **New Shader Graph**, **New Code Shader**, **New Medium Shader** and **New Sound Graph**, plus:
+
+- **New Text File** and **New JSON File** create `NewFile.txt` or `NewData.json` (with `{}`) and open it in your system's default program.
+- **Import Files…** copies any files you pick into that folder: JSON, text, CSV, or your own formats. A file whose name is taken gets ` (2)`, ` (3)`, ... added.
+
+Scripts read these files with [AssetService:ReadAsync](api/services/AssetService.md#readasync), and they are packed into compiled builds like every other file in `assets/`.
 
 **Delete** moves the file or folder to `.shade/trash/assets/<timestamp>/` after you confirm.
 
@@ -309,9 +316,9 @@ fn surface(input: ShadeInput) -> ShadeOutput {
 
 Material, Shadable, EffectMedium and PostProcessing use a shader through their `Shader` property. See [Shaders](shaders.md), [Lighting](api/lighting.md) and [World](api/world.md).
 
-A Texture node has a **Name** field. Scripts swap a named texture with `SetTexture`. A Parameter node has a **Type** field that sets the editor the Properties panel uses.
+A Texture node has **Name** and **Default** fields. A named Texture node is an image parameter: the Properties panel lists it and scripts set it with `SetTexture`. The default image is optional; without one the node samples white and its **HasImage** output is 0 (see [Image parameters](shaders.md#image-parameters)). A Parameter node has a **Type** field that sets the editor the Properties panel uses.
 
-When the selected instance has a shader, the Properties panel shows a **Shader Parameters** section with its parameters and named textures. See [Shaders](shaders.md#editing-in-studio).
+When the selected instance has a shader, the Properties panel shows a **Shader Parameters** section with its parameters and image slots, including slots with no default image. See [Shaders](shaders.md#editing-in-studio).
 
 ## Sound graph editor
 
@@ -332,7 +339,7 @@ See [Sound](api/sound.md).
 
 | Tab | Contents |
 | --- | --- |
-| Studio | Interface scale (0.75 to 2), dark theme, the engine source folder used to compile games (empty means the source this Studio was built from), Reset panel layout. |
+| Studio | Interface scale (0.75 to 2), dark theme, the engine source folder used to compile games (empty means the source this Studio was built from), **Check for updates on startup** (see [Updates](#updates)), Reset panel layout. |
 | Project | Project name, game name (used for the executable), version, the start scene and the scene list. **Apply** saves them to `project.shade`. |
 | Compile | Platforms, optimized release build, also build the server, ship the environment key with the server, output folder. **Apply** or **Apply and Compile**. |
 | Environment | Environment values. Names are listed with hidden values and a scope picker (Client, Server or Both). Add a value with a name, value and scope, then **Set**. |
@@ -346,6 +353,25 @@ Studio keeps its own settings (recent projects, panel layout, interface scale, t
 | Linux | `$XDG_CONFIG_HOME/shade-studio/settings.json`, or `~/.config/shade-studio/settings.json` |
 
 Changes are saved about a second after you make them.
+
+## Updates
+
+A Studio installed with the [installer or the install scripts](getting-started.md#install) can update itself. Nothing is downloaded or changed until you choose **Update**.
+
+1. On startup, and every four hours while it runs, Studio asks GitHub for the latest release in the background. The answer is cached in `update-check.json` next to the settings file, so startup asks GitHub at most every 12 hours. Without a network nothing is shown. Turn the check off with **Settings > Studio > Check for updates on startup**. **Help > Check for Updates…** always checks right away.
+2. When a newer release exists, a notice in the bottom-right corner says **Shade 0.2.1 is available** with:
+   - **Update**: download and install it.
+   - **Not now**: hide the notice until Studio restarts. A **Shade 0.2.1 available** button stays at the right end of the menu bar.
+   - **Skip this version**: never mention this version again. A manual check still shows it.
+   - **Release notes**: opens the Updates window with the notes and a link to GitHub.
+3. **Update** downloads the archive for your system, checks it against the release's `SHA256SUMS`, unpacks it into `.staging` inside the install folder and fetches the engine source at the new tag. You can keep working. Then it swaps the new programs into `bin/` and switches `source/` to the new tag. If any step fails, the previous files are put back and the notice shows the error.
+4. The notice then asks **Shade 0.2.1 is installed. Restart to load it?**
+   - **Restart now** closes Studio the normal way (it asks to save unsaved changes) and reopens the new version with the same project.
+   - **Later** keeps working with the running version. A **Restart to update** button stays in the menu bar, and the next launch loads the new version.
+
+On Linux the new files are renamed over the old ones, which is safe while Studio runs. Windows can't replace a running program, so the running `.exe` files are moved into `.trash` in the install folder first and deleted the next time Studio starts.
+
+A Studio built from source (`cargo run`, `target/`), one unpacked by hand, or one whose folder is read-only shows **Updates are managed by your build** instead of **Update**: update those with git or the installer.
 
 ## Window state and F11
 

@@ -339,8 +339,25 @@ fn source_of(mesh_id: &str) -> Option<Uuid> {
     Uuid::parse_str(mesh_id.strip_prefix(PREFIX)?).ok()
 }
 
-fn sweep(store: &mut HashMap<Uuid, Entry>) {
-    store.retain(|_, entry| entry.owner.upgrade().is_some_and(|owner| !owner.is_destroyed()));
+fn sweep(store: &mut HashMap<Uuid, Entry>) -> Vec<Entry> {
+    let dead: Vec<Uuid> = store.iter().filter(|(_, entry)| entry.owner.upgrade().is_none_or(|owner| owner.is_destroyed())).map(|(uuid, _)| *uuid).collect();
+    let removed = dead.iter().filter_map(|uuid| store.remove(uuid)).collect();
+    crate::memory::shrink_map(store);
+    removed
+}
+
+pub fn sweep_store() {
+    let removed = sweep(&mut STORE.lock());
+    drop(removed);
+}
+
+pub fn release(instance: &Instance) {
+    let removed = STORE.lock().remove(&instance.uuid());
+    drop(removed);
+}
+
+pub fn stored_meshes() -> usize {
+    STORE.lock().len()
 }
 
 pub fn geometry(instance: &Instance) -> Arc<RwLock<Geometry>> {
@@ -353,18 +370,23 @@ pub fn geometry(instance: &Instance) -> Arc<RwLock<Geometry>> {
     let copied = source_of(&current).and_then(|source| store.get(&source)).map(|entry| entry.geometry.read().clone());
     let copied = copied.or_else(|| crate::mesh::registered_mesh(&current).map(|data| Geometry::from_mesh(&data)));
     let geometry = Arc::new(RwLock::new(copied.unwrap_or_default()));
-    if store.len() > 64 {
-        sweep(&mut store);
-    }
+    let removed = if store.len() > 64 { sweep(&mut store) } else { Vec::new() };
     store.insert(uuid, Entry { owner: WeakInstance::from(Some(instance)), geometry: geometry.clone(), data: None });
     drop(store);
+    drop(removed);
     commit(instance);
     geometry
 }
 
 pub fn adopt(instance: &Instance, geometry: Geometry) {
     let uuid = instance.uuid();
-    STORE.lock().insert(uuid, Entry { owner: WeakInstance::from(Some(instance)), geometry: Arc::new(RwLock::new(geometry)), data: None });
+    let removed = {
+        let mut store = STORE.lock();
+        let removed = if store.len() > 64 { sweep(&mut store) } else { Vec::new() };
+        store.insert(uuid, Entry { owner: WeakInstance::from(Some(instance)), geometry: Arc::new(RwLock::new(geometry)), data: None });
+        removed
+    };
+    drop(removed);
     commit(instance);
 }
 
@@ -382,7 +404,7 @@ pub fn commit(instance: &Instance) {
     }
     instance.update_state(|state: &mut BasePartState| {
         let follows = state.mesh_size == crate::datatypes::Vector3::ZERO || state.size == state.mesh_size || state.size == BasePartState::default().size;
-        state.mesh_id = id;
+        state.set_mesh_id(id);
         if follows {
             state.size = native;
         }
@@ -393,6 +415,22 @@ pub fn commit(instance: &Instance) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn destroyed_or_dropped_meshes_leave_the_store() {
+        let mesh = Instance::new("EditableMesh").unwrap();
+        let uuid = mesh.uuid();
+        geometry(&mesh).write().add_vertex(Vec3::ONE).unwrap();
+        assert!(STORE.lock().contains_key(&uuid));
+        mesh.destroy().unwrap();
+        assert!(!STORE.lock().contains_key(&uuid), "Destroy releases the geometry");
+        let dropped = Instance::new("EditableMesh").unwrap();
+        let uuid = dropped.uuid();
+        let _ = geometry(&dropped);
+        drop(dropped);
+        sweep_store();
+        assert!(!STORE.lock().contains_key(&uuid), "the sweep releases meshes whose instance is gone");
+    }
 
     #[test]
     fn geometry_edits_queries_and_conversions() {

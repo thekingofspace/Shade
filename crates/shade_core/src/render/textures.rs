@@ -34,12 +34,14 @@ pub struct TextureCache {
     receiver: Receiver<(TextureKey, Result<Image, String>)>,
     revision: u64,
     sizes: HashMap<TextureKey, UVec2>,
+    misses: u64,
+    failures: u64,
 }
 
 impl Default for TextureCache {
     fn default() -> Self {
         let (sender, receiver) = unbounded();
-        Self { slots: HashMap::new(), used: HashMap::new(), frame: 0, sender, receiver, revision: 0, sizes: HashMap::new() }
+        Self { slots: HashMap::new(), used: HashMap::new(), frame: 0, sender, receiver, revision: 0, sizes: HashMap::new(), misses: 0, failures: 0 }
     }
 }
 
@@ -115,9 +117,17 @@ impl TextureCache {
         self.used.insert(key.clone(), self.frame);
         match self.slots.get(&key) {
             Some(Slot::Ready(handle)) => return Some(handle.clone()),
-            Some(Slot::Loading | Slot::Failed) => return None,
+            Some(Slot::Loading) => {
+                self.misses += 1;
+                return None;
+            }
+            Some(Slot::Failed) => {
+                self.failures += 1;
+                return None;
+            }
             None => {}
         }
+        self.misses += 1;
         self.slots.insert(key.clone(), Slot::Loading);
         let sender = self.sender.clone();
         spawn_blocking(move || {
@@ -130,6 +140,34 @@ impl TextureCache {
             let _ = sender.send((key, result));
         });
         None
+    }
+
+    pub fn misses(&self) -> u64 {
+        self.misses
+    }
+
+    pub fn failures(&self) -> u64 {
+        self.failures
+    }
+
+    pub fn since(&self, misses: u64, failures: u64) -> crate::preload::ItemState {
+        if self.misses != misses {
+            crate::preload::ItemState::Pending
+        } else if self.failures != failures {
+            crate::preload::ItemState::Failed
+        } else {
+            crate::preload::ItemState::Ready
+        }
+    }
+
+    pub fn prepare(&mut self, key: TextureKey) -> crate::preload::ItemState {
+        let (misses, failures) = (self.misses, self.failures);
+        let _ = self.get(key);
+        self.since(misses, failures)
+    }
+
+    pub fn resident(&self) -> usize {
+        self.slots.len()
     }
 
     pub fn sweep(&mut self) {

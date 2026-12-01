@@ -395,18 +395,24 @@ impl SnarlViewer<EditorNode> for Viewer<'_> {
             return;
         }
         ui.vertical(|ui| {
-            let mut path = node.values.get("Path").and_then(|value| value.text()).unwrap_or("").to_string();
-            let response = ui.add(egui::TextEdit::singleline(&mut path).hint_text("textures/name.png").desired_width(150.0));
-            if response.changed() {
-                node.values.insert(String::from("Path"), NodeValue::Text(path.replace('\\', "/")));
-                self.changed = true;
-            }
-            let mut name = node.values.get(shade_core::shading::TEXTURE_NAME).and_then(|value| value.text()).unwrap_or("").to_string();
-            let response = ui.add(egui::TextEdit::singleline(&mut name).hint_text("Name for SetTexture").desired_width(150.0));
-            if response.changed() {
-                node.values.insert(shade_core::shading::TEXTURE_NAME.to_string(), NodeValue::Text(name.trim().to_string()));
-                self.changed = true;
-            }
+            ui.horizontal(|ui| {
+                ui.label("Name").on_hover_text("Makes this an image parameter: the Properties panel lists it and scripts set it with SetTexture(Name, image)");
+                let mut name = node.values.get(shade_core::shading::TEXTURE_NAME).and_then(|value| value.text()).unwrap_or("").to_string();
+                let response = ui.add(egui::TextEdit::singleline(&mut name).hint_text("Pattern").desired_width(110.0));
+                if response.changed() {
+                    node.values.insert(shade_core::shading::TEXTURE_NAME.to_string(), NodeValue::Text(name.trim().to_string()));
+                    self.changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Default").on_hover_text("Optional image under assets/, used until a script or the Properties panel sets one. Without it the node samples white and HasImage is 0");
+                let mut path = node.values.get("Path").and_then(|value| value.text()).unwrap_or("").to_string();
+                let response = ui.add(egui::TextEdit::singleline(&mut path).hint_text("optional").desired_width(110.0));
+                if response.changed() {
+                    node.values.insert(String::from("Path"), NodeValue::Text(path.replace('\\', "/")));
+                    self.changed = true;
+                }
+            });
         });
     }
 

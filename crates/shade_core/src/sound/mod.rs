@@ -4,6 +4,7 @@ pub mod graph;
 pub mod hooks;
 pub mod kit;
 pub mod nodes;
+pub mod occlusion;
 pub mod processors;
 pub mod wired;
 
@@ -21,10 +22,11 @@ use parking_lot::Mutex;
 use uuid::Uuid;
 
 use crate::datatypes::CFrame;
+use crate::enums::SoundDampeningMode;
 use crate::instance::sound::{ModifierState, SoundOutputState, SoundServiceState, SoundState, WireState, WiredSoundState};
-use crate::instance::{BasePart, ClassHandle, Instance};
+use crate::instance::{BasePart, Instance, WeakInstance};
 use crate::signal::GameBindableInput;
-use dsp::{Effect, EffectKind};
+use dsp::{Effect, EffectKind, Occluder, Occlusion};
 
 const PARAMETER_BLOCK: u32 = 64;
 const GAIN_SMOOTHING: f32 = 0.002;
@@ -52,7 +54,7 @@ impl Pcm {
 enum PcmSlot {
     Loading,
     Ready { pcm: Weak<Pcm>, keep: Option<(Arc<Pcm>, Instant)> },
-    Failed(String),
+    Failed(String, Instant),
 }
 
 static PCM: LazyLock<Mutex<HashMap<PathBuf, PcmSlot>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -73,19 +75,49 @@ pub fn decode(bytes: Vec<u8>) -> Result<Pcm, String> {
     Ok(Pcm { samples, frames, sample_rate })
 }
 
-pub fn request_pcm(path: &Path) -> Option<Arc<Pcm>> {
-    let mut slots = PCM.lock();
+const FAILED_RETRY: Duration = Duration::from_secs(30);
+
+fn expire_slots(slots: &mut HashMap<PathBuf, PcmSlot>) {
     let now = Instant::now();
+    let mut expired = Vec::new();
     for slot in slots.values_mut() {
         if let PcmSlot::Ready { keep, .. } = slot
             && keep.as_ref().is_some_and(|(_, touched)| now.duration_since(*touched) > KEEP_ALIVE)
         {
-            *keep = None;
+            expired.extend(keep.take());
         }
     }
-    slots.retain(|_, slot| !matches!(slot, PcmSlot::Ready { pcm, keep: None } if pcm.strong_count() == 0));
+    drop(expired);
+    slots.retain(|_, slot| match slot {
+        PcmSlot::Ready { pcm, keep: None } => pcm.strong_count() > 0,
+        PcmSlot::Failed(_, at) => now.duration_since(*at) < FAILED_RETRY,
+        _ => true,
+    });
+    crate::memory::shrink_map(slots);
+}
+
+pub fn expire_pcm() {
+    let mut slots = PCM.lock();
+    expire_slots(&mut slots);
+}
+
+pub fn decoded_sounds() -> (usize, usize) {
+    let slots = PCM.lock();
+    slots
+        .values()
+        .filter_map(|slot| match slot {
+            PcmSlot::Ready { pcm, keep } => keep.as_ref().map(|(pcm, _)| pcm.clone()).or_else(|| pcm.upgrade()),
+            _ => None,
+        })
+        .fold((0, 0), |(count, bytes), pcm| (count + 1, bytes + pcm.samples.capacity() * std::mem::size_of::<f32>()))
+}
+
+pub fn request_pcm(path: &Path) -> Option<Arc<Pcm>> {
+    let mut slots = PCM.lock();
+    let now = Instant::now();
+    expire_slots(&mut slots);
     match slots.get_mut(path) {
-        Some(PcmSlot::Loading | PcmSlot::Failed(_)) => return None,
+        Some(PcmSlot::Loading | PcmSlot::Failed(..)) => return None,
         Some(PcmSlot::Ready { pcm, keep }) => {
             if let Some(strong) = keep.as_ref().map(|(pcm, _)| pcm.clone()).or_else(|| pcm.upgrade()) {
                 *keep = Some((strong.clone(), now));
@@ -105,7 +137,7 @@ pub fn request_pcm(path: &Path) -> Option<Arc<Pcm>> {
             }
             Err(message) => {
                 bevy::log::warn!("could not decode {}: {message}", path.display());
-                PcmSlot::Failed(message)
+                PcmSlot::Failed(message, Instant::now())
             }
         };
         PCM.lock().insert(path, slot);
@@ -115,7 +147,7 @@ pub fn request_pcm(path: &Path) -> Option<Arc<Pcm>> {
 
 pub fn audio_failure(path: &Path) -> Option<String> {
     match PCM.lock().get(path) {
-        Some(PcmSlot::Failed(message)) => Some(message.clone()),
+        Some(PcmSlot::Failed(message, _)) => Some(message.clone()),
         _ => None,
     }
 }
@@ -170,6 +202,7 @@ struct VoiceParams {
     paused: bool,
     seek: Option<(u64, f64)>,
     effects: Vec<(EffectKind, ModifierState)>,
+    occlusion: Option<Occlusion>,
 }
 
 struct VoiceControl {
@@ -206,6 +239,7 @@ struct Voice {
     version: u64,
     seek_serial: u64,
     chain: Vec<(EffectKind, Effect)>,
+    occluder: Occluder,
     frame: [f32; 2],
     channel: usize,
     gains: [f32; 2],
@@ -281,6 +315,7 @@ impl Voice {
                 frame = effect.process(*kind, frame, settings, self.rate);
             }
         }
+        frame = self.occluder.process(frame, self.params.occlusion, self.rate);
         for channel in 0..2 {
             self.gains[channel] += (self.params.gains[channel] - self.gains[channel]) * GAIN_SMOOTHING;
             frame[channel] *= self.gains[channel];
@@ -384,6 +419,8 @@ struct SourceRuntime {
     wired: wired::WiredRuntime,
     stream: Option<AudioStream>,
     live: HashMap<String, hooks::LiveQueue>,
+    occlusion: occlusion::SourceCache,
+    measured: String,
 }
 
 impl SourceRuntime {
@@ -394,13 +431,44 @@ impl SourceRuntime {
         self.live.clear();
         self.wired.kill();
     }
+
+    fn sounding(&self) -> bool {
+        !self.voices.is_empty() || self.wired.has_voice() || self.stream.is_some()
+    }
+
+    fn prune_ticks(&mut self) {
+        self.ticks.retain(|tick| tick.signal.has_bindings() || tick.signal.handle_count() > 1);
+    }
 }
 
-static RUNTIME: LazyLock<Mutex<HashMap<Uuid, SourceRuntime>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+impl Drop for SourceRuntime {
+    fn drop(&mut self) {
+        if let Some(stream) = self.stream.take() {
+            stream.set_bound(false);
+        }
+        self.kill_voices();
+    }
+}
+
+static SOUNDING: LazyLock<Mutex<Vec<WeakInstance>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
 fn with_runtime<R>(instance: &Instance, action: impl FnOnce(&mut SourceRuntime) -> R) -> R {
-    let mut runtime = RUNTIME.lock();
-    action(runtime.entry(instance.uuid()).or_default())
+    let (result, sounding) = instance.with_extra(|runtime: &mut SourceRuntime| {
+        let was = runtime.sounding();
+        let result = action(runtime);
+        (result, !was && runtime.sounding())
+    });
+    if sounding {
+        let mut list = SOUNDING.lock();
+        if !list.iter().any(|weak| weak.upgrade().as_ref() == Some(instance)) {
+            list.push(instance.downgrade());
+        }
+    }
+    result
+}
+
+fn existing_runtime<R>(instance: &Instance, action: impl FnOnce(&mut SourceRuntime) -> R) -> Option<R> {
+    instance.existing_extra(action)
 }
 
 pub fn is_source(instance: &Instance) -> bool {
@@ -449,13 +517,21 @@ fn set_playback(instance: &Instance, playing: bool, rewind: bool) {
 }
 
 pub fn on_tick(instance: &Instance, interval: f32) -> GameBindableInput {
-    let signal = GameBindableInput::new("OnTick");
     let position = time_position(instance);
     let interval = interval.max(0.001);
     with_runtime(instance, |runtime| {
+        runtime.prune_ticks();
+        if let Some(tick) = runtime.ticks.iter().find(|tick| tick.interval == interval) {
+            return tick.signal.clone();
+        }
+        let signal = GameBindableInput::new("OnTick");
         runtime.ticks.push(Tick { interval, signal: signal.clone(), last: (position / interval).floor() as i64 });
-    });
-    signal
+        signal
+    })
+}
+
+pub fn tick_count(instance: &Instance) -> usize {
+    existing_runtime(instance, |runtime| runtime.ticks.len()).unwrap_or(0)
 }
 
 pub fn seek(instance: &Instance, time: f32) {
@@ -509,27 +585,39 @@ pub fn bind_stream(instance: &Instance, stream: Option<&AudioStream>) {
     }
 }
 
+pub fn occlusion_of(instance: &Instance) -> Option<Occlusion> {
+    existing_runtime(instance, |runtime| runtime.occlusion.strongest()).flatten()
+}
+
 pub fn bound_stream(instance: &Instance) -> Option<AudioStream> {
-    RUNTIME.lock().get(&instance.uuid()).and_then(|runtime| runtime.stream.clone())
+    existing_runtime(instance, |runtime| runtime.stream.clone()).flatten()
 }
 
 pub fn release(instance: &Instance) {
-    if let Some(mut runtime) = RUNTIME.lock().remove(&instance.uuid()) {
-        if let Some(stream) = runtime.stream.take() {
-            stream.set_bound(false);
-        }
-        runtime.kill_voices();
+    if let Some(runtime) = instance.take_extra::<SourceRuntime>() {
         runtime.signals.disconnect_all();
         runtime.wired.disconnect_all();
         for tick in &runtime.ticks {
             tick.signal.disconnect_all();
         }
+        drop(runtime);
     }
 }
 
+fn sounding_sources() -> Vec<Instance> {
+    let mut list = SOUNDING.lock();
+    list.retain(|weak| weak.upgrade().is_some_and(|instance| instance.existing_extra(|runtime: &mut SourceRuntime| runtime.sounding()).unwrap_or(false)));
+    crate::memory::shrink_vec(&mut list);
+    list.iter().filter_map(WeakInstance::upgrade).collect()
+}
+
+pub fn sounding_count() -> usize {
+    SOUNDING.lock().len()
+}
+
 pub fn silence_all() {
-    for runtime in RUNTIME.lock().values_mut() {
-        runtime.kill_voices();
+    for source in sounding_sources() {
+        existing_runtime(&source, SourceRuntime::kill_voices);
     }
 }
 
@@ -623,8 +711,8 @@ pub fn wired_outputs(emitter: &Instance, game: &Instance) -> Vec<(Vec<&'static s
     found
 }
 
-fn location(instance: &Instance) -> Option<Vec3> {
-    std::iter::once(instance.clone()).chain(instance.ancestors()).find_map(|ancestor| BasePart::cast(&ancestor)).map(|part| part.cframe().position)
+fn spatial_gains_of(part: Option<&BasePart>, listener: CFrame, minimum: f32, maximum: f32) -> [f32; 2] {
+    spatial_gains(part.map(|part| part.cframe().position), listener, minimum, maximum)
 }
 
 fn spatial_gains(position: Option<Vec3>, listener: CFrame, minimum: f32, maximum: f32) -> [f32; 2] {
@@ -644,43 +732,71 @@ fn spatial_gains(position: Option<Vec3>, listener: CFrame, minimum: f32, maximum
 }
 
 pub fn step(game: Option<&Instance>, popups: &[Instance], root: Option<&Path>, listener: CFrame, delta: f32) {
-    let descendants = game.map(Instance::descendants).unwrap_or_default();
+    let wires = game.map(|game| crate::instance::game::live_matching(game, "sound-wires", |instance| instance.class_name() == "Wire")).unwrap_or_default();
+    let game_sources = game.map(|game| crate::instance::game::live_matching(game, "sound-sources", is_source)).unwrap_or_default();
     let mut edges: HashMap<Uuid, Vec<Instance>> = HashMap::new();
-    for wire in descendants.iter().filter(|instance| instance.class_name() == "Wire") {
+    for wire in wires.iter() {
         if let Some((source, target)) = wire.with_state(|state: &WireState| state.ends()).flatten() {
             edges.entry(source.uuid()).or_default().push(target);
         }
     }
     let engine = ENGINE.get();
-    let service = game.and_then(|game| crate::instance::game::get_service(game, "SoundService")).and_then(|service| service.with_state(|state: &SoundServiceState| state.clone()));
-    let dampening = service.as_ref().map(|state| state.dampening).unwrap_or_default();
-    let muted = service.as_ref().is_some_and(|state| !state.play_when_unfocused) && !crate::input::snapshot().focused;
+    let service = game.and_then(|game| crate::instance::game::get_service(game, "SoundService"));
+    let (dampening, play_when_unfocused, settings) = service
+        .as_ref()
+        .and_then(|service| service.with_state(|state: &SoundServiceState| (state.dampening, state.play_when_unfocused, state.occlusion_settings())))
+        .unwrap_or((SoundDampeningMode::default(), true, None));
+    let muted = !play_when_unfocused && !crate::input::snapshot().focused;
     environment::set_mode(dampening, engine.map(|engine| engine.sample_rate));
-    hooks::update_streams(listener);
-    let mut live = HashSet::new();
+    let mut occlusion = match (game, service.as_ref(), settings) {
+        (Some(game), Some(service), Some(settings)) => Some(occlusion::Pass::new(game, service, settings, listener.position, delta)),
+        _ => None,
+    };
+    hooks::update_streams(listener, occlusion.as_mut());
+    let mut live: HashSet<usize> = HashSet::new();
     let game_gain = if muted { 0.0 } else { 1.0 };
     let popup_sources: Vec<Instance> = popups.iter().flat_map(|popup| popup.descendants()).filter(is_source).collect();
-    let sources = descendants.iter().filter(|instance| is_source(instance)).map(|source| (source, game_gain)).chain(popup_sources.iter().map(|source| (source, 1.0)));
-    for (source, gain) in sources {
-        live.insert(source.uuid());
+    let sources = game_sources.iter().map(|source| (source, game_gain, true)).chain(popup_sources.iter().map(|source| (source, 1.0, false)));
+    for (source, gain, in_game) in sources {
+        live.insert(source.ptr_id());
+        let pass = if in_game { occlusion.as_mut() } else { None };
         if is_wired(source) {
-            wired::step_wired(source, root, listener, delta, engine, gain);
+            wired::step_wired(source, root, listener, delta, engine, gain, pass);
         } else {
-            step_source(source, &edges, root, listener, delta, engine, gain);
+            step_source(source, &edges, root, listener, delta, engine, gain, pass);
         }
     }
-    for (uuid, runtime) in RUNTIME.lock().iter_mut() {
-        if !live.contains(uuid) {
-            runtime.kill_voices();
+    for source in sounding_sources() {
+        if !live.contains(&source.ptr_id()) {
+            existing_runtime(&source, SourceRuntime::kill_voices);
         }
     }
 }
 
-fn step_source(source: &Instance, edges: &HashMap<Uuid, Vec<Instance>>, root: Option<&Path>, listener: CFrame, delta: f32, engine: Option<&Engine>, gain: f32) {
+pub(super) fn occlusion_targets(source: &Instance, occlusion: Option<&mut occlusion::Pass>, playing: bool, emitters: &[(&str, Option<&BasePart>)]) -> Vec<Option<Occlusion>> {
+    let Some(pass) = occlusion.filter(|_| playing) else {
+        return vec![None; emitters.len()];
+    };
+    let mut cache = with_runtime(source, |runtime| std::mem::take(&mut runtime.occlusion));
+    let targets = pass.targets(&mut cache, source.uuid().as_u128(), emitters);
+    with_runtime(source, |runtime| runtime.occlusion = cache);
+    targets
+}
+
+#[allow(clippy::too_many_arguments)]
+fn step_source(source: &Instance, edges: &HashMap<Uuid, Vec<Instance>>, root: Option<&Path>, listener: CFrame, delta: f32, engine: Option<&Engine>, gain: f32, occlusion: Option<&mut occlusion::Pass>) {
     let Some(state) = source.with_state(|state: &SoundState| state.clone()) else {
         return;
     };
-    let pcm = root.filter(|_| !state.sound_id.is_empty()).and_then(|root| request_pcm(&root.join(&state.sound_id)));
+    let wanted = state.playing || existing_runtime(source, |runtime| !runtime.voices.is_empty() || runtime.measured != state.sound_id).unwrap_or(true);
+    let pcm = root.filter(|_| wanted && !state.sound_id.is_empty()).and_then(|root| request_pcm(&root.join(&state.sound_id)));
+    if pcm.is_some() {
+        with_runtime(source, |runtime| {
+            if runtime.measured != state.sound_id {
+                runtime.measured = state.sound_id.clone();
+            }
+        });
+    }
     if let Some(pcm) = &pcm
         && (state.time_length - pcm.length()).abs() > 1e-4
     {
@@ -693,6 +809,9 @@ fn step_source(source: &Instance, edges: &HashMap<Uuid, Vec<Instance>>, root: Op
         wired_paths(source, edges)
     };
     let length = pcm.as_ref().map(|pcm| pcm.length() as f64).unwrap_or(0.0);
+    let emitters: Vec<Option<BasePart>> = paths.iter().map(|path| occlusion::emitter(&path.output)).collect();
+    let keyed: Vec<(&str, Option<&BasePart>)> = paths.iter().zip(&emitters).map(|(path, emitter)| (path.key.as_str(), emitter.as_ref())).collect();
+    let occluded = occlusion_targets(source, occlusion, state.playing, &keyed);
     let mut fire = Vec::new();
     let mut ended = false;
     with_runtime(source, |runtime| {
@@ -752,6 +871,9 @@ fn step_source(source: &Instance, edges: &HashMap<Uuid, Vec<Instance>>, root: Op
             runtime.clock = 0.0;
             runtime.seek = Some(0.0);
         }
+        if occluded.iter().all(Option::is_none) {
+            runtime.occlusion.reset();
+        }
         let desired: HashSet<&str> = paths.iter().map(|path| path.key.as_str()).collect();
         runtime.voices.retain(|key, voice| {
             let keep = desired.contains(key.as_str()) && voice.alive.load(Ordering::Acquire);
@@ -783,7 +905,7 @@ fn step_source(source: &Instance, edges: &HashMap<Uuid, Vec<Instance>>, root: Op
         if ended {
             return;
         }
-        for path in &paths {
+        for ((path, emitter), occlusion) in paths.iter().zip(&emitters).zip(&occluded) {
             let (output_volume, minimum, maximum) = if path.output.class_name() == "SoundOutput" {
                 path.output
                     .with_state(|output: &SoundOutputState| (output.volume, output.roll_off_min, output.roll_off_max))
@@ -791,7 +913,7 @@ fn step_source(source: &Instance, edges: &HashMap<Uuid, Vec<Instance>>, root: Op
             } else {
                 (1.0, state.roll_off_min, state.roll_off_max)
             };
-            let spatial = spatial_gains(location(&path.output), listener, minimum, maximum);
+            let spatial = spatial_gains_of(emitter.as_ref(), listener, minimum, maximum);
             let volume = state.volume * output_volume * gain;
             let params = VoiceParams {
                 gains: [spatial[0] * volume, spatial[1] * volume],
@@ -800,6 +922,7 @@ fn step_source(source: &Instance, edges: &HashMap<Uuid, Vec<Instance>>, root: Op
                 paused: !state.playing,
                 seek: Some((runtime.seek_serial, runtime.clock)),
                 effects: path.effects.clone(),
+                occlusion: *occlusion,
             };
             match runtime.voices.get(&path.key) {
                 Some(voice) => voice.set(params),
@@ -826,6 +949,7 @@ fn step_source(source: &Instance, edges: &HashMap<Uuid, Vec<Instance>>, root: Op
                         version: 0,
                         seek_serial: runtime.seek_serial,
                         chain: Vec::new(),
+                        occluder: Occluder::new(*occlusion),
                         frame: [0.0; 2],
                         channel: 0,
                         gains: [0.0; 2],
@@ -849,5 +973,109 @@ fn step_source(source: &Instance, edges: &HashMap<Uuid, Vec<Instance>>, root: Op
     }
     for signal in fire {
         signal.fire(Vec::new());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tone_voice(frequency: f32, occlusion: Option<Occlusion>) -> Voice {
+        let rate = 48000u32;
+        let frames = 9600usize;
+        let samples = (0..frames).flat_map(|index| [(index as f32 / rate as f32 * std::f32::consts::TAU * frequency).sin(); 2]).collect();
+        let pcm = Arc::new(Pcm { samples, frames, sample_rate: rate });
+        let params = VoiceParams { gains: [1.0, 1.0], speed: 1.0, looped: true, paused: false, seek: None, effects: Vec::new(), occlusion };
+        let control = Arc::new(VoiceControl {
+            params: Mutex::new(params.clone()),
+            version: AtomicU64::new(1),
+            position: AtomicU64::new(0),
+            finished: AtomicBool::new(false),
+            loops: AtomicU32::new(0),
+            alive: AtomicBool::new(true),
+        });
+        Voice {
+            input: VoiceInput::Pcm(pcm),
+            control,
+            rate: rate as f32,
+            cursor: 0.0,
+            params,
+            version: 0,
+            seek_serial: 0,
+            chain: Vec::new(),
+            occluder: Occluder::new(occlusion),
+            frame: [0.0; 2],
+            channel: 0,
+            gains: [1.0; 2],
+            counter: 0,
+            finished: false,
+        }
+    }
+
+    fn loudness(voice: &mut Voice) -> f32 {
+        let samples: Vec<f32> = voice.take(38400).collect();
+        samples[9600..].iter().map(|sample| sample * sample).sum::<f32>() / (samples.len() - 9600) as f32
+    }
+
+    #[test]
+    fn on_tick_reuses_signals_and_drops_unused_ones() {
+        let sound = Instance::new("Sound").unwrap();
+        let first = on_tick(&sound, 0.5);
+        let again = on_tick(&sound, 0.5);
+        assert!(first.same_as(&again), "the same interval shares one signal");
+        drop(again);
+        let other = on_tick(&sound, 1.0);
+        assert_eq!(tick_count(&sound), 2);
+        let _binding = other.bind_native(None, |_| {});
+        drop(other);
+        drop(first);
+        for _ in 0..1000 {
+            drop(on_tick(&sound, 0.25));
+        }
+        assert_eq!(tick_count(&sound), 2, "unbound ticks nobody holds are pruned");
+    }
+
+    #[test]
+    fn dropping_a_sound_kills_its_voices() {
+        let sound = Instance::new("Sound").unwrap();
+        let control = Arc::new(VoiceControl {
+            params: Mutex::new(VoiceParams { gains: [1.0; 2], speed: 1.0, looped: false, paused: false, seek: None, effects: Vec::new(), occlusion: None }),
+            version: AtomicU64::new(1),
+            position: AtomicU64::new(0),
+            finished: AtomicBool::new(false),
+            loops: AtomicU32::new(0),
+            alive: AtomicBool::new(true),
+        });
+        with_runtime(&sound, |runtime| {
+            runtime.voices.insert(String::from("direct"), control.clone());
+        });
+        assert!(sounding_count() >= 1);
+        drop(sound);
+        assert!(!control.alive.load(Ordering::Acquire), "the voice stops when its sound is freed");
+        silence_all();
+    }
+
+    #[test]
+    fn occlusion_lowers_and_muffles_a_playing_voice() {
+        let wall = occlusion::combine(&[occlusion::Blocker::uniform(0.5)], &occlusion::OcclusionSettings {
+            volume_reduction: 0.7,
+            muffling: 1.0,
+            cutoff: 400.0,
+            default_dampening: 0.5,
+            smoothing: 0.25,
+        });
+        let low_open = loudness(&mut tone_voice(100.0, None));
+        let low_blocked = loudness(&mut tone_voice(100.0, Some(wall)));
+        let ratio = low_blocked / low_open;
+        assert!((ratio - wall.gain * wall.gain).abs() < 0.02, "a low hum only gets quieter: {ratio} vs {}", wall.gain * wall.gain);
+        let high_open = loudness(&mut tone_voice(8000.0, None));
+        let high_blocked = loudness(&mut tone_voice(8000.0, Some(wall)));
+        assert!(high_blocked < high_open * wall.gain * wall.gain * 0.25, "a high tone is muffled as well: {high_blocked} vs {high_open}");
+        let mut voice = tone_voice(100.0, None);
+        voice.control.set(VoiceParams { occlusion: Some(wall), ..voice.params.clone() });
+        let early: Vec<f32> = (&mut voice).take(960).collect();
+        assert!(early.iter().any(|sample| sample.abs() > 0.9), "a newly occluded voice fades instead of cutting");
+        (&mut voice).take(96000).for_each(drop);
+        assert!((loudness(&mut voice) / low_open - wall.gain * wall.gain).abs() < 0.02, "and settles on the occluded level");
     }
 }

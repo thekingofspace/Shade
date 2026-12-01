@@ -60,6 +60,7 @@ fn launch(key: Option<[u8; 32]>, root: PathBuf, hosted: bool) -> Result<AppExit,
         WindowPlugin { primary_window: Some(window.clone()), ..default() }
     };
     let plugins = DefaultPlugins.set(window_plugin).set(bevy::winit::WinitPlugin { run_on_any_thread: hosted, ..default() });
+    app.insert_resource(OutputSink::compact());
     app.add_plugins(shade_extensions::plugins(plugins)).add_plugins(ShadeCorePlugin);
     if deferred {
         app.insert_resource(shade_core::render::display::DeferredWindow(Some(window)))

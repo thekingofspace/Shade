@@ -117,6 +117,8 @@ pub enum Action {
     NewShader(PathBuf),
     OpenSoundGraph(PathBuf),
     NewSoundGraph(PathBuf),
+    NewDataFile { folder: PathBuf, extension: &'static str },
+    ImportFiles(PathBuf),
     RequestDeleteAsset(PathBuf),
     SetAttribute { instance: Instance, name: String, value: Option<Variant> },
     SetTag { instance: Instance, tag: String, present: bool },
@@ -149,9 +151,11 @@ pub fn studio_ui(
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     mut commands: Commands,
     time: Res<Time>,
+    mut updates: ResMut<crate::updates::Updates>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?.clone();
     settings::apply_appearance(&ctx, &context.settings);
+    updates.tick(&mut context.settings, time.delta_secs());
     if ctx.viewport_rect().height() < MIN_LAYOUT_HEIGHT {
         return Ok(());
     }
@@ -188,7 +192,7 @@ pub fn studio_ui(
         egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(ctx.viewport_rect()),
     );
     let layout = context.settings.layout.clone();
-    egui::Panel::top("menu_bar").show(&mut root, |ui| menu::menu_bar(ui, &context.state, &context.settings, &mut actions));
+    egui::Panel::top("menu_bar").show(&mut root, |ui| menu::menu_bar(ui, &context.state, &context.settings, &mut updates, &mut actions));
     egui::Panel::top("ribbon").show(&mut root, |ui| menu::ribbon(ui, &context.state, &mut actions));
     let mut measured = layout.clone();
     if layout.show_output {
@@ -242,6 +246,9 @@ pub fn studio_ui(
     roblox_report::report_window(&ctx, &context.state, &mut actions);
     crate::plugins::widget_windows(&ctx, &mut contexts, &mut context);
     animation_window(&ctx, &mut context);
+    if let Some(binary) = updates.show(&ctx, &mut context.settings) {
+        actions.push(Action::Navigate(Navigation::Restart(binary)));
+    }
     show_modal(&ctx, &mut context.state, &mut actions);
     let control = context.keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::SuperLeft, KeyCode::SuperRight]);
     let save_pressed = control && context.keys.just_pressed(KeyCode::KeyS);
@@ -333,20 +340,15 @@ fn viewport_area(ui: &mut egui::Ui, context: &mut StudioContext, rect: egui::Rec
     context.input.viewport = Some(Rect::from_corners(Vec2::new(rect.min.x, rect.min.y) * zoom, Vec2::new(rect.max.x, rect.max.y) * zoom));
     crate::gui_editor::viewport(ui, context, &response, zoom, actions);
     crate::modelling::viewport(ui, context, &response, actions);
-    let hint = match context.state.data_model().and_then(|game| game.current_camera()) {
-        Some(camera) => match camera.camera_type() {
-            shade_core::CameraType::Freecam => "Freecam: hold right mouse to look, WASD to move, Q/E down/up, Shift to speed up",
-            shade_core::CameraType::Scriptable => "Scriptable: camera is locked",
-        },
-        None => "No CurrentCamera in Workspace",
-    };
-    ui.painter().text(
-        rect.left_bottom() + egui::vec2(8.0, -8.0),
-        egui::Align2::LEFT_BOTTOM,
-        hint,
-        egui::FontId::proportional(12.0),
-        egui::Color32::from_white_alpha(160),
-    );
+    if context.state.data_model().and_then(|game| game.current_camera()).is_none() {
+        ui.painter().text(
+            rect.left_bottom() + egui::vec2(8.0, -8.0),
+            egui::Align2::LEFT_BOTTOM,
+            "No CurrentCamera in Workspace",
+            egui::FontId::proportional(12.0),
+            egui::Color32::from_white_alpha(160),
+        );
+    }
 }
 
 fn shortcuts(ctx: &egui::Context, state: &StudioState, save_pressed: bool, actions: &mut Vec<Action>) {
@@ -519,6 +521,13 @@ fn poll_events(context: &mut StudioContext, actions: &mut Vec<Action>) {
                 context.state.modal = Some(StudioModal::Error(message));
             }
             StudioEvent::AssetsScanned(tree) => context.state.assets = tree,
+            StudioEvent::FilesAdded { opened, message } => {
+                context.state.status = message;
+                context.state.refresh_assets();
+                if let Some(path) = opened {
+                    context.state.open_path(path);
+                }
+            }
             StudioEvent::Compiled(result) => {
                 context.state.compiling = false;
                 context.state.status = match result {
@@ -809,6 +818,53 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
                     .map_err(|error| format!("{}: {error}", path.display()))
                     .and_then(|bytes| shade_core::sound::graph::SoundGraph::parse(&bytes));
                 let _ = sender.send(StudioEvent::SoundGraphOpened { path, result });
+            });
+        }
+        Action::NewDataFile { folder, extension } => {
+            let sender = context.state.emitter();
+            spawn_blocking(move || {
+                let stem = if extension == "json" { "NewData" } else { "NewFile" };
+                let mut index = 0;
+                let path = loop {
+                    let name = if index == 0 { format!("{stem}.{extension}") } else { format!("{stem}{index}.{extension}") };
+                    let candidate = folder.join(name);
+                    if !candidate.exists() {
+                        break candidate;
+                    }
+                    index += 1;
+                };
+                let contents: &[u8] = if extension == "json" { b"{}\n" } else { b"" };
+                let event = match std::fs::create_dir_all(&folder).and_then(|_| shade_core::project::write_atomic(&path, contents)) {
+                    Ok(()) => StudioEvent::FilesAdded { message: format!("Created {}", path.display()), opened: Some(path) },
+                    Err(error) => StudioEvent::FilesAdded { message: format!("Could not create {}: {error}", path.display()), opened: None },
+                };
+                let _ = sender.send(event);
+            });
+        }
+        Action::ImportFiles(folder) => {
+            let sender = context.state.emitter();
+            std::thread::spawn(move || {
+                let Some(files) = rfd::FileDialog::new().set_title("Add files to assets").set_directory(&folder).pick_files() else {
+                    return;
+                };
+                let mut added = 0;
+                let mut failed = Vec::new();
+                for file in files {
+                    let Some(name) = file.file_name() else {
+                        continue;
+                    };
+                    let target = crate::state::free_path(&folder, &name.to_string_lossy());
+                    match std::fs::create_dir_all(&folder).and_then(|_| std::fs::copy(&file, &target)) {
+                        Ok(_) => added += 1,
+                        Err(error) => failed.push(format!("{}: {error}", file.display())),
+                    }
+                }
+                let message = if failed.is_empty() {
+                    format!("Added {added} file(s) to {}", folder.display())
+                } else {
+                    format!("Added {added} file(s); could not copy {}", failed.join(", "))
+                };
+                let _ = sender.send(StudioEvent::FilesAdded { message, opened: None });
             });
         }
         Action::NewSoundGraph(folder) => {

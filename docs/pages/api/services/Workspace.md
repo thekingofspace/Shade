@@ -26,12 +26,44 @@ Workspace:Raycast(origin: Vector3, direction: Vector3, params: RaycastParams?): 
 
 Casts a ray from `origin` along `direction` and returns the closest hit, or `nil`. The length of `direction` is the maximum distance. Only [BaseParts](../world.md#basepart) inside Workspace are tested. Mesh parts are tested against their triangles. Parts with `Transparency` of 1 or more are skipped unless `params.IncludeTransparent` is true. Parts with `CanQuery` set to false are skipped. A Union is never returned itself; the parts inside it are tested instead.
 
+`Raycast` runs immediately and never yields. It uses a bounding volume hierarchy of the parts that is cached per Workspace and updated incrementally as parts move or are added and removed, so the cost of a ray grows with the parts near it rather than with the size of the world.
+
 ```lua
 local result = workspace:Raycast(Vector3.new(0, 50, 0), Vector3.new(0, -100, 0))
 if result then
 	print(result.Instance.Name, result.Position, result.Distance)
 end
 ```
+
+### BulkRaycastAsync
+
+```lua
+Workspace:BulkRaycastAsync(rays: { Ray | RaycastRay }, params: RaycastParams?): { RaycastResult? }
+```
+
+Casts many rays at once and returns a table with one entry per ray, in the same order: the [RaycastResult](#raycastresult) of the closest hit, or `nil` when that ray hits nothing. Each ray is a [Ray](../datatypes.md#ray) or a table with `Origin` and `Direction`, and the length of `Direction` is that ray's maximum distance. `params` applies to every ray. Every result is exactly what `Raycast` returns for the same ray, voxel terrain included.
+
+On the client the rays are traced on the GPU in a compute shader against the same bounding volume hierarchy `Raycast` uses. The calling script yields until the result comes back, usually two or three frames later, and the rest of the game keeps running. Rays the GPU can't settle exactly (mesh parts, grazing hits, hits that are nearly tied) are finished on a background thread with the same code `Raycast` runs. Without a GPU (on the server and in headless tools), for batches of fewer than 64 rays, and for scenes other than the one on screen, the whole batch runs on background threads instead. The result describes the parts as they were when the batch was prepared, right after the call.
+
+Use it for many rays whose answers can wait a frame, such as sensors, AI line-of-sight checks or audio probes. Use `Raycast` when you need the answer now.
+
+```lua
+local origin = Vector3.new(0, 5, 0)
+local rays = {}
+for i = 1, 360 do
+	local angle = math.rad(i)
+	rays[i] = Ray.new(origin, Vector3.new(math.cos(angle), 0, math.sin(angle)) * 100)
+end
+local results = workspace:BulkRaycastAsync(rays)
+for i = 1, #rays do
+	local result = results[i]
+	if result then
+		print(i, result.Instance.Name, result.Distance)
+	end
+end
+```
+
+Results can have `nil` holes, so loop over the rays (`for i = 1, #rays`) rather than using `#results` or `ipairs(results)`.
 
 ### GetPartBoundsInBox
 
@@ -80,7 +112,7 @@ print(#inside, "parts in the zone")
 
 ## RaycastParams
 
-Options for `Raycast`. Create one with `RaycastParams.new()`. It is a plain table, so you can set its fields directly.
+Options for `Raycast` and `BulkRaycastAsync`. Create one with `RaycastParams.new()`. It is a plain table, so you can set its fields directly.
 
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -98,7 +130,7 @@ local result = workspace:Raycast(origin, direction, params)
 
 ## RaycastResult
 
-The table `Raycast` returns when it hits something.
+The table `Raycast` returns when it hits something, and the entries of the table `BulkRaycastAsync` returns.
 
 | Name | Type | Description |
 | --- | --- | --- |
@@ -106,6 +138,13 @@ The table `Raycast` returns when it hits something.
 | Position | [Vector3](../datatypes.md#vector3) | The hit point in world space. |
 | Normal | [Vector3](../datatypes.md#vector3) | The surface normal at the hit point. |
 | Distance | number | Distance from the origin to the hit point. |
+| Material | [Material](../world.md#material)? | The part's Material, or the voxel palette entry's Material when the ray hit terrain. |
+
+A ray that hits voxel terrain before any part returns [VoxelService](VoxelService.md) as `Instance`.
+
+## RaycastRay
+
+A plain table that describes one ray for `BulkRaycastAsync`: `{ Origin = Vector3, Direction = Vector3 }`. A [Ray](../datatypes.md#ray) works in its place.
 
 ## OverlapParams
 

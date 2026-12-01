@@ -47,9 +47,13 @@ pub struct GuiFonts {
     italic: Handle<Font>,
     bold_italic: Handle<Font>,
     custom: HashMap<PathBuf, FontSlot>,
+    used: HashMap<PathBuf, u64>,
+    frame: u64,
     sender: Sender<(PathBuf, Result<Vec<u8>, String>)>,
     receiver: Receiver<(PathBuf, Result<Vec<u8>, String>)>,
 }
+
+const FONT_EVICT_FRAMES: u64 = 1200;
 
 impl FromWorld for GuiFonts {
     fn from_world(world: &mut World) -> Self {
@@ -60,11 +64,27 @@ impl FromWorld for GuiFonts {
         let italic = load(include_bytes!("../../assets/fonts/NotoSans-Italic.ttf"));
         let bold_italic = load(include_bytes!("../../assets/fonts/NotoSans-BoldItalic.ttf"));
         let (sender, receiver) = unbounded();
-        Self { regular, bold, italic, bold_italic, custom: HashMap::new(), sender, receiver }
+        Self { regular, bold, italic, bold_italic, custom: HashMap::new(), used: HashMap::new(), frame: 0, sender, receiver }
     }
 }
 
 impl GuiFonts {
+    fn sweep(&mut self) {
+        self.frame += 1;
+        if self.frame % 60 != 0 {
+            return;
+        }
+        let frame = self.frame;
+        let used = &mut self.used;
+        used.retain(|_, last| frame.saturating_sub(*last) < FONT_EVICT_FRAMES);
+        self.custom.retain(|path, slot| matches!(slot, FontSlot::Loading) || used.contains_key(path));
+        crate::memory::shrink_map(&mut self.custom);
+    }
+
+    pub fn resident(&self) -> usize {
+        self.custom.len()
+    }
+
     fn poll(&mut self, assets: &mut Assets<Font>) {
         for (path, result) in self.receiver.try_iter().collect::<Vec<_>>() {
             let slot = match result {
@@ -87,12 +107,34 @@ impl GuiFonts {
         }
     }
 
+    pub(crate) fn prepare(&mut self, root: Option<&Path>, face: &str) -> crate::preload::ItemState {
+        let face = face.trim();
+        if face.is_empty() {
+            return crate::preload::ItemState::Ready;
+        }
+        let Some(root) = root else {
+            return crate::preload::ItemState::Failed;
+        };
+        let _ = self.face(Some(root), face, false, false);
+        match self.custom.get(&root.join(face)) {
+            Some(FontSlot::Ready(_)) => crate::preload::ItemState::Ready,
+            Some(FontSlot::Failed) => crate::preload::ItemState::Failed,
+            _ => crate::preload::ItemState::Pending,
+        }
+    }
+
     fn face(&mut self, root: Option<&Path>, face: &str, bold: bool, italic: bool) -> Handle<Font> {
         let face = face.trim();
         let (Some(root), false) = (root, face.is_empty()) else {
             return self.default_face(bold, italic);
         };
         let path = root.join(face);
+        match self.used.get_mut(&path) {
+            Some(last) => *last = self.frame,
+            None => {
+                self.used.insert(path.clone(), self.frame);
+            }
+        }
         match self.custom.get(&path) {
             Some(FontSlot::Ready(handle)) => return handle.clone(),
             Some(FontSlot::Loading | FontSlot::Failed) => return self.default_face(bold, italic),
@@ -241,6 +283,12 @@ struct Root {
 pub struct GuiRenderer {
     roots: HashMap<usize, Root>,
     elements: HashMap<usize, Element>,
+}
+
+impl GuiRenderer {
+    pub fn element_count(&self) -> usize {
+        self.elements.len()
+    }
 }
 
 fn px(value: f32) -> Val {
@@ -398,6 +446,7 @@ struct SyncContext<'a, 'w, 's> {
     shaders: &'a mut Assets<bevy::shader::Shader>,
     materials: &'a mut Assets<super::shad::ShadUiMaterial>,
     seen: HashSet<usize>,
+    hidden: usize,
     behavior: ZIndexBehavior,
     display: i32,
     order: i32,
@@ -439,7 +488,10 @@ fn sync_nodes(context: &mut SyncContext, nodes: &[LayoutNode], parent: Entity, t
             _ => {}
         }
         sync_shadables(context, node, child_tint);
+        let hides = !node.state.visible;
+        context.hidden += hides as usize;
         sync_nodes(context, &node.children, entity, child_tint);
+        context.hidden -= hides as usize;
     }
 }
 
@@ -477,6 +529,15 @@ fn image_mode(state: &GuiObjectState, image_size: Option<UVec2>, element: Vec2) 
 fn sync_image(context: &mut SyncContext, node: &LayoutNode, tint: Tint) {
     let state = &node.state;
     let element = context.renderer.elements.get_mut(&node.instance.ptr_id()).expect("element was just synced");
+    if context.hidden > 0 || !state.visible {
+        if let Some((entity, look)) = &mut element.image
+            && look.is_some()
+        {
+            context.commands.entity(*entity).insert((Visibility::Hidden, ImageNode::default()));
+            *look = None;
+        }
+        return;
+    }
     let editable = state.image.starts_with(crate::editable::image::PREFIX).then(|| super::editable_images::lookup(&state.image)).flatten();
     let key = context.root.as_deref().filter(|_| !state.image.trim().is_empty() && !state.image.starts_with(crate::editable::image::PREFIX)).map(|root| TextureKey::Ui {
         path: root.join(state.image.trim()),
@@ -498,7 +559,7 @@ fn sync_image(context: &mut SyncContext, node: &LayoutNode, tint: Tint) {
         if let Some((entity, look)) = &mut element.image
             && look.is_some()
         {
-            context.commands.entity(*entity).insert(Visibility::Hidden);
+            context.commands.entity(*entity).insert((Visibility::Hidden, ImageNode::default()));
             *look = None;
         }
         return;
@@ -605,9 +666,10 @@ fn sync_shadables(context: &mut SyncContext, node: &LayoutNode, tint: Tint) {
             let width = node.size.x / unit;
             let height = node.size.y / unit;
             let depth = if state.medium_depth > 0.0 { state.medium_depth } else { width.min(height) };
+            let images = super::parts::shader_textures(&compiled, Some(&state.textures), context.textures, root);
             let uniform = super::shad::ShadUniform {
                 color: Vec4::new(color.red, color.green, color.blue, (1.0 - state.medium_transparency).clamp(0.0, 1.0) * tint.alpha),
-                surface: Vec4::new(state.medium_steps.clamp(1, 256) as f32, state.medium_density.max(0.0), 0.0, 0.0),
+                surface: Vec4::new(state.medium_steps.clamp(1, 256) as f32, state.medium_density.max(0.0), 0.0, super::parts::texture_mask(&images)),
                 emissive: Vec4::new(width, height, depth, 0.0),
                 params: super::parts::shader_parameters(&compiled, Some(&state.parameters)),
             };
@@ -619,7 +681,7 @@ fn sync_shadables(context: &mut SyncContext, node: &LayoutNode, tint: Tint) {
                 node: overlay_node,
                 shader: compiled.id ^ super::shad::MEDIUM_UI_KEY,
                 uniform,
-                textures: super::parts::shader_textures(&compiled, Some(&state.textures), context.textures, root),
+                textures: images,
                 visible: state.medium_transparency < 1.0,
             };
             wanted.push((key, look));
@@ -634,9 +696,10 @@ fn sync_shadables(context: &mut SyncContext, node: &LayoutNode, tint: Tint) {
             continue;
         };
         let color = Color3::new(shadable.color.r * tint.color.r, shadable.color.g * tint.color.g, shadable.color.b * tint.color.b).to_bevy().to_linear();
+        let images = super::parts::shader_textures(&compiled, Some(&shadable.textures), context.textures, root);
         let uniform = super::shad::ShadUniform {
             color: Vec4::new(color.red, color.green, color.blue, (1.0 - shadable.transparency).clamp(0.0, 1.0) * tint.alpha),
-            surface: Vec4::new(0.5, 0.0, 0.0, 0.0),
+            surface: Vec4::new(0.5, 0.0, 0.0, super::parts::texture_mask(&images)),
             emissive: Vec4::ZERO,
             params: super::parts::shader_parameters(&compiled, Some(&shadable.parameters)),
         };
@@ -648,7 +711,7 @@ fn sync_shadables(context: &mut SyncContext, node: &LayoutNode, tint: Tint) {
             node: overlay_node,
             shader: compiled.id,
             uniform,
-            textures: super::parts::shader_textures(&compiled, Some(&shadable.textures), context.textures, root),
+            textures: images,
             visible: shadable.enabled && shadable.transparency < 1.0,
         };
         wanted.push((instance.ptr_id(), look));
@@ -1061,6 +1124,7 @@ pub fn render_gui(
     cameras: Query<Entity, With<GameCamera>>,
     measurements: Query<(&'static TextLayoutInfo, &'static ComputedNode)>,
 ) {
+    fonts.sweep();
     fonts.poll(&mut font_assets);
     let Some(camera) = ui_camera(&cameras) else {
         return;
@@ -1129,6 +1193,7 @@ pub fn render_gui(
         shaders: &mut shaders,
         materials: &mut materials,
         seen: HashSet::new(),
+        hidden: 0,
         behavior: ZIndexBehavior::Sibling,
         display: 0,
         order: 0,
@@ -1176,6 +1241,8 @@ pub fn render_gui(
         }
         keep
     });
+    crate::memory::shrink_map(&mut renderer.elements);
+    crate::memory::shrink_map(&mut renderer.roots);
 }
 
 #[cfg(test)]

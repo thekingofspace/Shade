@@ -3,7 +3,7 @@ use std::ops::Deref;
 use super::classes::{
     BASE_INSTANCE, BASE_SCRIPT, CAMERA, CameraState, DATA_MODEL, FILE_ASSET, FILE_DIRECTORY, FILE_STORAGE, FOLDER,
     FileAssetState,
-    FileStorageState, GAME_MODULE_SERVICE, GAME_SCRIPT_SERVICE, GAME_UI, LIGHTING_SERVICE, LightingState, MODULE_SCRIPT,
+    FileStorageState, GAME_MODULE_SERVICE, GAME_STORAGE, GAME_SCRIPT_SERVICE, GAME_UI, LIGHTING_SERVICE, LightingState, MODULE_SCRIPT,
     NETWORKING_SERVICE, NetworkingState, RENDERED_STORAGE, SCRIPT, SERVER_SCRIPT_SERVICE, SERVICE_INSTANCE, SKYBOX,
     SOUND_SERVICE, ScriptServiceState, ScriptState, WORKSPACE, WorkspaceState,
     clamp_field_of_view, normalize_source_path,
@@ -100,6 +100,7 @@ class_handle!(DataModel: Instance => DATA_MODEL);
 class_handle!(Workspace: ServiceInstance => WORKSPACE);
 class_handle!(FileStorage: ServiceInstance => FILE_STORAGE);
 class_handle!(RenderedStorage: ServiceInstance => RENDERED_STORAGE);
+class_handle!(GameStorage: ServiceInstance => GAME_STORAGE);
 class_handle!(GameUI: ServiceInstance => GAME_UI);
 class_handle!(GameScriptService: ServiceInstance => GAME_SCRIPT_SERVICE);
 class_handle!(GameModuleService: ServiceInstance => GAME_MODULE_SERVICE);
@@ -144,6 +145,10 @@ impl DataModel {
     }
 
     pub fn rendered_storage(&self) -> Option<RenderedStorage> {
+        self.service()
+    }
+
+    pub fn game_storage(&self) -> Option<GameStorage> {
         self.service()
     }
 

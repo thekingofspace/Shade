@@ -292,6 +292,112 @@ impl Effect {
     }
 }
 
+pub const OPEN_CUTOFF: f32 = 20000.0;
+const OCCLUSION_RELEASE: f32 = 0.25;
+const OCCLUSION_BLOCK: u32 = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Occlusion {
+    pub gain: f32,
+    pub cutoff: f32,
+    pub smoothing: f32,
+}
+
+impl Occlusion {
+    pub const OPEN: Self = Self { gain: 1.0, cutoff: OPEN_CUTOFF, smoothing: OCCLUSION_RELEASE };
+
+    pub fn is_open(&self) -> bool {
+        self.gain >= 0.9999 && self.cutoff >= OPEN_CUTOFF * 0.999
+    }
+
+    fn sanitized(self) -> Self {
+        let finite = |value: f32, fallback: f32| if value.is_finite() { value } else { fallback };
+        Self {
+            gain: finite(self.gain, 1.0).clamp(0.0, 1.0),
+            cutoff: finite(self.cutoff, OPEN_CUTOFF).clamp(20.0, OPEN_CUTOFF),
+            smoothing: finite(self.smoothing, OCCLUSION_RELEASE).max(0.0),
+        }
+    }
+}
+
+pub struct Occluder {
+    gain: f64,
+    log_cutoff: f64,
+    cutoff: f32,
+    filter: Biquad,
+    filtered: f32,
+    counter: u32,
+    steps: (f32, f32, f64, f64),
+}
+
+impl Occluder {
+    pub fn new(start: Option<Occlusion>) -> Self {
+        let start = start.unwrap_or(Occlusion::OPEN).sanitized();
+        Self {
+            gain: start.gain as f64,
+            log_cutoff: (start.cutoff as f64).ln(),
+            cutoff: start.cutoff,
+            filter: Biquad::default(),
+            filtered: -1.0,
+            counter: 0,
+            steps: (f32::NAN, 0.0, 1.0, 1.0),
+        }
+    }
+
+    pub fn gain(&self) -> f32 {
+        self.gain as f32
+    }
+
+    pub fn cutoff(&self) -> f32 {
+        self.cutoff
+    }
+
+    fn steps(&mut self, smoothing: f32, rate: f32) -> (f64, f64) {
+        if self.steps.0 != smoothing || self.steps.1 != rate {
+            let samples = smoothing as f64 / 3.0 * rate as f64;
+            let step = |count: f64| if samples <= 1.0 { 1.0 } else { 1.0 - (-count / samples).exp() };
+            self.steps = (smoothing, rate, step(1.0), step(OCCLUSION_BLOCK as f64));
+        }
+        (self.steps.2, self.steps.3)
+    }
+
+    pub fn process(&mut self, frame: [f32; 2], target: Option<Occlusion>, rate: f32) -> [f32; 2] {
+        let target = target.unwrap_or(Occlusion::OPEN).sanitized();
+        let goal = (target.cutoff as f64).ln();
+        let goal_gain = target.gain as f64;
+        if target.is_open() && self.gain == goal_gain && self.log_cutoff == goal {
+            return frame;
+        }
+        let (sample_step, block_step) = self.steps(target.smoothing, rate);
+        self.gain += (goal_gain - self.gain) * sample_step;
+        if (self.gain - goal_gain).abs() < 1e-5 {
+            self.gain = goal_gain;
+        }
+        if self.counter % OCCLUSION_BLOCK == 0 {
+            self.log_cutoff += (goal - self.log_cutoff) * block_step;
+            if (self.log_cutoff - goal).abs() < 1e-4 {
+                self.log_cutoff = goal;
+            }
+            self.cutoff = self.log_cutoff.exp() as f32;
+        }
+        self.counter = self.counter.wrapping_add(1);
+        let cutoff = self.cutoff;
+        let gain = self.gain as f32;
+        let mut output = [frame[0] * gain, frame[1] * gain];
+        if cutoff >= OPEN_CUTOFF * 0.999 {
+            self.filter = Biquad::default();
+            self.filtered = -1.0;
+            return output;
+        }
+        if (cutoff - self.filtered).abs() > self.filtered.abs() * 0.002 {
+            self.filter.coefficients = low_pass(rate, cutoff, std::f32::consts::FRAC_1_SQRT_2);
+            self.filtered = cutoff;
+        }
+        output = [self.filter.process(0, output[0]), self.filter.process(1, output[1])];
+        output
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,6 +427,44 @@ mod tests {
         assert!(energy(&run(EffectKind::HighPass, &thin, &low, rate)[480..]) < energy(&low) * 0.05);
         let disabled = ModifierState { enabled: false, ..muffle };
         assert_eq!(run(EffectKind::LowPass, &disabled, &high, rate), high);
+    }
+
+    #[test]
+    fn occluder_muffles_quiets_and_glides() {
+        let rate = 48000.0;
+        let high = tone(6000.0, rate, 9600);
+        let low = tone(120.0, rate, 9600);
+        let blocked = Occlusion { gain: 0.5, cutoff: 500.0, smoothing: 0.0 };
+        let run_occluder = |input: &[[f32; 2]], target: Option<Occlusion>, start: Option<Occlusion>| {
+            let mut occluder = Occluder::new(start);
+            input.iter().map(|frame| occluder.process(*frame, target, rate)).collect::<Vec<_>>()
+        };
+        assert_eq!(run_occluder(&high, None, None), high, "an open occluder passes sound through untouched");
+        let muffled = run_occluder(&high, Some(blocked), Some(blocked));
+        assert!(energy(&muffled[960..]) < energy(&high) * 0.01, "high frequencies are cut");
+        let quieter = run_occluder(&low, Some(blocked), Some(blocked));
+        let ratio = energy(&quieter[960..]) / energy(&low[960..]);
+        assert!((ratio - 0.25).abs() < 0.05, "the gain halves the amplitude: {ratio}");
+        let mut occluder = Occluder::new(None);
+        let gliding = Occlusion { smoothing: 0.3, ..blocked };
+        for frame in &high[..4800] {
+            occluder.process(*frame, Some(gliding), rate);
+        }
+        assert!(occluder.gain() < 0.9 && occluder.gain() > 0.5, "halfway through the glide: {}", occluder.gain());
+        assert!(occluder.cutoff() < OPEN_CUTOFF && occluder.cutoff() > 500.0);
+        for _ in 0..3 {
+            for frame in &high {
+                occluder.process(*frame, Some(gliding), rate);
+            }
+        }
+        assert!((occluder.gain() - 0.5).abs() < 0.01 && (occluder.cutoff() - 500.0).abs() < 5.0, "the glide settles on the target");
+        for _ in 0..8 {
+            for frame in &high {
+                occluder.process(*frame, None, rate);
+            }
+        }
+        assert_eq!(occluder.gain(), 1.0);
+        assert!(occluder.cutoff() >= OPEN_CUTOFF * 0.999, "clearing the target opens the occluder again");
     }
 
     #[test]

@@ -11,7 +11,7 @@ use bevy::render::render_resource::{AsBindGroup, CompareFunction, Face, RenderPi
 use bevy::shader::{Shader, ShaderRef};
 
 use super::ActiveGame;
-use super::parts::{map_path, shader_parameters, shader_textures};
+use super::parts::{map_path, shader_parameters, shader_textures, texture_mask};
 use super::shad::{MEDIUM_SHADERS, ShadKey, ShaderGraphs};
 use super::textures::TextureCache;
 use crate::instance::Instance;
@@ -132,7 +132,7 @@ fn collect(game: &Instance) -> Vec<Instance> {
     let Some(workspace) = game.find_first_child_of_class("Workspace") else {
         return Vec::new();
     };
-    workspace.descendants().into_iter().filter(|instance| instance.class_name() == "EffectMedium").collect()
+    workspace.cached_matching("media", |instance| instance.class_name() == "EffectMedium").to_vec()
 }
 
 fn medium_look(state: &EffectMediumState, cframe: crate::datatypes::CFrame, compiled: &crate::shading::CompiledShader, textures: &mut TextureCache, root: &Path) -> (MediumLook, Transform) {
@@ -140,17 +140,18 @@ fn medium_look(state: &EffectMediumState, cframe: crate::datatypes::CFrame, comp
     transform.scale = state.size.to_vec3().max(Vec3::splat(0.001));
     let local_to_world = transform.to_matrix();
     let color = state.color.to_bevy().to_linear();
+    let images = shader_textures(compiled, Some(&state.textures), textures, root);
     let look = MediumLook {
         shader: compiled.id,
         uniform: MediumUniform {
             color: Vec4::new(color.red, color.green, color.blue, 1.0 - state.transparency.clamp(0.0, 1.0)),
-            settings: Vec4::new(state.steps.clamp(1, 256) as f32, state.density.max(0.0), 0.0, 0.0),
+            settings: Vec4::new(state.steps.clamp(1, 256) as f32, state.density.max(0.0), 0.0, texture_mask(&images)),
             size: transform.scale.extend(0.0),
             world_to_local: local_to_world.inverse(),
             local_to_world,
             params: shader_parameters(compiled, Some(&state.parameters)),
         },
-        textures: shader_textures(compiled, Some(&state.textures), textures, root),
+        textures: images,
     };
     (look, transform)
 }

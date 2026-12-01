@@ -179,20 +179,15 @@ impl<'a> Context<'a> {
     fn emit(&mut self, node: &GraphNode, definition: &NodeDef, body: &mut String, declarations: &mut String) -> Result<(), String> {
         let mut code = definition.code.clone();
         if definition.texture {
-            let path = node.values.get("Path").and_then(|value| value.text()).unwrap_or("").to_string();
+            let path = node.values.get("Path").and_then(|value| value.text()).map(str::trim).unwrap_or("").replace('\\', "/");
             let name = node.values.get(TEXTURE_NAME).and_then(|value| value.text()).map(str::trim).unwrap_or("").to_string();
-            let existing = self.textures.iter().zip(&self.texture_names).position(|(existing, existing_name)| existing == &path && existing_name == &name);
-            let slot = match existing {
-                Some(slot) => slot,
-                None if self.textures.len() < MAX_TEXTURES => {
-                    self.textures.push(path);
-                    self.texture_names.push(name);
-                    self.textures.len() - 1
-                }
-                None => return Err(format!("A shader can use at most {MAX_TEXTURES} textures")),
-            };
+            let label = if name.is_empty() { format!("The {} node", definition.name) } else { format!("The {} node \"{name}\"", definition.name) };
+            let slot = graph_texture_slot(&mut self.textures, &mut self.texture_names, &name, &path, &label)?;
             self.texture_slots.insert(node.id, slot);
-            code = code.replace("{texture}", &format!("shad_texture_{slot}")).replace("{sampler}", &format!("shad_sampler_{slot}"));
+            code = code
+                .replace("{texture}", &format!("shad_texture_{slot}"))
+                .replace("{sampler}", &format!("shad_sampler_{slot}"))
+                .replace("{slot}", &slot.to_string());
         }
         if definition.parameter {
             let name = node.values.get(PARAMETER_NAME).and_then(|value| value.text()).map(str::trim).filter(|name| !name.is_empty()).unwrap_or("Parameter").to_string();
@@ -274,6 +269,10 @@ fn shade_water_disturbance(position: vec3<f32>, time: f32) -> f32 {
     return min(foam.r + foam.g, 1.0) * fade;
 }
 
+fn shade_has_texture(slot: u32) -> bool {
+    return ((u32(shad.surface.w + 0.5) >> slot) & 1u) == 1u;
+}
+
 fn shade_vertex_uv(in: VertexOutput) -> vec2<f32> {
     var uv = vec2<f32>(0.0);
     @if(VERTEX_UVS_A)
@@ -313,6 +312,10 @@ struct ShadUniform {
 
 fn shade_water_disturbance(position: vec3<f32>, time: f32) -> f32 {
     return 0.0;
+}
+
+fn shade_has_texture(slot: u32) -> bool {
+    return ((u32(shad.surface.w + 0.5) >> slot) & 1u) == 1u;
 }
 
 fn shade_ui_corner(in: ShadeUiInput) -> f32 {
@@ -599,16 +602,92 @@ enum TextureDirective {
     Named(String, String),
 }
 
-fn directive_texture(line: &str) -> Option<TextureDirective> {
+fn directive_path(rest: &str) -> String {
+    let rest = rest.trim();
+    let path = if let Some(quoted) = rest.strip_prefix('"') {
+        quoted.split('"').next().unwrap_or("")
+    } else if rest.starts_with("//") {
+        ""
+    } else {
+        rest.split_whitespace().next().unwrap_or("")
+    };
+    path.trim().replace('\\', "/")
+}
+
+fn directive_texture(line: &str) -> Option<Result<TextureDirective, String>> {
     let rest = line.trim().strip_prefix("@texture(")?;
-    let (key, rest) = rest.split_once(')')?;
-    let path = rest.trim().trim_matches('"').trim().replace('\\', "/");
+    let Some((key, rest)) = rest.split_once(')') else {
+        return Some(Err(String::from("@texture( is missing a closing parenthesis")));
+    };
+    let path = directive_path(rest);
     let key = key.trim();
-    if key.starts_with('"') {
-        let name = key.trim_matches('"').trim().to_string();
-        return (!name.is_empty()).then_some(TextureDirective::Named(name, path));
+    if let Some(quoted) = key.strip_prefix('"') {
+        let name = quoted.strip_suffix('"').unwrap_or(quoted).trim();
+        if name.is_empty() {
+            return Some(Err(String::from("@texture(\"\") needs a name")));
+        }
+        if name.contains('"') {
+            return Some(Err(format!("@texture({key}) has a malformed name")));
+        }
+        return Some(Ok(TextureDirective::Named(name.to_string(), path)));
     }
-    Some(TextureDirective::Slot(key.parse().ok()?, path))
+    Some(match key.parse() {
+        Ok(slot) => Ok(TextureDirective::Slot(slot, path)),
+        Err(_) => Err(format!("@texture({key}) needs a quoted name, like @texture(\"Pattern\"), or a slot number from 0 to {}", MAX_TEXTURES - 1)),
+    })
+}
+
+fn too_many_textures(what: &str) -> String {
+    format!("{what} would be texture {}, but a shader can use at most {MAX_TEXTURES} textures (named and numbered textures share the slots)", MAX_TEXTURES + 1)
+}
+
+fn graph_texture_slot(textures: &mut Vec<String>, names: &mut Vec<String>, name: &str, path: &str, label: &str) -> Result<usize, String> {
+    let existing = if name.is_empty() {
+        textures.iter().zip(names.iter()).position(|(existing, existing_name)| existing == path && existing_name.is_empty())
+    } else {
+        names.iter().position(|existing_name| existing_name == name)
+    };
+    if let Some(slot) = existing {
+        if textures[slot].is_empty() && !path.is_empty() {
+            textures[slot] = path.to_string();
+        }
+        return Ok(slot);
+    }
+    if textures.len() >= MAX_TEXTURES {
+        return Err(too_many_textures(label));
+    }
+    textures.push(path.to_string());
+    names.push(name.to_string());
+    Ok(textures.len() - 1)
+}
+
+fn named_slot(names: &[String], name: &str, call: &str) -> Result<usize, String> {
+    names.iter().position(|existing| existing == name).ok_or_else(|| format!("{call}(\"{name}\") has no matching @texture(\"{name}\") line"))
+}
+
+fn substitute_texture_checks(body: &str, names: &[String]) -> Result<String, String> {
+    const CALL: &str = "has_texture(";
+    let mut output = String::with_capacity(body.len());
+    let mut rest = body;
+    while let Some(start) = rest.find(CALL) {
+        let preceded = rest[..start].chars().next_back().is_some_and(|character| character.is_alphanumeric() || character == '_');
+        let after = &rest[start + CALL.len()..];
+        let trimmed = after.trim_start();
+        if preceded || !trimmed.starts_with('"') {
+            output.push_str(&rest[..start + CALL.len()]);
+            rest = after;
+            continue;
+        }
+        let close = trimmed[1..].find('"').ok_or_else(|| String::from("has_texture(\"...\") has an unterminated name"))?;
+        let name = &trimmed[1..1 + close];
+        let slot = named_slot(names, name, "has_texture")?;
+        let remainder = trimmed[close + 2..].trim_start().strip_prefix(')').ok_or_else(|| format!("has_texture(\"{name}\") takes only the name"))?;
+        output.push_str(&rest[..start]);
+        output.push_str(&format!("shade_has_texture({slot}u)"));
+        rest = remainder;
+    }
+    output.push_str(rest);
+    Ok(output)
 }
 
 fn substitute_textures(body: &str, names: &[String]) -> Result<String, String> {
@@ -626,10 +705,7 @@ fn substitute_textures(body: &str, names: &[String]) -> Result<String, String> {
         }
         let close = trimmed[1..].find('"').ok_or_else(|| String::from("texture(\"...\") has an unterminated name"))?;
         let name = &trimmed[1..1 + close];
-        let slot = names
-            .iter()
-            .position(|existing| existing == name)
-            .ok_or_else(|| format!("texture(\"{name}\") has no matching @texture(\"{name}\") line"))?;
+        let slot = named_slot(names, name, "texture")?;
         let remainder = trimmed[close + 2..].trim_start().strip_prefix(',').ok_or_else(|| format!("texture(\"{name}\", uv) needs a UV argument"))?;
         let end = find_call_end(remainder).ok_or_else(|| format!("texture(\"{name}\", uv) is missing a closing parenthesis"))?;
         output.push_str(&rest[..start]);
@@ -670,7 +746,7 @@ pub fn compile_code(source: &str) -> Result<CompiledShader, String> {
             continue;
         }
         if let Some(directive) = directive_texture(trimmed) {
-            match directive {
+            match directive? {
                 TextureDirective::Slot(slot, path) => {
                     if slot >= MAX_TEXTURES {
                         return Err(format!("@texture slot {slot} is out of range; use 0 to {}", MAX_TEXTURES - 1));
@@ -695,7 +771,10 @@ pub fn compile_code(source: &str) -> Result<CompiledShader, String> {
         body.push('\n');
     }
     for (name, path) in named {
-        if texture_names.contains(&name) {
+        if let Some(slot) = texture_names.iter().position(|existing| existing == &name) {
+            if textures[slot].is_empty() {
+                textures[slot] = path;
+            }
             continue;
         }
         let slot = match textures.iter().zip(&texture_names).position(|(existing, existing_name)| existing.is_empty() && existing_name.is_empty()) {
@@ -705,7 +784,7 @@ pub fn compile_code(source: &str) -> Result<CompiledShader, String> {
                 texture_names.push(String::new());
                 textures.len() - 1
             }
-            None => return Err(format!("A shader can use at most {MAX_TEXTURES} textures")),
+            None => return Err(too_many_textures(&format!("@texture(\"{name}\")"))),
         };
         textures[slot] = path;
         texture_names[slot] = name;
@@ -719,6 +798,7 @@ pub fn compile_code(source: &str) -> Result<CompiledShader, String> {
         body.push_str("\nfn surface(input: ShadeInput) -> ShadeOutput {\n    return shade_output(input);\n}\n");
     }
     let body = substitute_parameters(&body, &mut parameters)?;
+    let body = substitute_texture_checks(&body, &texture_names)?;
     let body = substitute_textures(&body, &texture_names)?;
     let mut full = with_foam(HEADER);
     full.push_str(HELPERS);
@@ -824,6 +904,10 @@ fn shade_water_disturbance(position: vec3<f32>, time: f32) -> f32 {
     let fade = 1.0 - smoothstep({foam_fade} * 0.8, {foam_fade}, length(position.xz - view.world_position.xz));
     let foam = textureSampleLevel(shad_foam_map, shad_foam_sampler, position.xz / {foam_span}, 0.0);
     return min(foam.r + foam.g, 1.0) * fade;
+}
+
+fn shade_has_texture(slot: u32) -> bool {
+    return ((u32(shad.settings.w + 0.5) >> slot) & 1u) == 1u;
 }
 "#;
 
@@ -1030,5 +1114,100 @@ mod tests {
         graph.connect(Endpoint { node: texture, port: "RGB".into() }, Endpoint { node: output, port: "BaseColor".into() });
         let compiled = compile(&graph, &library).unwrap();
         assert_eq!(compiled.texture_names, vec![String::from("Albedo")]);
+    }
+
+    fn surface_with(header: &str, body: &str) -> String {
+        format!("{header}\nfn surface(input: ShadeInput) -> ShadeOutput {{\n    var out = shade_output(input);\n{body}\n    return out;\n}}")
+    }
+
+    #[test]
+    fn image_parameters_parse_with_and_without_defaults() {
+        let sample = "    out.color = texture(\"Pattern\", input.uv).rgb;";
+        let bare = compile_code(&surface_with("@texture(\"Pattern\")", sample)).unwrap();
+        assert_eq!(bare.texture_names, vec![String::from("Pattern")]);
+        assert_eq!(bare.textures, vec![String::new()]);
+        assert!(bare.source.contains("textureSampleLevel(shad_texture_0, shad_sampler_0, input.uv, 0.0).rgb"), "{}", bare.source);
+        assert!(bare.ui_source.contains("textureSampleLevel(shad_texture_0, shad_sampler_0, input.uv, 0.0).rgb"));
+        assert!(!bare.source.contains("@texture("));
+        for header in ["@texture(\"Pattern\") // set from scripts", "@texture( \"Pattern\" )", "@texture(\"Pattern\")   "] {
+            let parsed = compile_code(&surface_with(header, sample)).unwrap();
+            assert_eq!((parsed.texture_names.clone(), parsed.textures.clone()), (vec![String::from("Pattern")], vec![String::new()]), "{header}");
+        }
+        for header in ["@texture(\"Pattern\") \"textures/dots.png\"", "@texture(\"Pattern\") textures\\dots.png", "@texture(\"Pattern\") \"textures/dots.png\" // stripes"] {
+            let parsed = compile_code(&surface_with(header, sample)).unwrap();
+            assert_eq!(parsed.textures, vec![String::from("textures/dots.png")], "{header}");
+        }
+        let repeated = compile_code(&surface_with("@texture(\"Pattern\")\n@texture(\"Pattern\") \"textures/a.png\"", sample)).unwrap();
+        assert_eq!((repeated.texture_names, repeated.textures), (vec![String::from("Pattern")], vec![String::from("textures/a.png")]));
+        assert_ne!(bare.id, compile_code(&surface_with("@texture(\"Pattern\") \"textures/a.png\"", sample)).unwrap().id);
+
+        let checked = compile_code(&surface_with(
+            "@texture(\"Pattern\")\n@texture(\"Detail\") \"textures/detail.png\"",
+            "    if (has_texture(\"Detail\")) {\n        out.color = texture(\"Detail\", input.uv * 4.0).rgb;\n    }\n    out.alpha = select(0.0, 1.0, has_texture( \"Pattern\" ));",
+        ))
+        .unwrap();
+        assert_eq!(checked.texture_names, vec![String::from("Pattern"), String::from("Detail")]);
+        for source in [&checked.source, &checked.ui_source] {
+            assert!(source.contains("if (shade_has_texture(1u))") && source.contains("select(0.0, 1.0, shade_has_texture(0u))"), "{source}");
+            assert!(source.contains("textureSampleLevel(shad_texture_1, shad_sampler_1, input.uv * 4.0, 0.0).rgb"));
+            assert!(source.contains("fn shade_has_texture(slot: u32) -> bool") && source.contains("shad.surface.w"));
+        }
+        let medium = compile_code("@texture(\"Smoke\")\nfn medium(input: MediumInput) -> MediumSample {\n    var sample = shade_medium(input);\n    sample.density = select(1.0, texture(\"Smoke\", input.uvw.xy).a, has_texture(\"Smoke\"));\n    return sample;\n}").unwrap();
+        assert!(medium.medium_source.contains("shad.settings.w") && medium.medium_source.contains("shade_has_texture(0u)"), "{}", medium.medium_source);
+        assert!(medium.medium_ui_source.contains("shad.surface.w") && medium.medium_ui_source.contains("shade_has_texture(0u)"));
+
+        let missing = compile_code(&surface_with("", "    out.alpha = select(0.0, 1.0, has_texture(\"Missing\"));")).unwrap_err();
+        assert!(missing.contains("has_texture(\"Missing\") has no matching @texture(\"Missing\")"), "{missing}");
+        let unnamed = compile_code(&surface_with("@texture(\"\")", "")).unwrap_err();
+        assert!(unnamed.contains("needs a name"), "{unnamed}");
+        let unquoted = compile_code(&surface_with("@texture(Pattern)", "")).unwrap_err();
+        assert!(unquoted.contains("quoted name"), "{unquoted}");
+        let range = compile_code(&surface_with("@texture(4) \"textures/a.png\"", "")).unwrap_err();
+        assert!(range.contains("out of range"), "{range}");
+    }
+
+    #[test]
+    fn texture_slots_are_limited_with_a_clear_error() {
+        let four = "@texture(\"A\")\n@texture(\"B\")\n@texture(\"C\")\n@texture(\"D\")";
+        assert_eq!(compile_code(&surface_with(four, "")).unwrap().texture_names.len(), MAX_TEXTURES);
+        let error = compile_code(&surface_with(&format!("{four}\n@texture(\"E\")"), "")).unwrap_err();
+        assert!(error.contains("@texture(\"E\") would be texture 5") && error.contains("at most 4 textures"), "{error}");
+        let mixed = compile_code(&surface_with("@texture(\"A\")\n@texture(\"B\")\n@texture(\"C\")\n@texture(3) \"textures/fixed.png\"\n@texture(\"D\")", "")).unwrap_err();
+        assert!(mixed.contains("@texture(\"D\")") && mixed.contains("share the slots"), "{mixed}");
+
+        let library = NodeLibrary::builtin();
+        let mut graph = ShaderGraph::new();
+        let output = graph.nodes[0].id;
+        let first = graph.add_node("Texture", [0.0, 0.0]);
+        graph.set_value(first, TEXTURE_NAME, NodeValue::Text("Pattern".into()));
+        let second = graph.add_node("Texture", [0.0, 0.0]);
+        graph.set_value(second, TEXTURE_NAME, NodeValue::Text("Pattern".into()));
+        graph.set_value(second, "Path", NodeValue::Text("textures\\stripes.png".into()));
+        let add = graph.add_node("Add", [0.0, 0.0]);
+        graph.connect(Endpoint { node: first, port: "RGB".into() }, Endpoint { node: add, port: "A".into() });
+        graph.connect(Endpoint { node: second, port: "HasImage".into() }, Endpoint { node: add, port: "B".into() });
+        graph.connect(Endpoint { node: add, port: "Out".into() }, Endpoint { node: output, port: "BaseColor".into() });
+        let compiled = compile(&graph, &library).unwrap();
+        assert_eq!(compiled.texture_names, vec![String::from("Pattern")]);
+        assert_eq!(compiled.textures, vec![String::from("textures/stripes.png")]);
+        assert!(compiled.source.contains("select(0.0, 1.0, shade_has_texture(0u))"), "{}", compiled.source);
+        assert!(compiled.ui_source.contains("select(0.0, 1.0, shade_has_texture(0u))"));
+
+        let mut graph = ShaderGraph::new();
+        let output = graph.nodes[0].id;
+        let mut previous: Option<u32> = None;
+        for index in 0..5 {
+            let texture = graph.add_node("Texture", [0.0, 0.0]);
+            graph.set_value(texture, TEXTURE_NAME, NodeValue::Text(format!("T{index}")));
+            let add = graph.add_node("Add", [0.0, 0.0]);
+            graph.connect(Endpoint { node: texture, port: "RGB".into() }, Endpoint { node: add, port: "A".into() });
+            if let Some(previous) = previous {
+                graph.connect(Endpoint { node: previous, port: "Out".into() }, Endpoint { node: add, port: "B".into() });
+            }
+            previous = Some(add);
+        }
+        graph.connect(Endpoint { node: previous.unwrap(), port: "Out".into() }, Endpoint { node: output, port: "BaseColor".into() });
+        let error = compile(&graph, &library).unwrap_err();
+        assert!(error.starts_with("The Texture node \"T") && error.contains("would be texture 5, but a shader can use at most 4 textures"), "{error}");
     }
 }

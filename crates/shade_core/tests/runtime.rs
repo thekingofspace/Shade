@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use shade_core::instance::{ClassHandle, DataModel, ModuleScript, Script};
+use shade_core::net::NetworkRole;
 use shade_core::output::{OutputLevel, OutputSink};
 use shade_core::scene::SceneDirector;
 use shade_core::scripting::{RuntimeConfig, ScriptRuntime};
@@ -16,15 +17,23 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
+        Self::build(DataModel::new(None), NetworkRole::Client)
+    }
+
+    fn server() -> Self {
+        let game = shade_core::instance::game::new_server_game().cast::<DataModel>().expect("server root is a DataModel");
+        Self::build(game, NetworkRole::Server)
+    }
+
+    fn build(game: DataModel, role: NetworkRole) -> Self {
         let root = std::env::temp_dir().join(format!("shade-runtime-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("scripts")).unwrap();
-        let game = DataModel::new(None);
         let output = OutputSink::new();
         let scenes = SceneDirector::default();
         scenes.set_catalog(vec!["Main".into(), "Other".into()]);
         let runtime = ScriptRuntime::new(
             game.instance().clone(),
-            RuntimeConfig::new(root.clone(), output.clone(), scenes.clone()),
+            RuntimeConfig::new(root.clone(), output.clone(), scenes.clone()).with_role(role),
         )
         .unwrap();
         Self { runtime, output, scenes, root, game }
@@ -449,7 +458,7 @@ fn vector3_and_cframe_behave_like_roblox() {
 #[test]
 fn streams_carry_data_types_and_buffers_between_client_and_server() {
     use shade_core::instance::game;
-    use shade_core::net::{NetworkHub, NetworkRole};
+    use shade_core::net::NetworkHub;
 
     let root = std::env::temp_dir().join(format!("shade-network-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
@@ -625,7 +634,7 @@ fn file_storage_reads_from_disk_on_every_lookup() {
 #[test]
 fn handshake_accepts_denies_and_kicks_clients() {
     use shade_core::instance::game;
-    use shade_core::net::{NetworkHub, NetworkRole, connection_slot};
+    use shade_core::net::{NetworkHub, connection_slot};
 
     let root = std::env::temp_dir();
     let server_hub = NetworkHub::host("127.0.0.1:0").unwrap();
@@ -872,9 +881,67 @@ fn every_service_is_reachable_through_get_service() {
         "#,
     );
     harness.expect_printed(&[
-        "AssetService,BuildService,CollectionService,DataStoreService,DebrisService,EnvironmentService,FileStorage,GameModuleService,GameScriptService,GameUI,LightingService,LoadingService,MemoryService,MessagingService,NetworkingService,PhysicsService,PopupService,RenderedStorage,RunService,SceneService,SoundService,UserInputService,VoxelService,Workspace",
+        "AssetService,CollectionService,DataStoreService,DebrisService,EnvironmentService,FileStorage,GameModuleService,GameScriptService,GameStorage,GameUI,LightingService,LoadingService,MemoryService,MessagingService,NetworkingService,PhysicsService,PopupService,RenderedStorage,RunService,SceneService,SoundService,UserInputService,VoxelService,Workspace",
         "true RunService",
     ]);
+}
+
+#[test]
+fn bulk_raycasts_match_sequential_raycasts() {
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local seed = 7
+        local function rand()
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            return seed / 2147483648
+        end
+        local shapes = { "Block", "Ball", "Cylinder", "Wedge" }
+        local parts = {}
+        for i = 1, 400 do
+            local part = Instance.new("Part")
+            part.Name = "P" .. i
+            part.Anchored = true
+            part.Shape = shapes[i % 4 + 1]
+            part.Size = Vector3.new(1 + rand() * 6, 1 + rand() * 6, 1 + rand() * 6)
+            part.CFrame = CFrame.new(rand() * 200 - 100, rand() * 200 - 100, rand() * 200 - 100) * CFrame.Angles(rand() * 6, rand() * 6, rand() * 6)
+            part.Parent = workspace
+            parts[i] = part
+        end
+        local params = RaycastParams.new()
+        params.FilterDescendantsInstances = { parts[1], parts[2] }
+        local rays = {}
+        for i = 1, 300 do
+            local origin = Vector3.new(rand() * 240 - 120, rand() * 240 - 120, rand() * 240 - 120)
+            local target = Vector3.new(rand() * 200 - 100, rand() * 200 - 100, rand() * 200 - 100)
+            local direction = (target - origin) * 1.5
+            rays[i] = if i % 2 == 0 then Ray.new(origin, direction) else { Origin = origin, Direction = direction }
+        end
+        task.spawn(function()
+            local results = workspace:BulkRaycastAsync(rays, params)
+            local same, hits = 0, 0
+            for i, ray in rays do
+                local expected = workspace:Raycast(ray.Origin, ray.Direction, params)
+                local actual = results[i]
+                if expected == nil and actual == nil then
+                    same += 1
+                elseif expected and actual and expected.Instance == actual.Instance and expected.Distance == actual.Distance and expected.Position == actual.Position and expected.Normal == actual.Normal then
+                    same += 1
+                    hits += 1
+                end
+            end
+            print("bulk", same, #rays, hits > 20)
+            local empty = workspace:BulkRaycastAsync({})
+            print("empty", #empty)
+            local ok, message = pcall(function()
+                return workspace:BulkRaycastAsync({ 5 })
+            end)
+            print("bad", ok, string.find(tostring(message), "rays%[1%]") ~= nil)
+        end)
+        print("caller continued")
+        "#,
+    );
+    harness.expect_printed(&["caller continued", "bulk 300 300 true", "empty 0", "bad false true"]);
 }
 
 #[test]
@@ -1090,6 +1157,66 @@ fn asset_properties_take_asset_references() {
 }
 
 #[test]
+fn shader_image_parameters_work_on_every_shader_class() {
+    let harness = Harness::new();
+    std::fs::create_dir_all(harness.root.join("assets/textures")).unwrap();
+    std::fs::write(harness.root.join("assets/textures/dots.png"), b"png").unwrap();
+    std::fs::write(harness.root.join("assets/notes.txt"), b"notes").unwrap();
+    harness.run(
+        r#"
+        local AssetService = game:GetService("AssetService")
+        local dots = AssetService:GetAsset("textures/dots.png")
+        for _, class in {"Material", "Shadable", "EffectMedium", "EffectMedium2D"} do
+            local item = Instance.new(class)
+            local before = item:GetTexture("Pattern")
+            item:SetTexture("Pattern", dots)
+            local got = item:GetTexture("Pattern")
+            local cloned = item:Clone():GetTexture("Pattern")
+            item:SetTexture("Pattern", nil)
+            local reset = item:GetTexture("Pattern")
+            item:SetTexture("Pattern", dots)
+            item:ClearTexture("Pattern")
+            print(class, before, typeof(got), got.Path, got == dots, cloned.Path, reset, item:GetTexture("Pattern"))
+        end
+        local shadable = Instance.new("Shadable")
+        print(pcall(function() shadable:SetTexture("Pattern", "textures/dots.png") end))
+        print(pcall(function() shadable:SetTexture("Pattern", AssetService:GetAsset("notes.txt")) end))
+        print(pcall(function() shadable:SetTexture("  ", dots) end))
+        print(pcall(function() shadable:SetTexture("Pattern", Instance.new("Folder")) end))
+        local canvas = Instance.new("EditableImage")
+        shadable:SetTexture("Canvas", canvas)
+        local reference = shadable:GetTexture("Canvas")
+        print(string.sub(reference.Path, 1, 11), reference.Path == tostring(canvas.Image))
+        local material = Instance.new("Material")
+        material:SetTexture("Canvas", reference)
+        print(material:GetTexture("Canvas") == reference)
+        print(pcall(function() Instance.new("Part"):SetTexture("Pattern", dots) end))
+        "#,
+    );
+    let lines = harness.printed();
+    let line = |index: usize| lines.get(index).cloned().unwrap_or_default();
+    harness.expect_printed(&[
+        "Material nil AssetRef textures/dots.png true textures/dots.png nil nil",
+        "Shadable nil AssetRef textures/dots.png true textures/dots.png nil nil",
+        "EffectMedium nil AssetRef textures/dots.png true textures/dots.png nil nil",
+        "EffectMedium2D nil AssetRef textures/dots.png true textures/dots.png nil nil",
+        &line(4),
+        &line(5),
+        &line(6),
+        &line(7),
+        &line(8),
+        "true",
+        &line(10),
+    ]);
+    assert!(lines[4].starts_with("false") && lines[4].contains("AssetService:GetAsset"), "{}", lines[4]);
+    assert!(lines[5].starts_with("false") && lines[5].contains("needs an image asset"), "{}", lines[5]);
+    assert!(lines[6].starts_with("false") && lines[6].contains("needs a texture name"), "{}", lines[6]);
+    assert!(lines[7].starts_with("false") && lines[7].contains("not a Folder"), "{}", lines[7]);
+    assert_eq!(lines[8], "editable:// true");
+    assert!(lines[10].starts_with("false"), "{}", lines[10]);
+}
+
+#[test]
 fn animators_play_tracks_on_anchored_rigs() {
     use shade_core::animation::{AnimationData, AnimationEvent, EasingStyle, EventValue, Key, Pose};
 
@@ -1233,6 +1360,7 @@ fn packed_builds_run_bytecode_and_read_assets() {
     let source = br#"print("from bytecode", script.Name)"#;
     files.insert(String::from("scripts/Packed.luau"), shade_core::scripting::compile_bytecode(source).unwrap());
     files.insert(String::from("assets/notes/readme.txt"), b"packed asset".to_vec());
+    files.insert(String::from("assets/data/levels.json"), br#"{"levels":3}"#.to_vec());
     let key = shade_core::pack::random_key();
     shade_core::pack::write_pack(&harness.root.join(shade_core::pack::PACK_FILE), &files, key).unwrap();
     shade_core::pack::mount(&harness.root, key).unwrap();
@@ -1245,12 +1373,35 @@ fn packed_builds_run_bytecode_and_read_assets() {
         r#"
         local AssetService = game:GetService("AssetService")
         print(AssetService:LoadAsync("notes/readme.txt"):ToString())
+        print("read", AssetService:ReadAsync("data/levels.json"))
         "#,
     );
-    harness.pump_until(|harness| harness.printed().len() >= 2);
+    harness.pump_until(|harness| harness.printed().len() >= 3);
     let mut lines = harness.printed();
     lines.sort();
-    assert_eq!(lines, ["from bytecode Packed", "packed asset"]);
+    assert_eq!(lines, ["from bytecode Packed", "packed asset", r#"read {"levels":3}"#]);
+}
+
+#[test]
+fn read_async_returns_any_asset_file_as_raw_text() {
+    let harness = Harness::new();
+    let data = harness.root.join("assets").join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("items.json"), "{\"sword\": 12}\n").unwrap();
+    std::fs::write(data.join("map.level"), "##..\n#..#").unwrap();
+    harness.run(
+        r#"
+        local AssetService = game:GetService("AssetService")
+        local json = AssetService:ReadAsync("data/items.json")
+        print("json", json == '{"sword": 12}\n', typeof(json))
+        local level = AssetService:ReadAsync("data/map.level")
+        print("custom", #level, string.split(level, "\n")[2])
+        print("missing", pcall(function() return AssetService:ReadAsync("data/nope.txt") end))
+        print("folder", (pcall(function() return AssetService:ReadAsync("data") end)))
+        print("escape", (pcall(function() return AssetService:ReadAsync("../project.shade") end)))
+        "#,
+    );
+    harness.expect_printed(&["json true string", "custom 9 #..#", "missing false Asset data/nope.txt was not found", "folder false", "escape false"]);
 }
 
 #[test]
@@ -1462,6 +1613,117 @@ fn wired_sounds_expose_parameters_events_and_dampening() {
     harness.run(r#"workspace.Wired:Stop()"#);
     harness.pump_until(|harness| harness.output.contains("stopped"));
     assert!(harness.output.contains("stopped false 0"), "{:#?}", harness.output.snapshot());
+}
+
+#[test]
+fn sound_occlusion_methods_validate_and_occlude_3d_sounds() {
+    let harness = Harness::new();
+    std::fs::create_dir_all(harness.root.join("assets/audio")).unwrap();
+    std::fs::write(harness.root.join("assets/audio/hum.wav"), sine_wav(1.0, 22050)).unwrap();
+    let assets = harness.root.join("assets");
+    harness.run(
+        r#"
+        local SoundService = game:GetService("SoundService")
+        local AssetService = game:GetService("AssetService")
+        local function fails(callback, ...)
+            local ok, message = pcall(callback, ...)
+            return if ok then "no error" else "error"
+        end
+        local wall = Instance.new("Part")
+        wall.Name = "Wall"
+        wall.Anchored = true
+        wall.Size = Vector3.new(10, 10, 1)
+        wall.Position = Vector3.new(0, 0, -10)
+        wall.Parent = workspace
+        local glass = Instance.new("Material")
+        glass.Name = "Glass"
+        glass.Parent = workspace
+        local speaker = Instance.new("Part")
+        speaker.Anchored = true
+        speaker.Size = Vector3.new(1, 1, 1)
+        speaker.Position = Vector3.new(0, 0, -20)
+        speaker.Parent = workspace
+        local hum = Instance.new("Sound")
+        hum.Name = "Hum"
+        hum.SoundId = AssetService:GetAsset("audio/hum.wav")
+        hum.Looped = true
+        hum.Parent = speaker
+        local music = Instance.new("Sound")
+        music.Name = "Music"
+        music.SoundId = AssetService:GetAsset("audio/hum.wav")
+        music.Looped = true
+        music.Parent = SoundService
+
+        print("defaults", SoundService.SoundOcclusion, SoundService.OcclusionDefaultDampening, SoundService.OcclusionCutoff, SoundService:GetPartDampening(wall))
+        print("checks",
+            fails(SoundService.SetPartDampening, SoundService, glass, 0.5),
+            fails(SoundService.SetPartDampening, SoundService, wall, 1.5),
+            fails(SoundService.SetPartDampening, SoundService, wall, -0.1),
+            fails(SoundService.SetPartDampening, SoundService, wall, 0 / 0),
+            fails(SoundService.SetPartDampening, SoundService, wall),
+            fails(SoundService.GetPartDampening, SoundService, nil),
+            fails(SoundService.SetMaterialDampening, SoundService, wall, 0.5),
+            fails(SoundService.ClearMaterialDampening, SoundService, wall),
+            fails(SoundService.SetPartDampening, SoundService, wall, 1))
+        SoundService:SetPartDampening(wall, 0.25)
+        SoundService:SetMaterialDampening(glass, 1)
+        print("stored", SoundService:GetPartDampening(wall), SoundService:GetMaterialDampening(glass), SoundService:GetPartDampening(speaker))
+        SoundService:ClearMaterialDampening(glass)
+        print("cleared", SoundService:GetMaterialDampening(glass))
+
+        local behaviour = Instance.new("SoundBehaviour")
+        print("parents",
+            fails(function() behaviour.Parent = workspace end),
+            fails(function() behaviour.Parent = SoundService end),
+            fails(Instance.new, "SoundBehaviour", workspace),
+            behaviour.Parent == nil)
+        behaviour.Parent = wall
+        local onGlass = Instance.new("SoundBehaviour", glass)
+        print("placed", behaviour.Parent == wall, onGlass.Parent == glass, behaviour.Enabled, math.abs(behaviour.Dampening - 0.8) < 1e-6, math.abs(behaviour.Muffle - 0.8) < 1e-6,
+            fails(function() onGlass.Parent = workspace end), onGlass.Parent == glass)
+        behaviour.Enabled = false
+        SoundService.SoundOcclusion = true
+        hum:Play()
+        music:Play()
+        print("ready")
+        "#,
+    );
+    harness.pump_until(|harness| harness.output.contains("ready"));
+    let printed = harness.printed().join("\n");
+    assert!(printed.contains("defaults false 0.5 400 nil"), "{printed}");
+    assert!(printed.contains("checks error error error error error error error error no error"), "{printed}");
+    assert!(printed.contains("stored 0.25 1 nil"), "{printed}");
+    assert!(printed.contains("cleared nil"), "{printed}");
+    assert!(printed.contains("parents error error error true"), "{printed}");
+    assert!(printed.contains("placed true true true true true error true"), "{printed}");
+    let workspace = harness.game.workspace().unwrap();
+    let speaker_sound = workspace.instance().find_first_child("Hum", true).unwrap();
+    let music = harness.game.instance().find_first_child("Music", true).unwrap();
+    let listener = shade_core::datatypes::CFrame::IDENTITY;
+    let step = |delta: f32| shade_core::sound::step(Some(harness.game.instance()), &[], Some(&assets), listener, delta);
+    step(0.0);
+    let hidden = shade_core::sound::occlusion_of(&speaker_sound).expect("a playing 3D sound behind a wall is occluded");
+    assert!((hidden.gain - (1.0 - 0.25 * 0.7)).abs() < 1e-4, "the disabled SoundBehaviour falls back to SetPartDampening: {hidden:?}");
+    assert!(hidden.cutoff < 10000.0, "{hidden:?}");
+    assert!(shade_core::sound::occlusion_of(&music).is_none(), "sounds in SoundService are flat and never occluded");
+    harness.run(r#"workspace.Wall:FindFirstChildOfClass("SoundBehaviour").Enabled = true"#);
+    harness.pump_for(Duration::from_millis(20));
+    for _ in 0..4 {
+        step(0.05);
+    }
+    let walled = shade_core::sound::occlusion_of(&speaker_sound).unwrap();
+    assert!((walled.gain - (1.0 - 0.8 * 0.7)).abs() < 1e-4, "an enabled SoundBehaviour wins over SetPartDampening: {walled:?}");
+    assert!(walled.cutoff < hidden.cutoff);
+    harness.run(r#"workspace.Wall.CanQuery = false"#);
+    harness.pump_for(Duration::from_millis(20));
+    for _ in 0..4 {
+        step(0.05);
+    }
+    assert!(shade_core::sound::occlusion_of(&speaker_sound).unwrap().is_open(), "a wall that can't be queried doesn't block");
+    harness.run(r#"game:GetService("SoundService").SoundOcclusion = false"#);
+    harness.pump_for(Duration::from_millis(20));
+    step(0.05);
+    assert!(shade_core::sound::occlusion_of(&speaker_sound).is_none(), "turning occlusion off stops all occlusion work");
 }
 
 #[test]
@@ -1852,7 +2114,11 @@ unsafe extern "C" fn fake_host(kind: i32, id: u64, topic: *const std::ffi::c_cha
 
 #[test]
 fn build_service_talks_to_a_host_program() {
-    let harness = Harness::new();
+    let client = Harness::new();
+    client.run(r#"local ok, problem = pcall(function() return game:GetService("BuildService") end)
+print(game:FindService("BuildService"), ok, string.find(tostring(problem), "is not a valid Service name", 1, true) ~= nil)"#);
+    client.expect_printed(&["nil false true"]);
+    let harness = Harness::server();
     harness.run(r#"print(game:GetService("BuildService"):IsHosted(), game:GetService("BuildService"):PostAsync("nobody", 1))"#);
     harness.expect_printed(&["false false"]);
     unsafe { shade_core::host::set_callback(Some(fake_host), std::ptr::null_mut()) };
@@ -2297,4 +2563,422 @@ warn("<font color=\"#ff0000\">careful</font>")"##,
     assert!(pretty.contains("*** cycle table reference detected ***"), "{pretty}");
     let warning = entries.iter().find(|entry| entry.level == OutputLevel::Warning).expect("a warning");
     assert_eq!(warning.text(), "careful");
+}
+
+#[test]
+fn game_storage_keeps_instances_in_memory_without_running_them() {
+    let harness = Harness::new();
+    harness.write("scripts/Stored.luau", r#"print("stored script ran")"#);
+    harness.write("scripts/Active.luau", r#"print("active script ran")"#);
+    harness.write(
+        "scripts/Ticker.b.luau",
+        r#"local lid = script.Container
+lid:SetAttribute("Started", (lid:GetAttribute("Started") or 0) + 1)
+print("behaviour", lid.Parent.Parent.Name)
+script.Closed:BindAction("closed", function()
+	print("closed", lid.Parent.Parent.Name)
+end)"#,
+    );
+    let storage = harness.game.game_storage().expect("scenes have a GameStorage");
+    let stored = Script::new();
+    stored.set_name("Stored").unwrap();
+    stored.set_source_path("scripts/Stored.luau");
+    stored.set_parent(Some(storage.instance())).unwrap();
+    let active = Script::new();
+    active.set_name("Active").unwrap();
+    active.set_source_path("scripts/Active.luau");
+    active.set_parent(Some(harness.game.script_service().unwrap().instance())).unwrap();
+    let behaviour = shade_core::instance::Instance::new("BehaviourScript").unwrap();
+    behaviour.set_name("Ticker").unwrap();
+    behaviour.set_property("SourcePath", shade_core::instance::Variant::String("scripts/Ticker.b.luau".into())).unwrap();
+    behaviour.set_parent(Some(harness.game.script_service().unwrap().instance())).unwrap();
+    harness.runtime.start();
+    harness.run(
+        r#"local GameStorage = game:GetService("GameStorage")
+local model = Instance.new("Model")
+model.Name = "Crate"
+local lid = Instance.new("Part")
+lid.Name = "Lid"
+lid.Behaviour = game:GetService("GameScriptService").Ticker
+lid.Parent = model
+model.Parent = GameStorage
+task.wait(0.1)
+print("kept", GameStorage.Crate == model, GameStorage:FindFirstChild("Crate") == model, GameStorage:GetFullName())
+print("stored behaviour", lid:GetAttribute("Started"))
+local copy = GameStorage.Crate:Clone()
+print("clone", copy.Parent, copy.Name, copy.Lid ~= lid, copy.Lid.Behaviour == lid.Behaviour, copy.Lid:GetAttribute("Started"))
+copy.Name = "Placed"
+copy.Parent = workspace
+task.wait(0.1)
+print("placed behaviour", copy.Lid:GetAttribute("Started"))
+copy.Parent = GameStorage
+task.wait(0.1)
+print("stored again", copy.Lid:GetAttribute("Started"), lid:GetAttribute("Started"))
+print("done")"#,
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !harness.printed().iter().any(|line| line == "done") && harness.lines(OutputLevel::Error).is_empty() {
+        assert!(Instant::now() < deadline, "timed out: {:#?}", harness.output.snapshot());
+        harness.runtime.fire_frame_event(shade_core::scripting::run_api::FrameEvent::Heartbeat, 0.016);
+        harness.runtime.step();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    harness.pump_for(Duration::from_millis(50));
+    assert!(harness.lines(OutputLevel::Error).is_empty(), "{:#?}", harness.lines(OutputLevel::Error));
+    let printed = harness.printed();
+    assert!(printed.contains(&String::from("active script ran")), "{printed:#?}");
+    assert!(!printed.contains(&String::from("stored script ran")), "{printed:#?}");
+    assert!(printed.contains(&String::from("kept true true GameStorage")), "{printed:#?}");
+    assert!(printed.contains(&String::from("stored behaviour nil")), "{printed:#?}");
+    assert!(printed.contains(&String::from("clone nil Crate true true nil")), "{printed:#?}");
+    assert!(printed.contains(&String::from("behaviour Workspace")), "{printed:#?}");
+    assert!(printed.contains(&String::from("placed behaviour 1")), "{printed:#?}");
+    assert!(printed.contains(&String::from("closed GameStorage")), "{printed:#?}");
+    assert!(printed.contains(&String::from("stored again 1 nil")), "{printed:#?}");
+    assert_eq!(printed.iter().filter(|line| line.starts_with("behaviour")).count(), 1, "{printed:#?}");
+}
+
+#[test]
+fn game_storage_is_saved_in_scenes_and_never_on_the_server() {
+    use shade_core::instance::game;
+    let scene = DataModel::new(None);
+    let crate_model = shade_core::instance::Instance::new("Model").unwrap();
+    crate_model.set_name("Crate").unwrap();
+    crate_model.set_parent(Some(scene.game_storage().unwrap().instance())).unwrap();
+    let json = shade_core::project::encode_scene(scene.instance()).unwrap();
+    let binary = shade_core::project::compile_tree_file(&json).unwrap();
+    for bytes in [&json, &binary] {
+        let loaded = shade_core::project::decode_scene(bytes, None).unwrap();
+        let storage = game::get_service(&loaded, "GameStorage").expect("the scene keeps its GameStorage");
+        assert!(storage.find_first_child("Crate", false).is_some());
+    }
+
+    let server = game::new_server_game();
+    assert!(game::get_service(&server, "GameStorage").is_none(), "the server tree has no storage services");
+    let bytes = shade_core::project::encode_scene(scene.instance()).unwrap();
+    let loaded = shade_core::project::decode_server(&bytes).unwrap();
+    let composed = game::compose_server_game(&loaded, &game::new_shared_tree(), None);
+    assert!(game::get_service(&composed, "GameStorage").is_none(), "an old server file's GameStorage is dropped");
+    for service in ["FileStorage", "RenderedStorage", "GameStorage"] {
+        assert!(game::get_service(&composed, service).is_none(), "{service} is not on the server");
+    }
+    let client = game::compose_client_game(scene.instance(), &game::new_shared_tree(), None);
+    let storage = game::get_service(&client, "GameStorage").unwrap();
+    assert!(storage.find_first_child("Crate", false).is_some());
+}
+
+#[test]
+fn heap_reports_counts_and_collects() {
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local info = heap:Info()
+        print("fields", type(info.LuaMemory), info.Instances > 0, info.Runtimes >= 1, type(info.ProcessMemory), type(info.DecodedSounds))
+        local before = heap:Snapshot()
+        local lights = {}
+        for index = 1, 25 do
+            lights[index] = Instance.new("PointLight")
+        end
+        local diff = heap:Diff(before)
+        print("diff", diff.Counts.PointLight >= 25, diff.Instances >= 25)
+        print("counts", heap:GetInstanceCounts().PointLight >= 25)
+        lights = nil
+        local junk = {}
+        for index = 1, 20000 do
+            junk[index] = { index }
+        end
+        local holding = heap:Info().LuaMemory
+        junk = nil
+        print("collected", heap:Collect() >= 0 and heap:Info().LuaMemory < holding)
+        print("trim", type(heap:Trim()))
+        print("type", typeof(heap), (pcall(function() return heap.Missing end)))
+        "#,
+    );
+    harness.expect_printed(&["fields number true true number number", "diff true true", "counts true", "collected true", "trim number", "type Heap false"]);
+}
+
+#[test]
+fn dropped_runtimes_leave_global_signals_clean() {
+    use shade_core::scripting::signal_api::LuaSignal;
+    let signal = shade_core::GameBindableInput::new("Probe");
+    {
+        let harness = Harness::new();
+        harness.runtime.define_global("probe", LuaSignal(signal.clone())).unwrap();
+        harness.run(
+            r#"
+            for index = 1, 50 do
+                probe:BindAction("handler" .. index, function() end)
+            end
+            print("bound")
+            "#,
+        );
+        harness.expect_printed(&["bound"]);
+        assert_eq!(signal.binding_count(), 50);
+    }
+    assert_eq!(signal.binding_count(), 0, "a dropped runtime's handlers no longer count");
+    for _ in 0..100 {
+        signal.fire(Vec::new());
+    }
+    assert!(!signal.has_bindings());
+}
+
+#[test]
+fn scheduler_bookkeeping_stays_bounded() {
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        for index = 1, 500 do
+            task.spawn(function() task.wait() end)
+            local co = coroutine.wrap(function() coroutine.yield() end)
+            co()
+            co()
+            task.defer(function() end)
+            task.delay(0, function() end)
+        end
+        task.wait(0.05)
+        print("done")
+        "#,
+    );
+    harness.expect_printed(&["done"]);
+    harness.pump_for(Duration::from_millis(20));
+    harness.runtime.lua().gc_collect().unwrap();
+    let tracked = harness.runtime.scheduler().tracked_threads(harness.runtime.lua());
+    assert!(tracked < 5, "{tracked} finished threads are still tracked");
+}
+
+#[test]
+fn preload_async_takes_lists_and_reports_each_item() {
+    use shade_core::preload::{ItemState, PreloadStatus, TargetKey};
+    shade_core::preload::mark_rendering();
+    let harness = Harness::new();
+    let storage = harness.game.rendered_storage().unwrap().instance().clone();
+    harness.run(
+        r#"
+        local RenderedStorage = game:GetService("RenderedStorage")
+        task.spawn(function()
+            local ok = RenderedStorage:PreloadAsync({ "ui/a.png", "ui/b.png" }, function(item, status, message)
+                print("item", item, status, message ~= nil)
+            end)
+            print("list", ok)
+        end)
+        task.spawn(function()
+            print("single", RenderedStorage:PreloadAsync("ui/c.png", 1))
+        end)
+        task.spawn(function()
+            print("timed", RenderedStorage:PreloadAsync({ "ui/d.png" }, function(item, status, message)
+                print("late", item, status, message)
+            end, 0.2))
+        end)
+        print("bad", (pcall(function() RenderedStorage:PreloadAsync({ "notes.txt" }) end)))
+        "#,
+    );
+    harness.pump_for(Duration::from_millis(30));
+    let states = [("ui/a.png", ItemState::Ready), ("ui/b.png", ItemState::Failed), ("ui/c.png", ItemState::Ready), ("ui/d.png", ItemState::Pending)]
+        .into_iter()
+        .map(|(path, state)| (TargetKey::Asset(path.to_string()), state))
+        .collect();
+    shade_core::preload::publish(&storage, PreloadStatus { ready: 2, pending: 1, failed: 1 }, &states);
+    harness.pump_until(|harness| harness.printed().len() >= 7);
+    assert_eq!(
+        harness.printed(),
+        [
+            "bad false",
+            "item ui/a.png Loaded false",
+            "item ui/b.png Failed true",
+            "list false",
+            "single true",
+            "late ui/d.png Failed ui/d.png did not load before the timeout",
+            "timed false",
+        ]
+    );
+    harness.run(
+        r#"
+        local RenderedStorage = game:GetService("RenderedStorage")
+        local order = {}
+        local ok = RenderedStorage:PreloadAsync({ "ui/a.png" }, function(item, status)
+            table.insert(order, item .. " " .. status)
+        end)
+        print("ready", ok, order[1], RenderedStorage:IsPreloaded("ui/a.png"))
+        "#,
+    );
+    harness.pump_until(|harness| harness.printed().len() >= 8);
+    assert_eq!(harness.printed()[7], "ready true ui/a.png Loaded true");
+}
+
+fn gc_project(class: &str, count: usize) -> (PathBuf, ScriptRuntime, OutputSink) {
+    let root = std::env::temp_dir().join(format!("shade-gc-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(root.join("assets")).unwrap();
+    let model = shade_core::Instance::new("Folder").unwrap();
+    model.set_name("Big").unwrap();
+    for _ in 0..count {
+        shade_core::Instance::new(class).unwrap().set_parent(Some(&model)).unwrap();
+    }
+    std::fs::write(root.join("assets/Big.shademodel"), shade_core::project::encode_model(&model).unwrap()).unwrap();
+    let game = DataModel::new(Some(shade_core::Vfs::new(root.join("assets"))));
+    let output = OutputSink::new();
+    let runtime = ScriptRuntime::new(game.instance().clone(), RuntimeConfig::new(root.clone(), output.clone(), SceneDirector::default())).unwrap();
+    (root, runtime, output)
+}
+
+fn live(class: &str) -> usize {
+    shade_core::instance::class_registry().get(class).unwrap().meta.live()
+}
+
+fn pump_until(runtime: &ScriptRuntime, output: &OutputSink, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out; output so far: {:#?}", output.snapshot());
+        runtime.step();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn shade_gc_frees_dropped_file_storage_reads() {
+    let (root, runtime, output) = gc_project("SoundTremolo", 3000);
+    let before = live("SoundTremolo");
+    let collected = shade_core::gc::stats().collected;
+    runtime
+        .execute(
+            "Test",
+            r#"
+            local storage = game:GetService("FileStorage")
+            for index = 1, 3 do
+                local copy = storage.Big
+                assert(#copy:GetChildren() == 3000)
+            end
+            local loaded = storage:LoadAsync("Big")
+            loaded = nil
+            print("dropped")
+            "#,
+        )
+        .unwrap();
+    pump_until(&runtime, &output, || output.contains("dropped"));
+    pump_until(&runtime, &output, || live("SoundTremolo") <= before);
+    assert!(shade_core::gc::stats().collected >= collected + 3000);
+    assert!(output.snapshot().iter().all(|entry| entry.level != OutputLevel::Error), "{:#?}", output.snapshot());
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn shade_gc_keeps_everything_still_reachable() {
+    let (root, runtime, output) = gc_project("SoundChorus", 500);
+    let before = live("SoundChorus");
+    runtime
+        .execute(
+            "Test",
+            r#"
+            local storage = game:GetService("FileStorage")
+            local held = storage.Big
+            local kept = { model = storage:LoadAsync("Big") }
+            local reparented = storage.Big
+            reparented.Name = "Placed"
+            reparented.Parent = workspace
+            reparented = nil
+            local captured = storage.Big
+            local function later()
+                return captured
+            end
+            local part = Instance.new("Part")
+            local detached = Instance.new("Folder", workspace)
+            detached.Parent = nil
+            for round = 1, 6 do
+                local garbage = storage.Big
+                garbage = nil
+                heap:Collect()
+                task.wait(0.05)
+            end
+            part.Parent = workspace
+            print("held", held.Name, #held:GetChildren(), kept.model.Name, workspace.Placed ~= nil, later().Name, part.Parent == workspace, detached.Parent == nil)
+            "#,
+        )
+        .unwrap();
+    pump_until(&runtime, &output, || output.contains("held"));
+    for _ in 0..50 {
+        runtime.step();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(output.contains("held Big 500 Big true Big true true"), "{:#?}", output.snapshot());
+    assert!(live("SoundChorus") >= before + 2000, "the four reachable copies survive collection");
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn nanite_groups_control_quality_and_pivot_like_models() {
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local group = Instance.new("NaniteGroup")
+        group.Parent = workspace
+        print(group:IsA("Model"), group.FullQualityDistance, group.Falloff, group.Levels, group.UseOriginalHitbox, group.ManualQuality)
+        local near = Instance.new("Part")
+        near.Position = Vector3.new(0, 0, 0)
+        near.Parent = group
+        local far = Instance.new("Part")
+        far.Position = Vector3.new(4000, 0, 0)
+        far.Parent = group
+        local loose = Instance.new("Part")
+        loose.Parent = workspace
+        group.DefaultQuality = 0.25
+        print(group:GetQuality(near), group:GetLevel(near))
+        print(group:GetQualityAt(0), group:GetQualityAt(5000))
+        group.Falloff = Enum.QualityFalloff.Linear
+        print(group:GetQualityAt(544))
+        group.QualityCurve = NumberSequence.new(1, 0.5)
+        group.Falloff = "Custom"
+        print(group:GetQualityAt(5000))
+        workspace.CurrentCamera.CFrame = CFrame.new(0, 0, 0)
+        print(group:GetDistance(far))
+        group.Tracker = far
+        print(group:GetDistance(near), group.Tracker == far)
+        print("badtracker", (pcall(function() group.Tracker = Instance.new("Folder") end)), group.Tracker == far)
+        group:SetPartQuality(near, 0.75)
+        print(group:GetPartQuality(near), near:GetAttribute("NaniteQuality"), group:GetQuality(near))
+        group:SetPartQuality(near, nil)
+        print(group:GetPartQuality(near), near:GetAttribute("NaniteQuality"))
+        group:SetPartIgnored(far, true)
+        print(far:GetAttribute("NaniteIgnore"), group:GetQuality(far), #group:GetMembers())
+        group:SetPartIgnored(far, false)
+        print(#group:GetMembers(), (pcall(group.GetQuality, group, loose)))
+        group.ManualQuality = 0.5
+        print(group:GetQuality(near), group:GetQualityAt(0))
+        group.ManualQuality = -1
+        group:Refresh()
+        local inner = Instance.new("NaniteGroup")
+        inner.Parent = group
+        far.Parent = inner
+        print(#group:GetMembers(), #inner:GetMembers(), (pcall(group.GetQuality, group, far)))
+        far.Parent = group
+        inner:Destroy()
+        group:PivotTo(CFrame.new(10, 0, 0))
+        print(near.Position, far.Position, group:GetPivot().Position)
+        group:ScaleTo(2)
+        print(group:GetScale(), near.Size, near.Position, far.Position)
+        print(group:GetQuality(near), group.WorldPivot.Position)
+        local copy = group:Clone()
+        print(copy.ClassName, copy.DefaultQuality, copy.Falloff, copy.QualityCurve.Keypoints[2].Value, #copy:GetMembers())
+        "#,
+    );
+    harness.expect_printed(&[
+        "true 64 Enum.QualityFalloff.Smooth 4 true -1",
+        "0.25 3",
+        "1 0",
+        "0.5",
+        "0.5",
+        "4000",
+        "4000 true",
+        "badtracker false true",
+        "0.75 0.75 0.75",
+        "nil nil",
+        "true 1 1",
+        "2 false",
+        "0.5 0.5",
+        "1 1 false",
+        "-1990, 0, 0 2010, 0, 0 10, 0, 0",
+        "2 8, 2, 4 -3990, 0, 0 4010, 0, 0",
+        "0.25 10, 0, 0",
+        "NaniteGroup 0.25 Enum.QualityFalloff.Custom 0.5 2",
+    ]);
 }

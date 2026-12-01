@@ -20,7 +20,7 @@ build/Linux/MyGameServer/
     shade_host.mjs         starter host in JavaScript (Node)
 ```
 
-The host loads the library, registers a callback, and calls `shade_run`, which runs the game or server until it stops. Scripts talk to the host through [BuildService](api/services/BuildService.md).
+The host loads the library, registers a callback, and calls `shade_run`, which runs the game or server until it stops. Server scripts talk to the host through [BuildService](api/services/BuildService.md). BuildService exists only on the server, so host a server build to exchange messages; a hosted game build runs, but its scripts can't reach the host.
 
 ## The C API
 

@@ -497,7 +497,12 @@ pub fn import(bytes: &[u8], file: String) -> Result<Imported, String> {
                         let _ = instance.set_parent(Some(&folder));
                     }
                 }
-                importer.notes.push(Note { kind: NoteKind::Replaced, path: class.to_string(), message: format!("{class} became a Folder in RenderedStorage") });
+                let message = if class == "ServerStorage" {
+                    format!("{class} became a Folder in GameStorage: Shade servers hold no instances, so its contents are on the client")
+                } else {
+                    format!("{class} became a Folder in GameStorage")
+                };
+                importer.notes.push(Note { kind: NoteKind::Replaced, path: class.to_string(), message });
                 roots.push(ImportedRoot { instance: folder, destination: Destination::Storage });
             }
         }
@@ -601,6 +606,7 @@ fn export_class(instance: &Instance) -> (Option<&'static str>, Option<(NoteKind,
         }
         "ModuleScript" => (Some("ModuleScript"), Some((NoteKind::Script, String::from("the module was brought over but may not function: Shade APIs differ from Roblox's")))),
         "SyncFolder" => (Some("Folder"), None),
+        "NaniteGroup" => (Some("Model"), Some((NoteKind::Replaced, String::from("NaniteGroup became a Model; its detail settings aren't exported")))),
         "InputSinkDetector" => (Some("ClickDetector"), Some((NoteKind::Replaced, String::from("InputSinkDetector became a ClickDetector")))),
         "Union" => (Some("Model"), Some((NoteKind::Replaced, String::from("the Union became a Model of its parts")))),
         "MeshPart" | "EditableMesh" => (Some("MeshPart"), Some((NoteKind::Emptied, String::from("the mesh isn't exported; set MeshId in Roblox")))),

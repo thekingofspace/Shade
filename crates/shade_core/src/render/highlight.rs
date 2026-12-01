@@ -145,7 +145,7 @@ fn targets(game: &Instance) -> Vec<(Highlight, Vec<BasePart>)> {
         return Vec::new();
     };
     workspace
-        .descendants()
+        .cached_matching("highlights", |instance| Highlight::cast(instance).is_some())
         .iter()
         .filter_map(Highlight::cast)
         .filter(|highlight| highlight.read(|state| state.enabled))
@@ -178,7 +178,7 @@ pub fn render_highlights(
     mut composites: ResMut<Assets<HighlightCompositeMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    parts: Query<(&PartVisual, &Mesh3d, &Transform, &Visibility), Without<HighlightVisual>>,
+    parts: Query<(&PartVisual, &Mesh3d, &Transform, &Visibility, Option<&super::batches::BatchedPart>), Without<HighlightVisual>>,
     mut silhouettes: Query<(&mut Mesh3d, &mut Transform, &mut Visibility), (With<HighlightVisual>, Without<HighlightComposite>, Without<PartVisual>, Without<super::GameCamera>)>,
     game_cameras: Query<(Entity, &Camera, &Transform, &Projection, Has<DepthPrepass>), (With<super::GameCamera>, Without<HighlightVisual>, Without<HighlightComposite>)>,
     mut pass_entities: Query<(&mut Transform, &mut Projection, &mut Camera, &mut RenderTarget), (Without<super::GameCamera>, Without<HighlightVisual>, Without<HighlightComposite>, Without<PartVisual>)>,
@@ -186,10 +186,14 @@ pub fn render_highlights(
 ) {
     let renderer = &mut *renderer;
     let highlights = game.0.as_ref().map(targets).unwrap_or_default();
-    let visuals: HashMap<usize, (Handle<Mesh>, Transform, bool)> = parts
-        .iter()
-        .map(|(visual, mesh, transform, visibility)| (visual.0.ptr_id(), (mesh.0.clone(), *transform, *visibility != Visibility::Hidden)))
-        .collect();
+    let visuals: HashMap<usize, (Handle<Mesh>, Transform, bool)> = if highlights.is_empty() {
+        HashMap::new()
+    } else {
+        parts
+            .iter()
+            .map(|(visual, mesh, transform, visibility, batched)| (visual.0.ptr_id(), (mesh.0.clone(), *transform, *visibility != Visibility::Hidden || batched.is_some())))
+            .collect()
+    };
     let mut uniform = CompositeUniform::default();
     let mut seen = HashSet::new();
     let mut live_masks = HashSet::new();

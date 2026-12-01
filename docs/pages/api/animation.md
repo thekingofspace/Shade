@@ -15,7 +15,7 @@ Model                   PrimaryPart set to RootPart
 └── Animation "Walk"
 ```
 
-The model's `PrimaryPart` is the root of the rig and must be anchored. An animation track targets a name. If a [Bone](#bone) in the model has that name, the track poses the bone, and every part inside the bone follows it. Otherwise the track moves the part with that name directly, relative to the root part; FBX clips work this way. When every track has stopped, bones and parts go back to their rest pose.
+The model's `PrimaryPart` is the root of the rig and must be anchored. An animation track targets a name. If a [Bone](#bone) in the model has that name, the track poses the bone, and every part inside the bone follows it. Otherwise the track moves the part with that name directly, relative to the root part; FBX clips work this way (see [FBX animations](#fbx-animations)). When every track has stopped, bones and parts go back to their rest pose.
 
 ## Animation
 
@@ -23,7 +23,7 @@ Points at an animation file. Pass it to [`Animator:LoadAnimation`](#loadanimatio
 
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
-| AnimationId | `AssetRef?` | `nil` | The animation asset: a `.shadanim` file made in Studio's animation editor, or a clip inside an FBX file written as `Model.fbx#anim:ClipName`. Loading an `.fbx` from [FileStorage](services/FileStorage.md) gives you an Animation for each of its clips. |
+| AnimationId | `AssetRef?` | `nil` | The animation asset: a `.shadanim` file made in Studio's animation editor, or a clip inside an FBX file written as `Model.fbx#anim:ClipName`. Loading an `.fbx` from [FileStorage](services/FileStorage.md) gives you an Animation for each of its clips. See [FBX animations](#fbx-animations). |
 
 ```lua
 local assets = game:GetService("AssetService")
@@ -212,3 +212,122 @@ print("Hand is posed at", hand.TransformedWorldCFrame.Position)
 ```
 
 It adds no methods or events.
+
+## FBX animations
+
+Animation clips stored in an FBX file play straight from the file, with no conversion. They move the MeshParts that Studio or FileStorage builds from the same file. To bring the model in, see [FBX models](../models.md#fbx-models).
+
+### Clips in an FBX file
+
+- Each animation stack (take) in the file is one clip. The clip's name is the stack's name exactly as stored in the file, including any prefix your exporter adds.
+- A clip runs from the stack's start time to its end time. Shade samples it at 30 frames per second and blends linearly between the samples. Clips longer than 600 seconds are cut at 600 seconds.
+- Stacks with no length, or that don't animate any object, are left out.
+- Only the movement of objects is read: position, rotation and scale. Other animated values, such as blend shapes, are ignored.
+
+In Studio's Assets panel, an `.fbx` row expands to list its meshes and its clips. Hover a clip to see its AnimationId, or right-click it (or the file's **Copy AnimationId** submenu) to copy it. From a script, list the Animations that [FileStorage](services/FileStorage.md) makes from the file:
+
+```lua
+local imported = game:GetService("FileStorage"):LoadAsync("models/Robot.fbx")
+for _, child in imported:GetChildren() do
+	if child:IsA("Animation") then
+		print(child.Name)
+	end
+end
+```
+
+### Pointing an Animation at a clip
+
+An [Animation](#animation)'s `AnimationId` is the file's path inside `assets/`, then `#anim:` and the clip name:
+
+```lua
+local walk = Instance.new("Animation")
+walk.Name = "Walk"
+walk.AnimationId = game:GetService("AssetService"):GetAsset("models/Robot.fbx#anim:Walk")
+```
+
+- `GetAsset` checks that the file exists, but not the clip. A wrong clip name makes `LoadAnimation` raise `models/Robot.fbx has no animation named Walk`.
+- The Animations in the Folder that FileStorage loads already have their `AnimationId` set. Pass them to `LoadAnimation` as they are.
+- In Studio, select an Animation, press its AnimationId field and click a clip: in that pick mode every `.fbx` file in the Assets panel opens into its clips, and clicking one sets `path#anim:Clip`.
+
+### Setting up the model
+
+A clip needs the Model built from the same file, with an AnimationController and an Animator added:
+
+```text
+Model "Robot"           PrimaryPart = RootPart
+├── RootPart            anchored
+├── MeshPart "Body"
+├── MeshPart "Arm"
+├── AnimationController
+│   └── Animator
+└── Animation "Walk"    AnimationId = models/Robot.fbx#anim:Walk
+```
+
+In Studio, double-click the file in the Assets panel to insert the Model (see [Inserting a model in Studio](../models.md#inserting-a-model-in-studio)), then insert an AnimationController into the Model and an Animator into the AnimationController. A script can build the same thing from FileStorage's `LoadModel`, as in the example below.
+
+### How a clip moves the model
+
+- A clip has one track for each mesh that moves during it, named after the mesh. The track moves the MeshPart with that name. Meshes that don't move get no track.
+- A mesh moves when its own object moves or when any object above it in the file's hierarchy does. Animating an empty object or a bone moves the meshes under it, so rigid meshes parented to bones follow those bones.
+- Each track holds the mesh's movement relative to the `RootPart` Shade builds at the bottom center of the mesh bounds, so the clip reproduces the file's motion exactly wherever the file's origin is. Shade applies it in the frame of the model's `PrimaryPart`, so you can move and turn the whole model while it plays. Making a different part the `PrimaryPart` moves the pivot the clip turns around.
+- Animated scale changes the part's `Size`.
+- Tracks never pose [Bone](#bone) instances. FBX bones don't become Bones, and Shade doesn't deform skinned meshes: a character whose mesh is bent by an armature doesn't animate. Build animated models from rigid pieces, or rebuild them with Bones and animate them in Studio's editor.
+- FBX clips have `Looped` on, `Priority` `"Movement"`, and no events: `KeyframeReached` and marker signals never fire, and `GetTimeOfKeyframe` raises an error.
+- The first time a loaded clip targets a part, the Animator records the part's offset from the `PrimaryPart` and its `Size`. When every track has stopped, it puts the part back there.
+
+### Playing an FBX clip
+
+This script loads `assets/models/Robot.fbx`, places its model in the world, adds the animation objects and plays the `Walk` clip:
+
+```lua
+local FileStorage = game:GetService("FileStorage")
+local AssetService = game:GetService("AssetService")
+
+local imported = FileStorage:LoadAsync("models/Robot.fbx")
+local robot = imported:FindFirstChild("LoadModel")
+robot.Name = "Robot"
+robot:PivotTo(CFrame.new(0, 0, 0))
+robot.Parent = workspace
+
+local controller = Instance.new("AnimationController")
+controller.Parent = robot
+local animator = Instance.new("Animator")
+animator.Parent = controller
+
+local walk = Instance.new("Animation")
+walk.Name = "Walk"
+walk.AnimationId = AssetService:GetAsset("models/Robot.fbx#anim:Walk")
+walk.Parent = robot
+
+local track = animator:LoadAnimation(walk)
+track.DidLoop:BindAction("steps", function()
+	print("Finished a walk cycle")
+end)
+track:Play(0.2)
+```
+
+For a model already in the scene, with its Animation saved next to it:
+
+```lua
+local robot = workspace:WaitForChild("Robot")
+local animator = robot:WaitForChild("AnimationController"):WaitForChild("Animator")
+local wave = animator:LoadAnimation(robot:WaitForChild("Wave"))
+wave.Looped = false
+wave:Play()
+```
+
+### Editing FBX clips
+
+Studio's [animation editor](../studio.md#animation-editor) only opens `.shadanim` files and keys Bones. It can't open, edit or convert an FBX clip, and there is no way to save one as `.shadanim`. Change the clip in your modeling tool and export the FBX again. Shade doesn't reload a changed FBX file, so restart Studio afterwards.
+
+### Problems with FBX clips
+
+| Problem | What to check |
+| --- | --- |
+| `LoadAnimation` raises "... has no animation named ..." | The name after `#anim:` must match the clip's name exactly, case included. List the names as shown in [Clips in an FBX file](#clips-in-an-fbx-file). |
+| `LoadAnimation` raises an error about the Animator, the `PrimaryPart` or anchoring | The Animator must be inside an AnimationController inside the Model, and the Model's `PrimaryPart` must be anchored. Models inserted from an FBX file have an anchored `RootPart` as their `PrimaryPart`. |
+| The track plays but nothing moves | Tracks find MeshParts by name, so renamed parts aren't moved. Parts inside a Bone follow the Bone instead. A mesh bent by an armature has no track. |
+| Pieces move too far or not far enough after scaling the model | Movement in a clip is in the file's own studs and doesn't scale with the Model. Get the size right in the export. If you do set the Model's `Scale`, set it before the first `LoadAnimation`, because the Animator keeps the offsets and sizes it recorded then. |
+| The model is far too big or too small | The file's unit is converted at 1 stud = 0.28 m. See [Units, axes and size](../models.md#units-axes-and-size). |
+| The model walks off and jumps back each loop | There is no root motion. The `PrimaryPart` never moves, so a clip that moves the whole model only carries the pieces away from it. Export the clip in place, and move the model from a script, for example with `PivotTo`. |
+| The clip shouldn't repeat | FBX clips loop. Set `track.Looped = false` before `Play`. |

@@ -115,20 +115,31 @@ pub fn script_path(instance: &Instance) -> Option<String> {
     }
 }
 
+pub fn asset_file(reference: &str) -> &str {
+    reference.split_once('#').map(|(file, _)| file).unwrap_or(reference)
+}
+
+fn renamed_reference(reference: &str, renamed: &HashMap<String, String>) -> Option<String> {
+    let (file, fragment) = reference.split_at(reference.find('#').unwrap_or(reference.len()));
+    renamed.get(file).map(|new| format!("{new}{fragment}"))
+}
+
 pub fn asset_paths(instance: &Instance) -> Vec<String> {
-    let mut paths = Vec::new();
+    let mut references = Vec::new();
     for property in instance.class().all_properties() {
         if let PropertyKind::Asset(_) = property.kind
             && let Variant::String(path) = (property.get)(instance)
-            && !path.is_empty()
-            && !path.contains("://")
         {
-            paths.push(path);
+            references.push(path);
         }
     }
     if let Some(textures) = crate::shading::parameters::read_shader_data(instance, |_, textures| textures.values().cloned().collect::<Vec<_>>()) {
-        paths.extend(textures.into_iter().filter(|path| !path.is_empty() && !path.contains("://")));
+        references.extend(textures);
     }
+    let mut paths: Vec<String> =
+        references.iter().filter(|reference| !reference.contains("://")).map(|reference| asset_file(reference).to_string()).filter(|path| !path.is_empty()).collect();
+    paths.sort();
+    paths.dedup();
     paths
 }
 
@@ -219,8 +230,8 @@ pub fn dependencies(path: Option<&str>, bytes: &[u8]) -> Vec<String> {
     }
     let directory = path.and_then(|path| path.rsplit_once('/').map(|(directory, _)| directory.to_string()));
     let mut found = Vec::new();
-    for candidate in strings.into_iter().filter(|candidate| looks_like_file(candidate)) {
-        if let Some(root) = normalize(&candidate) {
+    for candidate in strings.iter().map(|candidate| asset_file(candidate)).filter(|candidate| looks_like_file(candidate)) {
+        if let Some(root) = normalize(candidate) {
             found.push(root);
         }
         if let Some(directory) = &directory
@@ -292,20 +303,38 @@ pub fn remap_assets(roots: &[Instance], renamed: &HashMap<String, String>) {
             for property in instance.class().all_properties() {
                 if let PropertyKind::Asset(_) = property.kind
                     && let Variant::String(path) = (property.get)(&instance)
-                    && let Some(new) = renamed.get(&path)
+                    && let Some(new) = renamed_reference(&path, renamed)
                 {
-                    let _ = instance.set_property(property.name, Variant::String(new.clone()));
+                    let _ = instance.set_property(property.name, Variant::String(new));
                 }
             }
             crate::shading::parameters::edit_shader_data(&instance, |_, textures| {
                 for path in textures.values_mut() {
-                    if let Some(new) = renamed.get(path) {
-                        *path = new.clone();
+                    if let Some(new) = renamed_reference(path, renamed) {
+                        *path = new;
                     }
                 }
             });
         }
     }
+}
+
+pub fn rewrite_references(text: &str, renamed: &HashMap<String, String>) -> String {
+    let mut text = text.to_string();
+    for (old, new) in renamed {
+        let old_name = old.rsplit('/').next().unwrap_or(old);
+        let new_name = new.rsplit('/').next().unwrap_or(new);
+        let same_directory = old.rsplit_once('/').map(|(directory, _)| directory) == new.rsplit_once('/').map(|(directory, _)| directory) && old_name != new_name;
+        for quote in ['"', '\'', '`'] {
+            for end in [quote, '#'] {
+                text = text.replace(&format!("{quote}{old}{end}"), &format!("{quote}{new}{end}"));
+                if same_directory {
+                    text = text.replace(&format!("{quote}{old_name}{end}"), &format!("{quote}{new_name}{end}"));
+                }
+            }
+        }
+    }
+    text
 }
 
 #[cfg(test)]
@@ -363,5 +392,48 @@ mod tests {
         assert!(decode(b"nope").is_err());
         assert_eq!(normalize("a/./b/../c.png"), Some(String::from("a/c.png")));
         assert_eq!(normalize("../escape.png"), None);
+    }
+
+    #[test]
+    fn model_file_references_pack_the_file_once() {
+        let model = Instance::new("Model").unwrap();
+        for (mesh, name) in [("models/Door.fbx#Body", "Body"), ("models/Door.fbx#Handle", "Handle")] {
+            let part = Instance::new("MeshPart").unwrap();
+            part.set_name(name).unwrap();
+            part.set_property("MeshId", Variant::String(mesh.into())).unwrap();
+            part.set_parent(Some(&model)).unwrap();
+        }
+        let animation = Instance::new("Animation").unwrap();
+        animation.set_property("AnimationId", Variant::String("models/Door.fbx#anim:Open".into())).unwrap();
+        animation.set_parent(Some(&model)).unwrap();
+        let script = Instance::new("Script").unwrap();
+        script.set_property("SourcePath", Variant::String("scripts/Main/Door/Close.script.luau".into())).unwrap();
+        script.set_parent(Some(&model)).unwrap();
+        let source = "local close = AssetService:GetAsset(\"models/Door.fbx#anim:Close\") local walk = AssetService:GetAsset('models/Guard.fbx#anim:Walk')";
+        let files: HashMap<&str, Vec<u8>> = HashMap::from([("models/Door.fbx", vec![1, 2, 3]), ("models/Guard.fbx", vec![4])]);
+        let reads = parking_lot::Mutex::new(Vec::new());
+        let collected = collect(&[model], &|path| (path == "scripts/Main/Door/Close.script.luau").then(|| source.to_string()), &|path| {
+            reads.lock().push(path.to_string());
+            files.get(path).cloned()
+        });
+        assert!(collected.missing.is_empty(), "{:?}", collected.missing);
+        let names: Vec<&String> = collected.package.assets.keys().collect();
+        assert_eq!(names, ["models/Door.fbx", "models/Guard.fbx"]);
+        let mut reads = reads.into_inner();
+        reads.sort();
+        assert_eq!(reads, ["models/Door.fbx", "models/Guard.fbx"]);
+
+        let package = decode(&encode(&collected.package)).unwrap();
+        let roots = instantiate(&package).unwrap();
+        let renamed = HashMap::from([(String::from("models/Door.fbx"), String::from("models/Door (imported).fbx"))]);
+        remap_assets(&roots, &renamed);
+        let find = |name: &str| roots[0].descendants().into_iter().find(|instance| instance.name() == name).unwrap();
+        assert_eq!(find("Body").get_property("MeshId").unwrap(), Variant::String("models/Door (imported).fbx#Body".into()));
+        assert_eq!(find("Handle").get_property("MeshId").unwrap(), Variant::String("models/Door (imported).fbx#Handle".into()));
+        assert_eq!(find("Animation").get_property("AnimationId").unwrap(), Variant::String("models/Door (imported).fbx#anim:Open".into()));
+        let rewritten = rewrite_references(source, &renamed);
+        assert!(rewritten.contains("\"models/Door (imported).fbx#anim:Close\""), "{rewritten}");
+        assert!(rewritten.contains("'models/Guard.fbx#anim:Walk'"));
+        assert_eq!(rewrite_references("{\"path\":\"Door.fbx\"}", &renamed), "{\"path\":\"Door (imported).fbx\"}");
     }
 }

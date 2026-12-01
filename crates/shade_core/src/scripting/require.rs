@@ -28,9 +28,26 @@ pub(crate) struct ModuleCache {
     paths: HashMap<Uuid, String>,
     loader_of: HashMap<ThreadKey, Uuid>,
     waiting_on: HashMap<ThreadKey, Uuid>,
+    owners: HashMap<Uuid, crate::instance::WeakInstance>,
 }
 
 impl ModuleCache {
+    pub(crate) fn prune(&mut self) {
+        let dead: Vec<Uuid> = self
+            .owners
+            .iter()
+            .filter(|(key, owner)| owner.upgrade().is_none() && !matches!(self.entries.get(*key), Some(ModuleEntry::Loading { .. })))
+            .map(|(key, _)| *key)
+            .collect();
+        for key in dead {
+            self.owners.remove(&key);
+            self.entries.remove(&key);
+            self.paths.remove(&key);
+        }
+        crate::memory::shrink_map(&mut self.entries);
+        crate::memory::shrink_map(&mut self.owners);
+    }
+
     pub(crate) fn path_of_result(&self, value: &Value) -> Option<String> {
         self.entries.iter().find_map(|(key, entry)| match entry {
             ModuleEntry::Loaded(result) if result == value => self.paths.get(key).cloned(),
@@ -120,6 +137,7 @@ pub(crate) fn require_impl(lua: &Lua, (thread, target): (Thread, Value)) -> mlua
             cache.waiting_on.insert(requester, key);
             return Ok((false, Value::Nil));
         }
+        cache.owners.insert(key, module.downgrade());
         cache.entries.insert(
             key,
             ModuleEntry::Loading {

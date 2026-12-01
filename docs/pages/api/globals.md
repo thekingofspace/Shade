@@ -32,11 +32,40 @@ local part = workspace:FindFirstChild("Door")
 
 `script: BaseScript`
 
-The script whose code is running: a `Script`, or a `ModuleScript` inside module code. Code compiled by [loadstring](#loadstring) or run from the Studio command bar has no `script`, so the name is `nil` there.
+`script` is the script instance whose code is running. Every script gets its own `script`, so the same name points at a different object in each file:
+
+| Code running in | `script` is |
+| --- | --- |
+| A Script | That Script |
+| A ModuleScript's code, when it is required | That ModuleScript, not the script that required it |
+| A behaviour run | The running copy of the BehaviourScript. The instance it runs for is `script.Container` |
+| A Studio plugin | The plugin's script |
+| [loadstring](#loadstring), the Studio command bar, SubscribeAsync workers | `nil` |
+
+Use it to reach things relative to the script, so the code keeps working wherever the script is moved or copied:
 
 ```lua
+local door = script.Parent
+local config = require(script.Parent.Config)
+local speed = script:GetAttribute("Speed") or 10
 print(script.Name, script:GetFullName())
 ```
+
+Besides the usual instance members (`Name`, `Parent`, attributes, `Destroying`, ...), `script` has members that only make sense from inside the running code:
+
+| Member | What it does |
+| --- | --- |
+| `script.Expose` | Fields this script shows in Studio's Properties panel. See [Exposed fields and behaviours](behaviours.md). |
+| `script.ExposedChanged` | Fires with the changed path when an exposed value changes. |
+| `script.ExposedUpdate` | Fires when other code calls `:SendUpdate(...)` on the script. |
+| `script.Update` | Fires every frame after Heartbeat with the frame time. |
+| `script.Container` | In a behaviour run, the instance the behaviour runs for. |
+| `script.Closed` | Fires when the run is closed without being destroyed, for example when the instance's `Awake` is set to false. |
+| `script:BindGetter(fn)` / `script:BindSetter(fn)` | Define what `:Get(...)` and `:Set(...)` on the script or its instance do. |
+
+Destroying the script stops its code: the scheduler won't resume its threads, and the connections it made are released. `script.Destroying` still fires first.
+
+`script` is a global for that one script, not a shared value. Assigning `script = something` only changes the name inside that script, and other scripts can't see it.
 
 ## plugin
 
@@ -133,7 +162,7 @@ local light = Instance.new("PointLight", part)
 
 An unknown class errors with `Unable to create an Instance of type "Name"`. A class that exists but cannot be created, such as a service, adds `: class is not creatable`. Parenting rules still apply: part lights, for example, must go under a `BasePart`.
 
-The creatable classes are listed in the `CreatableMap` type: `Skybox`, `Part`, `Material`, `Weld`, `MeshPart`, `Model`, `Folder`, `SyncFolder`, `Camera`, `Script`, `ModuleScript`, `TimeOfDay`, `Clouds`, `Atmosphere`, `PostProcessing`, `LightManager`, `PointLight`, `SpotLight`, `SurfaceLight`, `PartLight`, `Highlight`, `Animation`, `AnimationController`, `Animator`, `Bone`, `Texture`, `Shadable`, `Sound`, `SoundEmitter`, `WiredSound`, `SoundOutput`, `Wire`, `SoundEqualizer`, `SoundLowPass`, `SoundHighPass`, `SoundEcho`, `SoundReverb`, `SoundDistortion`, `SoundGain`, `SoundPitch`, `SoundTremolo`, `SoundChorus`, `SoundPan`, `SoundCompressor`, `ScreenGui`, `BillboardGui`, `SurfaceGui`, `Frame`, `TextLabel`, `ImageLabel`, `ScrollingFrame`, `CanvasGroup`, `ViewportFrame`, `EffectMedium2D`, `UIStroke`, `UICorner`, `UIGradient`, `UIPadding`, `UIListLayout`, `UIGridLayout`, `UIScale`, `UISizeConstraint`, `UIAspectRatioConstraint`, `UITextSizeConstraint`, `UISink`, `InputSinkDetector`, `EffectMedium`, `VoxelChunk`, `VoxelGraph`, `WaveModifier`, `BladeModifier`, `PhysicsObject`, `EditableMesh` and `EditableImage`.
+The creatable classes are listed in the `CreatableMap` type: `Skybox`, `Part`, `Material`, `Weld`, `MeshPart`, `Model`, `Folder`, `SyncFolder`, `Camera`, `Script`, `ModuleScript`, `TimeOfDay`, `Clouds`, `Atmosphere`, `PostProcessing`, `LightManager`, `PointLight`, `SpotLight`, `SurfaceLight`, `PartLight`, `Highlight`, `Animation`, `AnimationController`, `Animator`, `Bone`, `Texture`, `Shadable`, `Sound`, `SoundEmitter`, `WiredSound`, `SoundOutput`, `Wire`, `SoundBehaviour`, `SoundEqualizer`, `SoundLowPass`, `SoundHighPass`, `SoundEcho`, `SoundReverb`, `SoundDistortion`, `SoundGain`, `SoundPitch`, `SoundTremolo`, `SoundChorus`, `SoundPan`, `SoundCompressor`, `ScreenGui`, `BillboardGui`, `SurfaceGui`, `Frame`, `TextLabel`, `ImageLabel`, `ScrollingFrame`, `CanvasGroup`, `ViewportFrame`, `EffectMedium2D`, `UIStroke`, `UICorner`, `UIGradient`, `UIPadding`, `UIListLayout`, `UIGridLayout`, `UIScale`, `UISizeConstraint`, `UIAspectRatioConstraint`, `UITextSizeConstraint`, `UISink`, `InputSinkDetector`, `EffectMedium`, `VoxelChunk`, `VoxelGraph`, `WaveModifier`, `BladeModifier`, `PhysicsObject`, `EditableMesh` and `EditableImage`.
 
 See [Instance](instance.md) for the members every instance has.
 
@@ -354,6 +383,119 @@ tweens:Create(part, info, { Transparency = 1 }):Play()
 ```
 
 See [TweenInfo](datatypes.md#tweeninfo) and [TweenService](services/TweenService.md).
+
+## heap
+
+`heap: Heap`
+
+Reports and frees memory. Every script runtime has it: game scripts, server scripts, LoadingService scripts, plugins and the Studio command bar. It is meant for finding leaks and for loading screens, so none of its methods are free to call every frame.
+
+### heap:Info
+
+`Info(): HeapInfo`
+
+Returns a table of current figures. Counts that belong to the renderer are refreshed twice a second and are `0` on the server.
+
+| Field | Meaning |
+| --- | --- |
+| `LuaMemory` | This runtime's Luau heap, in KB. |
+| `ProcessMemory` | Resident memory of the whole process, in MB (`0` where the platform does not report it). |
+| `AllocatedMemory`, `FreeHeapMemory` | Memory the process's allocator has handed out and holds free for reuse, in MB. Linux only (`0` elsewhere); `ProcessMemory` minus these is mostly graphics driver and mapped files. |
+| `Instances` | Live instances in the whole process, including those no script can reach any more but that something still holds. |
+| `Runtimes` | Live script runtimes. |
+| `AssetMemory` | Bytes held by [AssetService](services/AssetService.md)'s asset store, in KB. |
+| `CachedModels` | Model files (`.fbx`) decoded and kept in memory. |
+| `Meshes` | Mesh data in memory, for meshes and colliders. |
+| `DecodedSounds`, `SoundMemory` | Decoded audio files, and their size in MB. |
+| `Textures` | Textures the renderer keeps on the GPU. |
+| `PartVisuals`, `PartMaterials` | Parts the renderer has drawn, and the materials they share. |
+| `GuiElements` | GUI objects the renderer has drawn. |
+| `PhysicsBodies` | Physics assemblies. |
+| `GpuMeshes`, `GpuImages` | Every mesh and image asset the renderer holds. |
+| `GcPending`, `GcCollected` | Instances [ShadeGC](#shadegc) is watching, and how many it has seen freed so far. |
+
+```lua
+local info = heap:Info()
+print(`{info.Instances} instances, {info.ProcessMemory} MB`)
+```
+
+### heap:Collect
+
+`Collect(): number`
+
+Runs a full garbage collection in this runtime and returns how many KB of Luau memory it freed. Every other runtime collects on its next step, and memory the process no longer uses is returned to the system about 1.5 seconds later. A full collection takes longer the more Luau data there is, so call it after big changes (a level unload, say), not in a loop.
+
+### heap:Trim
+
+`Trim(): number`
+
+Returns freed memory to the operating system now, on a background thread, and yields until it is done. Returns how many MB the resident size went down. Shade already does this after a scene switch and after large `Destroy` calls.
+
+### heap:GetInstanceCounts
+
+`GetInstanceCounts(): { [string]: number }`
+
+Returns the number of live instances of each class, for classes that have any. Class counts are kept as instances are created and freed, so this costs as much as the number of classes.
+
+### heap:GetGCStats
+
+`GetGCStats(): HeapGCStats`
+
+Returns what [ShadeGC](#shadegc) is doing: `Pending` (instances it is watching), `Debt` (their estimated size, in instances), `Watched` (large detached trees that survived a collection and are checked again later), `Collected` (instances seen freed since start), `Reclaimed` (their estimated size, in KB), `Survived` (watched instances that turned out to be still in use), `Rounds` (collections run), `SinceSweep` (seconds since the last one, `-1` before the first), `Budget` (milliseconds per frame, see below) and `Active` (a collection is in progress).
+
+### heap:SetGCBudget
+
+`SetGCBudget(milliseconds: number): number`
+
+Sets how long ShadeGC may spend on incremental garbage collection in each runtime each frame (default 1 ms, clamped to 0.05–16 ms) and returns the value it used. A larger budget frees detached instances sooner at the cost of frame time.
+
+### heap:Snapshot and heap:Diff
+
+`Snapshot(): HeapSnapshot`
+
+`Diff(before: HeapSnapshot, after: HeapSnapshot?): HeapSnapshot`
+
+`Snapshot` returns a plain table with `Time`, `LuaMemory`, `ProcessMemory`, `Instances` and `Counts` (the `GetInstanceCounts` table). `Diff` subtracts `before` from `after`, or from a snapshot taken now, and keeps only the classes whose count changed. It is the quickest way to see what a piece of code leaves behind.
+
+```lua
+local before = heap:Snapshot()
+openShop()
+closeShop()
+heap:Collect()
+task.wait(2)
+for class, change in heap:Diff(before).Counts do
+	print(class, change)
+end
+```
+
+Instances that stay alive after their code is done usually have one of two causes:
+
+- A script still holds them in a variable or table.
+- They were taken out of the tree with `Parent = nil` instead of `Destroy()`, and a connection on them still refers to them. `Destroy` disconnects every signal of the instance and its descendants and frees their sounds, animation tracks and other runtime state. `Parent = nil` only moves the instance: its connections stay, so a handler that mentions the instance keeps it alive for as long as the runtime runs. See [Destroy](instance.md#destroy).
+
+### ShadeGC
+
+Luau frees an instance only when its garbage collector finds that nothing refers to the instance any more. Luau sees an instance as a small value, so on its own it could take a long time to notice that a dropped 20,000-part model is garbage. ShadeGC makes that prompt. It listens for the moments that can create garbage:
+
+- an instance taken out of the tree (`Parent = nil`) or destroyed, including `ClearAllChildren`,
+- `Instance.new` without a parent, and `Clone`,
+- reading from [FileStorage](services/FileStorage.md) (indexing a child, `LoadAsync`, `WaitForChild`), which builds a new copy of the saved model each time,
+- a script being destroyed, which releases the connections it made,
+- a scene switch.
+
+Each event costs a few nanoseconds. When the instances these events left out of the tree add up, every script runtime spends a little time each frame (see `SetGCBudget`) on Luau's incremental collector until it has done two full cycles; big batches (2,000 instances or more) get one full collection instead, at most every 2 seconds. Afterwards ShadeGC forgets the instances that were freed or put back into the tree, and hands freed memory back to the system. Large trees that are still out of the tree and still referenced are checked again after 4, 8, 16, 32 and 64 seconds, in case the script dropped them in the meantime. Nothing costs anything while no events arrive.
+
+ShadeGC never destroys or frees anything itself. It only makes Luau's own collector run sooner, so an instance is freed exactly when nothing can reach it any more: not a variable, a table, an upvalue, a running coroutine, a connection, or engine state. This works the same as in Roblox:
+
+```lua
+local part = Instance.new("Part")
+task.wait(10)
+part.Parent = workspace -- still there: the variable kept it alive
+
+local copy = game:GetService("FileStorage").Castle
+print(#copy:GetDescendants())
+copy = nil -- the copy is freed within a few frames
+```
 
 ## No _G
 

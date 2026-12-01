@@ -8,6 +8,8 @@ use super::{Instance, InstanceError, PropertyKind, Variant, classes};
 
 pub type ChildResolver = fn(&Instance, &str) -> Option<Instance>;
 
+pub type PropertyToggle = (&'static str, &'static [&'static str]);
+
 pub struct InstanceModel;
 
 impl Model for InstanceModel {
@@ -49,12 +51,39 @@ pub struct ClassMeta {
     pub resolve_child: Option<ChildResolver>,
     pub scope: ServiceScope,
     pub parents: &'static [&'static str],
+    pub strict_parents: bool,
     pub leaf: bool,
+    pub toggles: &'static [PropertyToggle],
+    live: std::sync::atomic::AtomicUsize,
 }
 
 impl ClassMeta {
     pub const fn new(icon: &'static str) -> Self {
-        Self { creatable: false, icon, category: "Other", hidden: false, resolve_child: None, scope: ServiceScope::Client, parents: &[], leaf: false }
+        Self {
+            creatable: false,
+            icon,
+            category: "Other",
+            hidden: false,
+            resolve_child: None,
+            scope: ServiceScope::Client,
+            parents: &[],
+            strict_parents: false,
+            leaf: false,
+            toggles: &[],
+            live: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    pub fn live(&self) -> usize {
+        self.live.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(super) fn count_live(&self, created: bool) {
+        if created {
+            self.live.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        } else {
+            self.live.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     pub const fn creatable(mut self, category: &'static str) -> Self {
@@ -75,6 +104,17 @@ impl ClassMeta {
 
     pub const fn parents(mut self, parents: &'static [&'static str]) -> Self {
         self.parents = parents;
+        self
+    }
+
+    pub const fn strict_parents(mut self, parents: &'static [&'static str]) -> Self {
+        self.parents = parents;
+        self.strict_parents = true;
+        self
+    }
+
+    pub const fn toggles(mut self, toggles: &'static [PropertyToggle]) -> Self {
+        self.toggles = toggles;
         self
     }
 
@@ -103,6 +143,7 @@ pub trait ClassExt {
     fn child_resolver(&'static self) -> Option<ChildResolver>;
     fn required_parents(&self) -> &'static [&'static str];
     fn accepts_parent(&self, parent: &Instance) -> bool;
+    fn property_shown(&'static self, instance: &Instance, property: &str) -> bool;
 }
 
 impl ClassExt for ClassDescriptor {
@@ -136,6 +177,13 @@ impl ClassExt for ClassDescriptor {
 
     fn accepts_parent(&self, parent: &Instance) -> bool {
         !parent.class().meta.leaf && (self.meta.parents.is_empty() || self.meta.parents.iter().any(|class| parent.is_a(class)))
+    }
+
+    fn property_shown(&'static self, instance: &Instance, property: &str) -> bool {
+        self.ancestry()
+            .flat_map(|class| class.meta.toggles.iter())
+            .filter(|(_, shown)| shown.contains(&property))
+            .all(|(switch, _)| instance.get_property(switch).is_ok_and(|value| value == Variant::Bool(true)))
     }
 }
 

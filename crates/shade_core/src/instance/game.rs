@@ -1,5 +1,5 @@
 use super::class::{ServiceScope, service_classes};
-use super::classes::{CAMERA, DATA_MODEL, FILE_STORAGE, LIGHTING_SERVICE, WORKSPACE};
+use super::classes::{CAMERA, DATA_MODEL, FILE_STORAGE, GAME_STORAGE, LIGHTING_SERVICE, WORKSPACE};
 use super::{Camera, ClassHandle, FileStorage, Instance, Skybox, Workspace};
 use crate::vfs::Vfs;
 
@@ -73,6 +73,7 @@ pub fn ensure_shared_services(shared: &Instance) {
 }
 
 pub fn ensure_server_services(server: &Instance) {
+    remove_services(server, |scope| scope == ServiceScope::Client);
     ensure_scoped(server, ServiceScope::in_server);
 }
 
@@ -83,6 +84,7 @@ pub fn ensure_services(game: &Instance, vfs: Option<Vfs>) {
 }
 
 pub fn ensure_scene_services(game: &Instance, _vfs: Option<Vfs>) {
+    remove_services(game, |scope| scope == ServiceScope::Server);
     ensure_scoped(game, ServiceScope::in_scene);
     let Some(workspace) = game.find_first_child_of_class(WORKSPACE.name).and_then(|workspace| workspace.cast::<Workspace>())
     else {
@@ -113,7 +115,7 @@ fn attach_shared(target: &Instance, shared: &Instance) {
 
 pub fn compose_client_game(scene: &Instance, shared: &Instance, vfs: Option<Vfs>) -> Instance {
     let game = scene.deep_clone();
-    remove_services(&game, |scope| scope == ServiceScope::Studio);
+    remove_services(&game, |scope| matches!(scope, ServiceScope::Studio | ServiceScope::Server));
     attach_shared(&game, shared);
     attach_vfs(&game, vfs);
     game
@@ -141,6 +143,53 @@ pub fn get_service(game: &Instance, class_name: &str) -> Option<Instance> {
     game.children()
         .into_iter()
         .find(|child| child.is_service() && child.class_name() == class_name)
+}
+
+pub fn in_game_storage(instance: &Instance) -> bool {
+    std::iter::once(instance.clone())
+        .chain(instance.ancestors())
+        .find(Instance::is_service)
+        .is_some_and(|service| service.class_name() == GAME_STORAGE.name)
+}
+
+pub fn live_descendants(game: &Instance) -> Vec<Instance> {
+    let mut found = Vec::new();
+    for child in game.children() {
+        if child.is_service() && child.class_name() == GAME_STORAGE.name {
+            continue;
+        }
+        let descendants = child.cached_descendants();
+        found.push(child);
+        found.extend(descendants.iter().cloned());
+    }
+    found
+}
+
+struct LiveCache {
+    game: crate::instance::WeakInstance,
+    key: &'static str,
+    revision: u64,
+    items: std::sync::Arc<Vec<Instance>>,
+}
+
+static LIVE_CACHE: parking_lot::Mutex<Vec<LiveCache>> = parking_lot::Mutex::new(Vec::new());
+
+pub fn live_matching(game: &Instance, key: &'static str, filter: fn(&Instance) -> bool) -> std::sync::Arc<Vec<Instance>> {
+    let revision = game.subtree_revision();
+    {
+        let mut caches = LIVE_CACHE.lock();
+        caches.retain(|cache| cache.game.upgrade().is_some_and(|game| game.subtree_revision() == cache.revision));
+        if let Some(cache) = caches.iter().find(|cache| cache.key == key && cache.game.upgrade().as_ref() == Some(game)) {
+            return cache.items.clone();
+        }
+    }
+    let items = std::sync::Arc::new(live_descendants(game).into_iter().filter(|instance| filter(instance)).collect::<Vec<_>>());
+    if game.subtree_revision() == revision {
+        let mut caches = LIVE_CACHE.lock();
+        caches.retain(|cache| !(cache.key == key && cache.game.upgrade().as_ref() == Some(game)));
+        caches.push(LiveCache { game: game.downgrade(), key, revision, items: items.clone() });
+    }
+    items
 }
 
 pub fn current_camera(game: &Instance) -> Option<Camera> {

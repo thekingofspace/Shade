@@ -280,10 +280,10 @@ pub fn builtin_nodes() -> Vec<NodeDef> {
             node(
                 "Texture",
                 "Input",
-                "Samples an image from the project. Set Path to a file under assets/. Give it a Name so scripts can swap it with SetTexture(Name, asset).",
+                "Samples an image. Give it a Name to make it an image parameter: the Properties panel lists it and scripts set it with SetTexture(Name, asset). Path is the optional default image under assets/. Without an image it samples white and HasImage is 0.",
                 &[("UV", V2, &[])],
-                &[("Color", V4), ("RGB", V3), ("Alpha", F)],
-                "let sample = textureSample({texture}, {sampler}, {in.UV});\n{out.Color} = sample;\n{out.RGB} = sample.rgb;\n{out.Alpha} = sample.a;",
+                &[("Color", V4), ("RGB", V3), ("Alpha", F), ("HasImage", F)],
+                "let sample = textureSample({texture}, {sampler}, {in.UV});\n{out.Color} = sample;\n{out.RGB} = sample.rgb;\n{out.Alpha} = sample.a;\n{out.HasImage} = select(0.0, 1.0, shade_has_texture({slot}u));",
             ),
             "UV",
             "{uv}",

@@ -98,6 +98,10 @@ pub fn desired_script_path(instance: &Instance, scene: &str) -> Option<String> {
         "LoadingService" => segments.push(LOADING_FOLDER.into()),
         _ if scope.in_shared() => segments.push(SHARED_FOLDER.into()),
         "GameScriptService" => segments.push(sanitize(scene)),
+        other if chain.first().is_some_and(|root| root.is_data_model() && root.name() == crate::instance::game::SERVER_NAME) => {
+            segments.push(SERVER_FOLDER.into());
+            segments.push(other.to_string());
+        }
         other => {
             segments.push(sanitize(scene));
             segments.push(other.to_string());
@@ -211,6 +215,9 @@ pub fn execute_moves(project: &Project, moves: &[ScriptMove], templates: &HashMa
     let mut emptied = Vec::new();
     for planned in moves {
         let to = project.resolve(&planned.to);
+        if to.exists() {
+            continue;
+        }
         if let Some(parent) = to.parent()
             && let Err(error) = std::fs::create_dir_all(parent)
         {
@@ -218,14 +225,13 @@ pub fn execute_moves(project: &Project, moves: &[ScriptMove], templates: &HashMa
             continue;
         }
         let from = planned.from.as_ref().map(|from| project.resolve(from)).filter(|from| from.exists());
-        let result = match (&from, to.exists()) {
-            (_, true) => Ok(()),
-            (Some(from), false) if planned.copy => std::fs::copy(from, &to).map(|_| ()),
-            (Some(from), false) => {
+        let result = match &from {
+            Some(from) if planned.copy => std::fs::copy(from, &to).map(|_| ()),
+            Some(from) => {
                 emptied.extend(from.parent().map(Path::to_path_buf));
                 std::fs::rename(from, &to)
             }
-            (None, false) => std::fs::write(&to, templates.get(&planned.to).cloned().unwrap_or_default()),
+            None => std::fs::write(&to, templates.get(&planned.to).cloned().unwrap_or_default()),
         };
         if let Err(error) = result {
             problems.push(format!("{}: {error}", planned.to));
@@ -233,7 +239,7 @@ pub fn execute_moves(project: &Project, moves: &[ScriptMove], templates: &HashMa
     }
     let scripts_root = project.scripts_dir();
     for mut directory in emptied {
-        while directory.starts_with(&scripts_root) && directory != scripts_root {
+        while directory.starts_with(&scripts_root) {
             if std::fs::remove_dir(&directory).is_err() {
                 break;
             }
@@ -289,6 +295,11 @@ mod tests {
         assert_eq!(desired_script_path(combat.instance(), "Main").as_deref(), Some("scripts/Shared/Combat/init.luau"));
         assert_eq!(desired_script_path(damage.instance(), "Main").as_deref(), Some("scripts/Shared/Combat/Damage.luau"));
         assert_eq!(desired_script_path(boot.instance(), "Main").as_deref(), Some("scripts/Server/Boot.luau"));
+        assert!(server.find_first_child_of_class("GameStorage").is_none());
+        let loot = ModuleScript::new();
+        loot.set_name("Loot").unwrap();
+        loot.set_parent(Some(scene.game_storage().unwrap().instance())).unwrap();
+        assert_eq!(desired_script_path(loot.instance(), "Main").as_deref(), Some("scripts/Main/GameStorage/Loot.luau"));
         let synced = Instance::new("SyncFolder").unwrap();
         synced.set_name("Combat2").unwrap();
         synced.set_property("DefaultPath", Variant::String(String::from("src\\combat/"))).unwrap();
@@ -310,5 +321,38 @@ mod tests {
         let copied = moves.iter().find(|planned| planned.instance == copy).unwrap();
         assert_eq!(copied.to, "scripts/Main/Main2.luau");
         assert!(copied.copy);
+    }
+
+    #[test]
+    fn scripts_folder_only_holds_scripts_without_a_default_path() {
+        let root = std::env::temp_dir().join(format!("shade-layout-{}", uuid::Uuid::new_v4()));
+        let project = Project::create(&root, "Layout").unwrap();
+        assert!(!project.scripts_dir().exists());
+        let project = Project::open(&root).unwrap();
+        assert!(!project.scripts_dir().exists());
+        let scene = project.load_scene(project.start_scene(), None).unwrap();
+        let save = || {
+            let moves = plan_script_layout(&[(scene.clone(), "Main")]);
+            apply_source_paths(&moves);
+            assert!(execute_moves(&project, &moves, &template_map(&moves)).is_empty());
+        };
+        let service = game::get_service(&scene, "GameScriptService").unwrap();
+        service.set_property("DefaultPath", Variant::String(String::from("src"))).unwrap();
+        let synced = Script::new();
+        synced.set_name("Synced").unwrap();
+        synced.set_parent(Some(&service)).unwrap();
+        save();
+        assert!(root.join("src/Synced.script.luau").is_file());
+        assert!(!project.scripts_dir().exists());
+        let loose = Script::new();
+        loose.set_name("Loose").unwrap();
+        loose.set_parent(game::get_service(&scene, "Workspace").as_ref()).unwrap();
+        save();
+        assert!(root.join("scripts/Main/Workspace/Loose.luau").is_file());
+        loose.set_parent(Some(&service)).unwrap();
+        save();
+        assert!(root.join("src/Loose.script.luau").is_file());
+        assert!(!project.scripts_dir().exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

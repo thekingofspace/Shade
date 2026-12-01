@@ -8,3 +8,7 @@ description = "Every Rust extension compiled into Studio, games and servers. Add
 shade_core.workspace = true
 shade_tween.workspace = true
 bevy.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+serde_json.workspace = true

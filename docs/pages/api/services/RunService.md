@@ -20,6 +20,33 @@ The display and window properties are runtime-only: they are not saved with the 
 | Resizable | boolean | `true` | Whether the user can resize the window. Player only. |
 | FrameRate | number | read-only | The measured frame rate, smoothed and rounded. |
 
+### Frame rate
+
+With `VSync` on (the default), frames wait for the display, so the frame rate stops at the monitor's refresh rate: 60 FPS on a 60 Hz screen, 144 on a 144 Hz one. To go higher, turn `VSync` off; the game then runs as fast as the machine allows, and `MaxFrameRate` sets a cap (`0` means none). `MaxFrameRate` also works with VSync on, but only a cap below the refresh rate changes anything. `GetRefreshRate` tells you the display's refresh rate, and `FrameRate` reports what the game actually reaches.
+
+Both are runtime-only, so a game applies the player's choice from a script, usually from a settings menu and saved with [DataStoreService](DataStoreService.md):
+
+```lua
+local RunService = game:GetService("RunService")
+
+local options = {
+	["Unlimited"] = { VSync = false, Cap = 0 },
+	["144 FPS"] = { VSync = false, Cap = 144 },
+	["Match display"] = { VSync = false, Cap = RunService:GetRefreshRate() },
+	["VSync"] = { VSync = true, Cap = 0 },
+}
+
+local function applyFrameSettings(choice: string)
+	local option = options[choice]
+	RunService.VSync = option.VSync
+	RunService.MaxFrameRate = option.Cap
+end
+
+applyFrameSettings("Unlimited")
+```
+
+Turning VSync off can show tearing on displays without adaptive sync. A cap at the refresh rate (or a little under it) keeps the frame rate steady without waiting for the display.
+
 ### AntiAliasing
 
 - `Automatic` uses FXAA when [LightingService](LightingService.md) `Technology` is `Realistic`, and 4x MSAA otherwise.
@@ -43,6 +70,7 @@ When RenderScale is not 1, the game camera renders to an image at that scale, an
 
 ```lua
 local RunService = game:GetService("RunService")
+RunService.VSync = false
 RunService.MaxFrameRate = 144
 RunService.WindowMode = Enum.WindowMode.Windowed
 RunService.WindowSize = Vector2.new(1600, 900)
@@ -149,6 +177,20 @@ Returns the size of the primary monitor in logical pixels. It is `(0, 0)` where 
 local RunService = game:GetService("RunService")
 local screen = RunService:GetScreenSize()
 RunService.WindowSize = screen * 0.75
+```
+
+### GetRefreshRate
+
+```lua
+RunService:GetRefreshRate(): number
+```
+
+Returns the primary monitor's refresh rate in hertz, for example `60` or `143.98`. It is `0` when it is unknown or there is no window, such as on the server.
+
+```lua
+local RunService = game:GetService("RunService")
+RunService.VSync = false
+RunService.MaxFrameRate = math.max(RunService:GetRefreshRate(), 60)
 ```
 
 ### Shutdown

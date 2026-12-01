@@ -58,7 +58,7 @@ pub fn caller_is(lua: &Lua, script: &Instance) -> bool {
     }
     crate::scripting::runtime_handle(lua)
         .ok()
-        .and_then(|runtime| runtime.scheduler.thread_owner(&lua.current_thread()))
+        .and_then(|runtime| runtime.scheduler.thread_owner(lua, &lua.current_thread()))
         .is_some_and(|owner| owner == *script)
 }
 

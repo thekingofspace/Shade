@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.4"
+version = "0.2.0"
 edition = "2024"
 
 [workspace.dependencies]
@@ -11,6 +11,7 @@ shade_core = { path = "crates/shade_core" }
 shade_class = { path = "crates/shade_class" }
 shade_tween = { path = "crates/shade_tween" }
 shade_extensions = { path = "crates/shade_extensions" }
+shade_update = { path = "crates/shade_update" }
 
 bevy = "0.20.1"
 bevy_egui = "0.43.1"

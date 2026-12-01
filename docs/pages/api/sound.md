@@ -1,6 +1,6 @@
 # Audio
 
-Shade plays audio files and sound graphs from instances in the game tree. This page covers the sound sources, the wire system for effect chains, every effect class and sound graphs.
+Shade plays audio files and sound graphs from instances in the game tree. This page covers the sound sources, the wire system for effect chains, every effect class, sound graphs and sound occlusion.
 
 ## How sound works
 
@@ -23,6 +23,8 @@ A sound is 3D when it is inside a [BasePart](world.md#basepart): the part itself
 A sound that is not inside a BasePart plays flat, at full volume in both ears.
 
 For a SoundEmitter, the position and roll-off come from each SoundOutput, not from the emitter.
+
+With [sound occlusion](#sound-occlusion) on, parts between the camera and a 3D sound also muffle it and make it quieter. Flat sounds are never occluded.
 
 ### Audio files
 
@@ -506,3 +508,129 @@ game:GetService("SoundService").SoundDampeningMode = Enum.SoundDampeningMode.Und
 ```
 
 See [SoundService](services/SoundService.md) for every preset and [Enum.SoundDampeningMode](enums.md#sounddampeningmode) for the values.
+
+## Sound occlusion
+
+Sound occlusion muffles 3D sounds that are behind walls and other parts, and makes them quieter. It is off by default. Turn it on with `SoundOcclusion` on [SoundService](services/SoundService.md):
+
+```lua
+game:GetService("SoundService").SoundOcclusion = true
+```
+
+Only 3D audio is affected: sources inside a [BasePart](world.md#basepart) (for a [SoundEmitter](#soundemitter), the part around each [SoundOutput](#soundoutput)) and extension audio streams that have a 3D emitter. Flat sounds, such as sounds in SoundService, GameUI or a popup, are never occluded.
+
+### How it works
+
+About ten times a second, each playing 3D source casts a ray from the camera to the center of its part and collects every part the ray passes through. These parts never block:
+
+- The source's own part, the BaseParts it is nested in, and every part in their assembly: parts joined to them by welds or by being parented to each other.
+- Parts with `CanQuery` set to false, and fully transparent parts (`Transparency` 1), the same parts `workspace:Raycast` skips by default.
+- Parts the camera is inside, and parts beyond the source.
+
+Voxel terrain counts as one more blocker when the ray passes through it. It uses the material of the voxels it hits.
+
+Each blocking part has a dampening amount, which takes volume away, and a muffle amount, which filters out high frequencies. Both run from 0 to 1. Blockers multiply, so two walls block more than one:
+
+- Volume: each part keeps `1 - Dampening * OcclusionVolumeReduction` of the volume.
+- Muffling: each part keeps `1 - Muffle * OcclusionMuffling` of the clarity. The clarity lost moves a low-pass filter from 20000 Hz down toward `OcclusionCutoff`, evenly in pitch.
+
+The sound glides to a new level over `OcclusionSmoothing` seconds, so stepping behind a wall fades the sound instead of cutting it.
+
+With the defaults, one wall with no setting of its own keeps 65% of the volume and muffles the sound to about 2800 Hz. Two such walls keep 42% and muffle it to about 1100 Hz.
+
+### Occlusion properties
+
+These are properties of [SoundService](services/SoundService.md). Studio's Properties panel shows the tuning properties only while `SoundOcclusion` is on.
+
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
+| SoundOcclusion | boolean | `false` | Turns occlusion on. While it is off, no rays are cast and nothing is muffled. |
+| OcclusionVolumeReduction | number | `0.7` | The share of the volume that a part with dampening 1 takes away (0 to 1). |
+| OcclusionMuffling | number | `1` | How strongly a part with muffle 1 muffles (0 to 1). 0 turns muffling off. |
+| OcclusionCutoff | number | `400` | The low-pass cutoff in Hz of a fully muffled sound (50 to 20000). |
+| OcclusionDefaultDampening | number | `0.5` | The dampening and muffle of a part with no setting of its own (0 to 1). |
+| OcclusionSmoothing | number | `0.25` | Seconds a sound takes to fade to a new occlusion level (0 to 5). |
+
+### Occlusion methods
+
+These are methods of [SoundService](services/SoundService.md). An amount runs from 0, where sound passes through, to 1, which blocks the most. It sets both the dampening and the muffle of the part. Each method errors if the part or material has the wrong class, and the `Set` methods error if the amount is outside 0 to 1.
+
+`SetPartDampening(part: BasePart, amount: number): ()`
+
+Sets how much one part blocks sound.
+
+`GetPartDampening(part: BasePart): number?`
+
+Returns the amount set with `SetPartDampening`, or `nil`.
+
+`ClearPartDampening(part: BasePart): ()`
+
+Removes the part's amount. The part falls back to the next rule in [Which setting wins](#which-setting-wins).
+
+`SetMaterialDampening(material: Material, amount: number): ()`
+
+Sets how much every part whose `Material` is this [Material](world.md#material) blocks sound, and terrain made of it.
+
+`GetMaterialDampening(material: Material): number?`
+
+Returns the amount set with `SetMaterialDampening`, or `nil`.
+
+`ClearMaterialDampening(material: Material): ()`
+
+Removes the material's amount.
+
+Amounts set with these methods live in the running game only. They are not saved with the scene and are gone when Play stops. To save a setting with the scene, use a [SoundBehaviour](#soundbehaviour).
+
+### Which setting wins
+
+For each blocking part, the first of these that exists is used:
+
+1. An enabled SoundBehaviour inside the part.
+2. The part's amount from `SetPartDampening`.
+3. An enabled SoundBehaviour inside the part's Material.
+4. The material's amount from `SetMaterialDampening`.
+5. `SoundService.OcclusionDefaultDampening`.
+
+A disabled SoundBehaviour is skipped. If a part has several SoundBehaviours, the first enabled child counts. Terrain uses rules 3 to 5 with the material of the voxels the ray hits.
+
+In third person the camera sits behind the character, so the character's own parts would muffle every sound in front of it. Give them an amount of 0, as in the example below.
+
+### Example
+
+```lua
+local SoundService = game:GetService("SoundService")
+SoundService.SoundOcclusion = true
+SoundService.OcclusionCutoff = 300
+
+SoundService:SetMaterialDampening(workspace.Materials.Glass, 0.15)
+
+local seal = Instance.new("SoundBehaviour")
+seal.Dampening = 1
+seal.Muffle = 1
+seal.Parent = workspace.Vault.Door
+
+for _, item in workspace.Character:GetDescendants() do
+	if item:IsA("BasePart") then
+		SoundService:SetPartDampening(item, 0)
+	end
+end
+```
+
+## SoundBehaviour
+
+Sets how much a part, or every part with a given material, blocks sound when [sound occlusion](#sound-occlusion) is on. Inherits from [BaseInstance](instance.md#baseinstance).
+
+A SoundBehaviour must be the child of a [BasePart](world.md#basepart) or a [Material](world.md#material). Setting its `Parent` to anything else errors. Inside a part it applies to that part. Inside a Material it applies to every part whose `Material` is that Material, and to voxel terrain made of it. A SoundBehaviour inside a part wins over one inside its material; see [Which setting wins](#which-setting-wins).
+
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
+| Enabled | boolean | `true` | When false, the SoundBehaviour is skipped and the next rule applies. |
+| Dampening | number | `0.8` | How much volume the part takes away (0 to 1). |
+| Muffle | number | `0.8` | How much the part muffles the sound (0 to 1). |
+
+```lua
+local curtain = Instance.new("SoundBehaviour")
+curtain.Dampening = 0.2
+curtain.Muffle = 0.6
+curtain.Parent = workspace.Stage.Curtain
+```

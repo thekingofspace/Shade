@@ -94,7 +94,7 @@ fn serve(key: Option<[u8; 32]>, options: Options, hosted: bool) -> Result<(), St
     let environment = shade_core::environment::Environment::load(project.root()).ok();
     let hub = NetworkHub::host(&options.bind).map_err(|error| format!("Could not listen on {}: {error}", options.bind))?;
     attach_network_extensions(&hub);
-    let config = RuntimeConfig::new(project.root(), OutputSink::new(), SceneDirector::default())
+    let config = RuntimeConfig::new(project.root(), OutputSink::compact(), SceneDirector::default())
         .with_role(NetworkRole::Server)
         .with_network(Some(hub.clone()))
         .with_environment(environment);

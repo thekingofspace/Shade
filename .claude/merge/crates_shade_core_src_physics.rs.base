@@ -1,0 +1,996 @@
+use std::collections::HashMap;
+use std::f32::consts::FRAC_PI_2;
+use std::hash::{Hash, Hasher};
+
+use avian3d::prelude::*;
+use bevy::prelude::*;
+
+use crate::datatypes::{CFrame, Vector3};
+use crate::enums::PartShape;
+use crate::instance::classes::DEFAULT_GRAVITY;
+use crate::instance::parts::BasePartState;
+use crate::instance::{BasePart, ClassHandle, Instance, Weld};
+use crate::render::ActiveGame;
+
+const WELD_PASSES: usize = 4;
+
+#[derive(Resource, Default, Clone)]
+pub struct SimulationSettings {
+    pub enabled: bool,
+}
+
+#[derive(Component)]
+pub struct AssemblyBody {
+    pub root: BasePart,
+    members: Vec<(BasePart, CFrame)>,
+    dynamic: bool,
+    written: CFrame,
+    written_velocity: Vector3,
+    written_force: Vector3,
+    wind_factor: f32,
+    floaters: Vec<Floater>,
+}
+
+pub struct Floater {
+    part: BasePart,
+    object: Instance,
+    offset: CFrame,
+    buoyancy: f32,
+}
+
+#[derive(Resource, Default)]
+pub struct WaterState {
+    pub service: Option<Instance>,
+    pub field: Option<crate::voxel::field::SharedField>,
+    levels: HashMap<(usize, u8), (f32, Option<crate::voxel::field::WaveSpec>, f32)>,
+}
+
+const WATER_DENSITY: f32 = 1.0;
+const WATER_DRAG: f32 = 4.0;
+const SPLASH_SPEED: f32 = 8.0;
+
+static SPLASH_SIGNALS: std::sync::LazyLock<parking_lot::Mutex<HashMap<uuid::Uuid, crate::signal::GameBindableInput>>> =
+    std::sync::LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
+
+pub fn splash_signal(service: &Instance) -> crate::signal::GameBindableInput {
+    SPLASH_SIGNALS.lock().entry(service.uuid()).or_insert_with(|| crate::signal::GameBindableInput::new("Splash")).clone()
+}
+
+#[derive(Resource, Default, Clone, Copy)]
+pub struct WindForce(pub Vec3);
+
+const WIND_COEFFICIENT: f32 = 0.04;
+
+#[derive(Component)]
+pub struct PartCollider(pub BasePart);
+
+struct TouchSignals {
+    touched: crate::signal::GameBindableInput,
+    touch_ended: crate::signal::GameBindableInput,
+}
+
+static TOUCH_SIGNALS: std::sync::LazyLock<parking_lot::Mutex<HashMap<uuid::Uuid, std::sync::Arc<TouchSignals>>>> =
+    std::sync::LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
+
+pub fn touch_signal(instance: &Instance, name: &str) -> Option<crate::signal::GameBindableInput> {
+    if !instance.is_a("BasePart") || !matches!(name, "Touched" | "TouchEnded") {
+        return None;
+    }
+    let signals = TOUCH_SIGNALS
+        .lock()
+        .entry(instance.uuid())
+        .or_insert_with(|| {
+            std::sync::Arc::new(TouchSignals {
+                touched: crate::signal::GameBindableInput::new("Touched"),
+                touch_ended: crate::signal::GameBindableInput::new("TouchEnded"),
+            })
+        })
+        .clone();
+    Some(if name == "Touched" { signals.touched.clone() } else { signals.touch_ended.clone() })
+}
+
+pub fn release_touch_signals(instance: &Instance) {
+    if let Some(signals) = TOUCH_SIGNALS.lock().remove(&instance.uuid()) {
+        signals.touched.disconnect_all();
+        signals.touch_ended.disconnect_all();
+    }
+}
+
+fn fire_touch(part: &BasePart, other: &BasePart, started: bool) {
+    let Some(signals) = TOUCH_SIGNALS.lock().get(&part.uuid()).cloned() else {
+        return;
+    };
+    let signal = if started { &signals.touched } else { &signals.touch_ended };
+    if signal.has_bindings() {
+        signal.fire(vec![crate::instance::Variant::Instance(Some(crate::instance::ClassHandle::instance(other).clone()))]);
+    }
+}
+
+pub fn dispatch_touches(
+    settings: Res<SimulationSettings>,
+    mut started: MessageReader<CollisionStart>,
+    mut ended: MessageReader<CollisionEnd>,
+    colliders: Query<&PartCollider>,
+) {
+    if !settings.enabled {
+        started.clear();
+        ended.clear();
+        return;
+    }
+    let pairs = started
+        .read()
+        .map(|event| (event.collider1, event.collider2, true))
+        .chain(ended.read().map(|event| (event.collider1, event.collider2, false)))
+        .collect::<Vec<_>>();
+    for (first, second, begin) in pairs {
+        let (Ok(first), Ok(second)) = (colliders.get(first), colliders.get(second)) else {
+            continue;
+        };
+        let (a, b): (&BasePart, &BasePart) = (&first.0, &second.0);
+        if a.is_destroyed() || b.is_destroyed() {
+            continue;
+        }
+        let (touch_a, touch_b) = (a.read(|state| state.can_touch), b.read(|state| state.can_touch));
+        if touch_a {
+            fire_touch(a, b, begin);
+        }
+        if touch_b {
+            fire_touch(b, a, begin);
+        }
+    }
+}
+
+#[derive(Resource, Default)]
+pub struct PhysicsWorld {
+    signature: Option<u64>,
+    bodies: HashMap<u64, Entity>,
+    game: Option<usize>,
+}
+
+pub struct ShadePhysicsPlugin;
+
+impl Plugin for ShadePhysicsPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(PhysicsPlugins::default())
+            .init_resource::<SimulationSettings>()
+            .init_resource::<PhysicsWorld>()
+            .init_resource::<WindForce>()
+            .init_resource::<WaterState>()
+            .add_systems(FixedPostUpdate, apply_buoyancy.before(PhysicsSystems::StepSimulation))
+            .insert_resource(Gravity(Vec3::NEG_Y * DEFAULT_GRAVITY));
+    }
+}
+
+pub fn workspace_parts(game: &Instance) -> (Vec<BasePart>, Vec<Weld>) {
+    let Some(workspace) = game.find_first_child_of_class("Workspace") else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut parts = Vec::new();
+    let mut welds = Vec::new();
+    for descendant in workspace.descendants() {
+        if let Some(part) = descendant.cast::<BasePart>() {
+            parts.push(part);
+        } else if let Some(weld) = descendant.cast::<Weld>() {
+            welds.push(weld);
+        }
+    }
+    (parts, welds)
+}
+
+fn find(parents: &mut [usize], index: usize) -> usize {
+    let mut root = index;
+    while parents[root] != root {
+        parents[root] = parents[parents[root]];
+        root = parents[root];
+    }
+    root
+}
+
+fn union(parents: &mut [usize], a: usize, b: usize) {
+    let (a, b) = (find(parents, a), find(parents, b));
+    if a != b {
+        parents[b] = a;
+    }
+}
+
+pub fn assemblies(parts: &[BasePart], welds: &[Weld]) -> Vec<Vec<usize>> {
+    let index: HashMap<usize, usize> = parts.iter().enumerate().map(|(index, part)| (part.ptr_id(), index)).collect();
+    let mut parents: Vec<usize> = (0..parts.len()).collect();
+    for (position, part) in parts.iter().enumerate() {
+        if let Some(parent) = part.parent().and_then(|parent| index.get(&parent.ptr_id()).copied()) {
+            union(&mut parents, parent, position);
+        }
+    }
+    for weld in welds {
+        let pair = weld.read(|state| if state.enabled { state.parts() } else { None });
+        if let Some((part0, part1)) = pair
+            && let (Some(a), Some(b)) = (index.get(&part0.ptr_id()), index.get(&part1.ptr_id()))
+        {
+            union(&mut parents, *a, *b);
+        }
+    }
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for position in 0..parts.len() {
+        let root = find(&mut parents, position);
+        groups.entry(root).or_default().push(position);
+    }
+    let mut groups: Vec<Vec<usize>> = groups.into_values().collect();
+    groups.sort_by_key(|group| group[0]);
+    groups
+}
+
+fn hash_part(part: &BasePart, groups: &crate::instance::collision::CollisionGroups, hasher: &mut impl Hasher) {
+    part.ptr_id().hash(hasher);
+    part.parent().map(|parent| parent.ptr_id()).hash(hasher);
+    let mesh_id = part.read(|state| {
+        (state.anchored, state.can_collide, state.can_touch, state.shape as u8, &state.collision_group).hash(hasher);
+        groups.masks(&state.collision_group).hash(hasher);
+        [state.size.x, state.size.y, state.size.z].map(f32::to_bits).hash(hasher);
+        state.mesh_id.clone()
+    });
+    if !mesh_id.is_empty() {
+        crate::mesh::registered_mesh(&mesh_id).map(|data| std::sync::Arc::as_ptr(&data) as usize).hash(hasher);
+        part.read(mesh_collider_ready).hash(hasher);
+    }
+    if let Some(object) = crate::instance::physics_object::physics_object_of(part.instance()) {
+        [object.mass, object.weight, object.bounciness, object.friction, object.drag, object.wind_influence, object.buoyancy].map(f32::to_bits).hash(hasher);
+    }
+}
+
+fn hash_weld(weld: &Weld, hasher: &mut impl Hasher) {
+    weld.read(|state| {
+        state.enabled.hash(hasher);
+        state.parts().map(|(a, b)| (a.ptr_id(), b.ptr_id())).hash(hasher);
+        state.c0.components().map(f32::to_bits).hash(hasher);
+        state.c1.components().map(f32::to_bits).hash(hasher);
+    });
+}
+
+fn signature(game: &Instance, parts: &[BasePart], welds: &[Weld], groups: &crate::instance::collision::CollisionGroups) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    game.ptr_id().hash(&mut hasher);
+    groups.encode().hash(&mut hasher);
+    for part in parts {
+        hash_part(part, groups, &mut hasher);
+    }
+    for weld in welds {
+        hash_weld(weld, &mut hasher);
+    }
+    hasher.finish()
+}
+
+type ColliderKey = (usize, [i32; 3], bool);
+
+const MAX_CACHED_COLLIDERS: usize = 512;
+
+#[derive(Default)]
+struct ColliderCache {
+    ready: HashMap<ColliderKey, Collider>,
+    order: std::collections::VecDeque<ColliderKey>,
+    latest: HashMap<(String, bool), Collider>,
+    pending: std::collections::HashSet<(String, bool)>,
+}
+
+static COLLIDERS: std::sync::LazyLock<parking_lot::Mutex<ColliderCache>> = std::sync::LazyLock::new(Default::default);
+
+fn collider_key(state: &BasePartState, data: &std::sync::Arc<crate::mesh::MeshData>) -> (ColliderKey, Vec3) {
+    let scale = state.size.to_vec3() / data.size.max(Vec3::splat(1e-4));
+    ((std::sync::Arc::as_ptr(data) as usize, (scale * 100.0).round().as_ivec3().to_array(), state.anchored), scale)
+}
+
+fn build_mesh_collider(data: &crate::mesh::MeshData, scale: Vec3, anchored: bool) -> Option<Collider> {
+    let points: Vec<Vec3> = data.positions.iter().map(|position| Vec3::from_array(*position) * scale).collect();
+    if anchored {
+        let triangles: Vec<[u32; 3]> = data.indices.chunks_exact(3).map(|triangle| [triangle[0], triangle[1], triangle[2]]).collect();
+        Collider::try_trimesh(points, triangles).ok()
+    } else {
+        Collider::convex_hull(&points)
+    }
+}
+
+fn mesh_collider_ready(state: &BasePartState) -> bool {
+    let Some(data) = crate::mesh::registered_mesh(&state.mesh_id) else {
+        return false;
+    };
+    COLLIDERS.lock().ready.contains_key(&collider_key(state, &data).0)
+}
+
+fn mesh_collider(state: &BasePartState) -> Option<Collider> {
+    if state.mesh_id.is_empty() {
+        return None;
+    }
+    let data = crate::mesh::registered_mesh(&state.mesh_id)?;
+    if data.positions.len() < 4 || data.indices.len() < 3 {
+        return None;
+    }
+    let (key, scale) = collider_key(state, &data);
+    let name = (state.mesh_id.clone(), state.anchored);
+    let mut cache = COLLIDERS.lock();
+    if let Some(collider) = cache.ready.get(&key) {
+        return Some(collider.clone());
+    }
+    if cache.pending.insert(name.clone()) {
+        let job = name.clone();
+        crate::tasks::spawn_blocking(move || {
+            let collider = build_mesh_collider(&data, scale, key.2);
+            let mut cache = COLLIDERS.lock();
+            cache.pending.remove(&job);
+            if let Some(collider) = collider {
+                cache.ready.insert(key, collider.clone());
+                cache.order.push_back(key);
+                cache.latest.insert(job, collider);
+                while cache.order.len() > MAX_CACHED_COLLIDERS {
+                    if let Some(old) = cache.order.pop_front() {
+                        cache.ready.remove(&old);
+                    }
+                }
+            }
+        });
+    }
+    cache.latest.get(&name).cloned()
+}
+
+pub fn collider_for(state: &BasePartState) -> (Collider, Quat) {
+    if let Some(collider) = mesh_collider(state) {
+        return (collider, Quat::IDENTITY);
+    }
+    let size = state.size;
+    match state.shape {
+        PartShape::Block => (Collider::cuboid(size.x, size.y, size.z), Quat::IDENTITY),
+        PartShape::Ball => (Collider::sphere(size.x.min(size.y).min(size.z) / 2.0), Quat::IDENTITY),
+        PartShape::Cylinder => (Collider::cylinder(size.y.min(size.z) / 2.0, size.x), Quat::from_rotation_z(FRAC_PI_2)),
+        PartShape::Wedge => {
+            let (x, y, z) = (size.x / 2.0, size.y / 2.0, size.z / 2.0);
+            let points = [
+                Vec3::new(-x, -y, -z),
+                Vec3::new(x, -y, -z),
+                Vec3::new(-x, -y, z),
+                Vec3::new(x, -y, z),
+                Vec3::new(-x, y, z),
+                Vec3::new(x, y, z),
+            ];
+            (Collider::convex_hull(&points).unwrap_or_else(|| Collider::cuboid(size.x, size.y, size.z)), Quat::IDENTITY)
+        }
+    }
+}
+
+fn rebuild(commands: &mut Commands, world: &mut PhysicsWorld, parts: &[BasePart], welds: &[Weld], groups: &crate::instance::collision::CollisionGroups) {
+    let mut welds_of: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (index, weld) in welds.iter().enumerate() {
+        if let Some((a, b)) = weld.read(|state| state.parts()) {
+            welds_of.entry(a.ptr_id()).or_default().push(index);
+            welds_of.entry(b.ptr_id()).or_default().push(index);
+        }
+    }
+    let mut kept = HashMap::new();
+    for group in assemblies(parts, welds) {
+        let members: Vec<BasePart> = group.iter().map(|index| parts[*index].clone()).collect();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut touching = Vec::new();
+        for member in &members {
+            hash_part(member, groups, &mut hasher);
+            touching.extend(welds_of.get(&member.ptr_id()).into_iter().flatten().copied());
+        }
+        touching.sort_unstable();
+        touching.dedup();
+        for index in touching {
+            hash_weld(&welds[index], &mut hasher);
+        }
+        let key = hasher.finish();
+        let entity = match world.bodies.remove(&key) {
+            Some(entity) => entity,
+            None => spawn_assembly(commands, members, groups),
+        };
+        kept.insert(key, entity);
+    }
+    for (_, entity) in world.bodies.drain() {
+        commands.entity(entity).despawn();
+    }
+    world.bodies = kept;
+}
+
+fn spawn_assembly(commands: &mut Commands, members: Vec<BasePart>, groups: &crate::instance::collision::CollisionGroups) -> Entity {
+    let anchored = members.iter().any(BasePart::anchored);
+    let root = members.iter().find(|member| member.anchored()).unwrap_or(&members[0]).clone();
+    let (root_cframe, velocity) = root.read(|state| (state.cframe, state.velocity));
+    let inverse = root_cframe.inverse();
+    let offsets: Vec<(BasePart, CFrame)> = members.iter().map(|member| (member.clone(), inverse * member.cframe())).collect();
+    let force: Vector3 = members.iter().fold(Vector3::ZERO, |total, member| total + member.force());
+    let objects: Vec<Option<crate::instance::physics_object::PhysicsObjectState>> = members.iter().map(|member| crate::instance::physics_object::physics_object_of(member.instance())).collect();
+    let tuned = objects.iter().any(Option::is_some);
+    let count = members.len().max(1) as f32;
+    let weight = objects.iter().map(|object| object.as_ref().map_or(1.0, |object| object.weight)).sum::<f32>() / count;
+    let drag = objects.iter().map(|object| object.as_ref().map_or(0.0, |object| object.drag)).sum::<f32>() / count;
+    let wind_factor = members
+        .iter()
+        .zip(&objects)
+        .filter_map(|(member, object)| {
+            let object = object.as_ref()?;
+            let size = member.read(|state| state.size);
+            let area = (size.x * size.y + size.y * size.z + size.x * size.z) / 3.0;
+            Some(object.wind_influence * area * WIND_COEFFICIENT)
+        })
+        .sum::<f32>();
+    let mut body = commands.spawn((
+        if anchored { RigidBody::Static } else { RigidBody::Dynamic },
+        root_cframe.to_transform(),
+        LinearVelocity(velocity.to_vec3()),
+        ConstantForce(force.to_vec3()),
+    ));
+    if tuned && !anchored {
+        body.insert((GravityScale(weight), LinearDamping(drag), AngularDamping(drag)));
+    }
+    let mut collides = false;
+    body.with_children(|children| {
+        for ((member, offset), object) in offsets.iter().zip(&objects) {
+            if member.class_name() == "Union" {
+                continue;
+            }
+            let state = member.read(Clone::clone);
+            let (collider, extra) = collider_for(&state);
+            let transform = Transform {
+                translation: offset.position,
+                rotation: Quat::from_mat3(&offset.rotation).normalize() * extra,
+                scale: Vec3::ONE,
+            };
+            let (memberships, filters) = groups.masks(&state.collision_group);
+            let layers = CollisionLayers::new(LayerMask(memberships), LayerMask(filters));
+            let mut child = if state.can_touch {
+                children.spawn((collider, transform, layers, PartCollider(member.clone()), CollisionEventsEnabled))
+            } else {
+                children.spawn((collider, transform, layers, PartCollider(member.clone())))
+            };
+            if let Some(object) = object {
+                child.insert((Restitution::new(object.bounciness), Friction::new(object.friction)));
+                if object.mass > 0.0 {
+                    child.insert(Mass(object.mass));
+                }
+            }
+            if state.can_collide {
+                collides = true;
+            } else {
+                child.insert(Sensor);
+            }
+        }
+    });
+    if !collides && !anchored {
+        body.insert((Mass(1.0), AngularInertia::new(Vec3::ONE)));
+    }
+    let floaters = offsets
+        .iter()
+        .zip(&objects)
+        .filter_map(|((member, offset), object)| {
+            let object = object.as_ref().filter(|object| object.buoyancy > 0.0)?;
+            Some(Floater { part: member.clone(), object: crate::instance::physics_object::physics_object_instance(member.instance())?, offset: *offset, buoyancy: object.buoyancy })
+        })
+        .collect();
+    body.insert(AssemblyBody { root, members: offsets, dynamic: !anchored, written: root_cframe, written_velocity: velocity, written_force: force, wind_factor, floaters });
+    body.id()
+}
+
+pub fn pull_from_physics(settings: Res<SimulationSettings>, mut bodies: Query<(&mut AssemblyBody, &Transform, &LinearVelocity)>) {
+    if !settings.enabled {
+        return;
+    }
+    for (mut body, transform, velocity) in &mut bodies {
+        if !body.dynamic {
+            continue;
+        }
+        let root = CFrame::from_transform(transform);
+        let linear = Vector3::from_vec3(velocity.0);
+        if root == body.written && linear == body.written_velocity {
+            continue;
+        }
+        for (member, offset) in &body.members {
+            member.update(|state| {
+                state.cframe = root * *offset;
+                state.velocity = linear;
+            });
+        }
+        body.written = root;
+        body.written_velocity = linear;
+    }
+}
+
+type PushQuery<'a> = (
+    &'a mut AssemblyBody,
+    &'a mut Transform,
+    &'a mut Position,
+    &'a mut Rotation,
+    &'a mut LinearVelocity,
+    &'a mut ConstantForce,
+    Option<&'a ComputedMass>,
+    Option<&'a mut AngularVelocity>,
+    Option<&'a ComputedAngularInertia>,
+);
+
+pub fn push_to_physics(settings: Res<SimulationSettings>, wind: Res<WindForce>, mut bodies: Query<PushQuery>) {
+    if !settings.enabled {
+        return;
+    }
+    for (mut body, mut transform, mut position, mut rotation, mut velocity, mut constant, mass, angular, inertia) in &mut bodies {
+        let spin = body.members.iter().fold(Vector3::ZERO, |total, (member, _)| total + member.take_angular_impulse());
+        if body.dynamic
+            && spin != Vector3::ZERO
+            && let Some(mut angular) = angular
+        {
+            let world = rotation.0;
+            let local_impulse = world.inverse() * spin.to_vec3();
+            let local_change = match inertia {
+                Some(inertia) => inertia.inverse() * local_impulse,
+                None => local_impulse,
+            };
+            angular.0 += world * local_change;
+        }
+        let (force, impulse) = body
+            .members
+            .iter()
+            .fold((Vector3::ZERO, Vector3::ZERO), |(force, impulse), (member, _)| (force + member.force(), impulse + member.take_impulse()));
+        if body.dynamic && body.wind_factor > 0.0 && wind.0 != Vec3::ZERO {
+            let relative = wind.0 - velocity.0;
+            constant.0 = force.to_vec3() + relative * relative.length() * body.wind_factor;
+            body.written_force = Vector3::new(f32::NAN, 0.0, 0.0);
+        } else if force != body.written_force {
+            constant.0 = force.to_vec3();
+            body.written_force = force;
+        }
+        if body.dynamic && impulse != Vector3::ZERO {
+            let inverse_mass = mass.map(|mass| mass.inverse()).filter(|inverse| inverse.is_finite()).unwrap_or(1.0);
+            velocity.0 += impulse.to_vec3() * inverse_mass;
+        }
+        let (current, current_velocity) = body.root.read(|state| (state.cframe, state.velocity));
+        if current != body.written {
+            let target = current.to_transform();
+            position.0 = target.translation;
+            rotation.0 = target.rotation;
+            *transform = target;
+            body.written = current;
+        }
+        if current_velocity != body.written_velocity {
+            velocity.0 = current_velocity.to_vec3();
+            body.written_velocity = current_velocity;
+        }
+    }
+}
+
+pub fn sync_assemblies(
+    mut commands: Commands,
+    settings: Res<SimulationSettings>,
+    game: Res<ActiveGame>,
+    mut world: ResMut<PhysicsWorld>,
+    mut gravity: ResMut<Gravity>,
+    mut wind: ResMut<WindForce>,
+    mut water: ResMut<WaterState>,
+) {
+    let game = match (&game.0, settings.enabled) {
+        (Some(game), true) => game.clone(),
+        _ => {
+            if world.signature.take().is_some() {
+                for (_, entity) in world.bodies.drain() {
+                    commands.entity(entity).despawn();
+                }
+            }
+            return;
+        }
+    };
+    let desired = game
+        .find_first_child_of_class("Workspace")
+        .and_then(|workspace| workspace.cast::<crate::instance::Workspace>())
+        .map(|workspace| workspace.gravity())
+        .unwrap_or(DEFAULT_GRAVITY);
+    if gravity.0 != Vec3::NEG_Y * desired {
+        gravity.0 = Vec3::NEG_Y * desired;
+    }
+    let desired_wind = game
+        .find_first_child_of_class("Workspace")
+        .and_then(|workspace| workspace.cast::<crate::instance::Workspace>())
+        .map(|workspace| workspace.wind().to_vec3())
+        .unwrap_or(Vec3::ZERO);
+    if wind.0 != desired_wind {
+        wind.0 = desired_wind;
+    }
+    if world.game != Some(game.ptr_id()) {
+        world.game = Some(game.ptr_id());
+        *COLLIDERS.lock() = ColliderCache::default();
+    }
+    let service = game.find_first_child_of_class("VoxelService");
+    if water.service.as_ref().map(Instance::ptr_id) != service.as_ref().map(Instance::ptr_id) {
+        water.field = service.as_ref().and_then(|service| service.with_state(|state: &crate::instance::voxel::VoxelServiceState| state.field.clone()));
+        water.service = service;
+        crate::voxel::foam::clear();
+    }
+    crate::scripting::editable_api::flush_meshes();
+    let (parts, welds) = workspace_parts(&game);
+    let groups = crate::instance::collision::groups_of(&game);
+    let current = signature(&game, &parts, &welds, &groups);
+    if world.signature != Some(current) {
+        world.signature = Some(current);
+        rebuild(&mut commands, &mut world, &parts, &welds, &groups);
+    }
+}
+
+fn waterline_footprint(rotation: Quat, size: Vec3) -> (Vec2, Vec2) {
+    let axes = [rotation * Vec3::X, rotation * Vec3::Y, rotation * Vec3::Z];
+    let flat = |axis: Vec3| Vec2::new(axis.x, axis.z);
+    let primary = if flat(axes[0]).length() > 0.2 { flat(axes[0]) } else { flat(axes[2]).perp() };
+    let axis = primary.try_normalize().unwrap_or(Vec2::X);
+    let cross = axis.perp();
+    let extent = |direction: Vec2| (0..3).map(|index| flat(axes[index]).dot(direction).abs() * size[index] * 0.5).sum::<f32>();
+    (axis, Vec2::new(extent(axis), extent(cross)))
+}
+
+pub fn apply_buoyancy(settings: Res<SimulationSettings>, time: Res<Time<Virtual>>, fixed: Res<Time<Fixed>>, gravity: Res<Gravity>, mut water: ResMut<WaterState>, mut bodies: Query<(&AssemblyBody, Forces)>) {
+    if !settings.enabled {
+        return;
+    }
+    let Some(field) = water.field.clone() else {
+        water.levels.clear();
+        return;
+    };
+    let guard = field.try_read();
+    if guard.as_ref().is_some_and(|guard| !guard.has_water()) {
+        water.levels.clear();
+        return;
+    }
+    if guard.is_none() && water.levels.is_empty() {
+        return;
+    }
+    let voxel_size = guard.as_ref().map(|guard| guard.voxel_size());
+    if guard.is_some() {
+        water.levels.clear();
+    }
+    let now = time.elapsed_secs_wrapped();
+    crate::voxel::field::set_wave_clock(now);
+    let step = fixed.delta_secs();
+    let pull = gravity.0.length();
+    let mut splashes = Vec::new();
+    for (body, mut forces) in &mut bodies {
+        if !body.dynamic || body.floaters.is_empty() {
+            continue;
+        }
+        let root_position = forces.position();
+        let root_rotation = forces.rotation();
+        let vertical_speed = forces.linear_velocity().y;
+        for floater in &body.floaters {
+            let size = floater.part.read(|state| state.size.to_vec3());
+            let center = root_position + root_rotation * floater.offset.position;
+            let rotation = root_rotation * Quat::from_mat3(&floater.offset.rotation);
+            let axes = [rotation * Vec3::X, rotation * Vec3::Y, rotation * Vec3::Z];
+            let quarter = size * 0.25;
+            let extent = (axes[0].y.abs() * quarter.x + axes[1].y.abs() * quarter.y + axes[2].y.abs() * quarter.z).max(0.01);
+            let share = size.x * size.y * size.z / 8.0;
+            let mut submerged = 0.0;
+            let mut level = None;
+            for corner in 0..8 {
+                let sign = Vec3::new(if corner & 1 == 0 { -1.0 } else { 1.0 }, if corner & 2 == 0 { -1.0 } else { 1.0 }, if corner & 4 == 0 { -1.0 } else { 1.0 });
+                let point = center + axes[0] * sign.x * quarter.x + axes[1] * sign.y * quarter.y + axes[2] * sign.z * quarter.z;
+                let key = (floater.part.instance().ptr_id(), corner as u8);
+                let base = match (&guard, voxel_size) {
+                    (Some(guard), Some(size)) => {
+                        let found = guard.water_base(point);
+                        if let Some((y, wave)) = found {
+                            water.levels.insert(key, (y, wave, size));
+                        }
+                        found.map(|(y, wave)| (y, wave, size))
+                    }
+                    _ => water.levels.get(&key).copied(),
+                };
+                let Some((base, wave, size)) = base else {
+                    continue;
+                };
+                let surface = base + wave.map(|wave| wave.height(Vec3::new(point.x, base, point.z), now, size)).unwrap_or(0.0);
+                let fraction = ((surface - (point.y - extent)) / (2.0 * extent)).clamp(0.0, 1.0);
+                if fraction <= 0.0 {
+                    continue;
+                }
+                level = Some(surface);
+                let lift = Vec3::Y * fraction * share * WATER_DENSITY * pull * floater.buoyancy;
+                let drag = -forces.velocity_at_point(point) * fraction * share * WATER_DRAG;
+                forces.apply_force_at_point(lift + drag, point);
+                submerged += fraction / 8.0;
+            }
+            let in_water = submerged > 0.02;
+            let was = floater.object.with_state(|state: &crate::instance::physics_object::PhysicsObjectState| state.in_water).unwrap_or(false);
+            if was != in_water {
+                floater.object.update_state(|state: &mut crate::instance::physics_object::PhysicsObjectState| state.in_water = in_water);
+                if in_water && -vertical_speed > SPLASH_SPEED {
+                    splashes.push((floater.part.instance().clone(), Vec3::new(center.x, level.unwrap_or(center.y), center.z), -vertical_speed));
+                }
+            }
+            if let Some(level) = level
+                && submerged < 0.999
+            {
+                let velocity = forces.velocity_at_point(center);
+                let flat = Vec2::new(velocity.x, velocity.z);
+                let (axis, half) = waterline_footprint(rotation, size);
+                let rate = (0.06 + 0.022 * flat.length() + 0.05 * (velocity.y.abs() - 3.0).max(0.0)).min(1.0);
+                crate::voxel::foam::queue(crate::voxel::foam::FoamStamp {
+                    center: Vec3::new(center.x, level, center.z),
+                    axis,
+                    half,
+                    velocity: flat,
+                    amount: rate * step,
+                    round: false,
+                    wake: flat.length() > 2.0,
+                });
+            }
+        }
+    }
+    for (part, position, speed) in &splashes {
+        let size = part.cast::<BasePart>().map(|part| part.read(|state| state.size.to_vec3())).unwrap_or(Vec3::ONE);
+        crate::voxel::foam::queue(crate::voxel::foam::FoamStamp::circle(*position, size.x.max(size.z) * 0.9 + 1.0, (speed / 12.0).clamp(0.4, 1.5)));
+    }
+    if let Some(service) = water.service.clone() {
+        let signal = splash_signal(&service);
+        for (part, position, speed) in splashes {
+            signal.fire(vec![crate::instance::Variant::Instance(Some(part)), crate::instance::Variant::Vector3(Vector3::from_vec3(position)), crate::instance::Variant::Number(speed as f64)]);
+        }
+    }
+}
+
+pub fn solve_welds(settings: Res<SimulationSettings>, game: Res<ActiveGame>) {
+    if let Some(game) = &game.0 {
+        solve_kinematic_welds(game, settings.enabled);
+    }
+}
+
+pub fn solve_kinematic_welds(game: &Instance, simulating: bool) {
+    let (parts, welds) = workspace_parts(game);
+    if welds.is_empty() {
+        return;
+    }
+    let kinematic: std::collections::HashSet<uuid::Uuid> = if simulating {
+        assemblies(&parts, &welds)
+            .into_iter()
+            .filter(|group| group.iter().any(|index| parts[*index].anchored()))
+            .flatten()
+            .map(|index| parts[index].uuid())
+            .collect()
+    } else {
+        std::collections::HashSet::new()
+    };
+    for _ in 0..WELD_PASSES {
+        let mut moved = false;
+        for weld in &welds {
+            if let Some((part1, target)) = weld.solve()
+                && (!simulating || kinematic.contains(&part1.uuid()))
+                && !part1.cframe().fuzzy_eq(&target, 1e-5)
+            {
+                part1.set_cframe(target);
+                moved = true;
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::instance::{ClassHandle, DataModel, Part};
+
+    #[test]
+    fn welds_and_children_form_assemblies() {
+        let game = DataModel::new(None);
+        let workspace = game.workspace().unwrap();
+        let a = Part::new();
+        let b = Part::new();
+        let c = Part::new();
+        let lone = Part::new();
+        for part in [&a, &b, &lone] {
+            part.set_parent(Some(workspace.instance())).unwrap();
+        }
+        c.set_parent(Some(a.instance())).unwrap();
+        let weld = Weld::new();
+        weld.attach(&a, &b);
+        weld.set_parent(Some(workspace.instance())).unwrap();
+        let (parts, welds) = workspace_parts(game.instance());
+        let groups = assemblies(&parts, &welds);
+        assert_eq!(groups.len(), 2);
+        assert!(groups.iter().any(|group| group.len() == 3));
+    }
+
+    #[test]
+    fn unanchored_parts_fall_and_land_on_anchored_parts() {
+        use bevy::time::TimeUpdateStrategy;
+        use std::time::Duration;
+
+        let game = DataModel::new(None);
+        let workspace = game.workspace().unwrap();
+        let floor = Part::new();
+        floor.set_size(Vector3::new(64.0, 2.0, 64.0));
+        floor.set_position(Vector3::new(0.0, -1.0, 0.0));
+        floor.set_anchored(true);
+        floor.set_parent(Some(workspace.instance())).unwrap();
+        let crate_part = Part::new();
+        crate_part.set_size(Vector3::new(2.0, 2.0, 2.0));
+        crate_part.set_position(Vector3::new(0.0, 20.0, 0.0));
+        crate_part.set_parent(Some(workspace.instance())).unwrap();
+        let rider = Part::new();
+        rider.set_size(Vector3::new(1.0, 1.0, 1.0));
+        rider.set_position(Vector3::new(0.0, 21.5, 0.0));
+        rider.set_parent(Some(crate_part.instance())).unwrap();
+        let rocket = Part::new();
+        rocket.set_size(Vector3::new(1.0, 1.0, 1.0));
+        rocket.set_position(Vector3::new(20.0, 0.5, 0.0));
+        rocket.set_parent(Some(workspace.instance())).unwrap();
+        let ball = Part::new();
+        ball.set_size(Vector3::new(1.0, 1.0, 1.0));
+        ball.set_position(Vector3::new(-20.0, 0.5, 0.0));
+        ball.set_parent(Some(workspace.instance())).unwrap();
+        let service = crate::instance::game::get_service(game.instance(), "PhysicsService").unwrap_or_else(|| {
+            let service = Instance::new_of(&crate::instance::collision::PHYSICS_SERVICE);
+            service.attach_unchecked(game.instance());
+            service
+        });
+        service.update_state(|groups: &mut crate::instance::collision::CollisionGroups| {
+            groups.register("Ghosts").unwrap();
+            groups.register("Floor").unwrap();
+            groups.set_collidable("Ghosts", "Floor", false).unwrap();
+        });
+        floor.instance().set_property("CollisionGroup", crate::instance::Variant::String(String::from("Floor"))).unwrap();
+        let ghost = Part::new();
+        ghost.set_size(Vector3::new(2.0, 2.0, 2.0));
+        ghost.set_position(Vector3::new(10.0, 20.0, 10.0));
+        ghost.instance().set_property("CollisionGroup", crate::instance::Variant::String(String::from("Ghosts"))).unwrap();
+        ghost.set_parent(Some(workspace.instance())).unwrap();
+
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            TransformPlugin,
+            bevy::asset::AssetPlugin::default(),
+        ))
+            .init_asset::<Mesh>()
+            .add_plugins(ShadePhysicsPlugin)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 60.0)))
+            .insert_resource(SimulationSettings { enabled: true })
+            .insert_resource(ActiveGame(Some(game.instance().clone())))
+            .add_systems(Update, (pull_from_physics, dispatch_touches, push_to_physics, sync_assemblies).chain());
+        let touches = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = touches.clone();
+        let _binding = touch_signal(crate_part.instance(), "Touched").unwrap().bind_native(None, move |args| {
+            if matches!(args.first(), Some(crate::instance::Variant::Instance(Some(_)))) {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        app.finish();
+        app.cleanup();
+        let body_of = |app: &mut App, part: &Part| {
+            let world = app.world_mut();
+            let mut query = world.query::<(Entity, &AssemblyBody)>();
+            query.iter(world).find(|(_, body)| body.root.ptr_id() == part.ptr_id()).map(|(entity, _)| entity)
+        };
+        let mut before = None;
+        for frame in 0..240 {
+            if frame == 2 {
+                let mass = rocket.size().x * rocket.size().y * rocket.size().z;
+                rocket.set_force(Vector3::new(0.0, DEFAULT_GRAVITY * mass * 2.0, 0.0));
+                ball.apply_impulse(Vector3::new(0.0, 0.0, -30.0));
+            }
+            if frame == 100 {
+                before = body_of(&mut app, &crate_part);
+                let newcomer = Part::new();
+                newcomer.set_position(Vector3::new(-10.0, 5.0, -10.0));
+                newcomer.set_parent(Some(workspace.instance())).unwrap();
+            }
+            if frame == 104 {
+                assert!(before.is_some() && body_of(&mut app, &crate_part) == before, "adding a part keeps the other bodies");
+            }
+            app.update();
+        }
+        assert!(rocket.position().y > 10.0, "a constant upward force beats gravity, got {}", rocket.position());
+        assert!(ball.position().z < -2.0, "an impulse launches the part, got {}", ball.position());
+        let landed = crate_part.position();
+        assert!((landed.y - 1.0).abs() < 0.2, "crate rests on the floor, got {landed}");
+        assert!((rider.position().y - landed.y - 1.5).abs() < 0.05, "children move with their parent part");
+        assert_eq!(floor.position(), Vector3::new(0.0, -1.0, 0.0));
+        assert!(ghost.position().y < -10.0, "a group that ignores the floor falls through it, got {}", ghost.position());
+        assert!(touches.load(std::sync::atomic::Ordering::SeqCst) >= 1, "landing on the floor fires Touched");
+    }
+
+    #[test]
+    fn wind_pushes_physics_objects_and_bounciness_applies() {
+        use bevy::time::TimeUpdateStrategy;
+        use std::time::Duration;
+
+        let game = DataModel::new(None);
+        let workspace = game.workspace().unwrap();
+        let floor = Part::new();
+        floor.set_size(Vector3::new(400.0, 2.0, 400.0));
+        floor.set_position(Vector3::new(0.0, -1.0, 0.0));
+        floor.set_anchored(true);
+        floor.set_parent(Some(workspace.instance())).unwrap();
+        let leaf = Part::new();
+        leaf.set_size(Vector3::new(2.0, 2.0, 2.0));
+        leaf.set_position(Vector3::new(0.0, 1.0, 0.0));
+        leaf.set_parent(Some(workspace.instance())).unwrap();
+        let object = Instance::new_of(&crate::instance::physics_object::PHYSICS_OBJECT);
+        object.update_state(|state: &mut crate::instance::physics_object::PhysicsObjectState| {
+            state.friction = 0.1;
+            state.wind_influence = 3.0;
+        });
+        object.set_parent(Some(leaf.instance())).unwrap();
+        let rock = Part::new();
+        rock.set_size(Vector3::new(2.0, 2.0, 2.0));
+        rock.set_position(Vector3::new(0.0, 1.0, 40.0));
+        rock.set_parent(Some(workspace.instance())).unwrap();
+        workspace.instance().set_property("Wind", crate::instance::Variant::Vector3(Vector3::new(60.0, 0.0, 0.0))).unwrap();
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TransformPlugin, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .add_plugins(ShadePhysicsPlugin)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 60.0)))
+            .insert_resource(SimulationSettings { enabled: true })
+            .insert_resource(ActiveGame(Some(game.instance().clone())))
+            .add_systems(Update, (pull_from_physics, dispatch_touches, push_to_physics, sync_assemblies).chain());
+        app.finish();
+        app.cleanup();
+        for _ in 0..120 {
+            app.update();
+        }
+        assert!(leaf.position().x > 3.0, "wind pushes a part with a PhysicsObject, got {}", leaf.position());
+        assert!(rock.position().x.abs() < 0.2, "wind ignores parts without one, got {}", rock.position());
+    }
+
+    #[test]
+    fn physics_objects_float_on_voxel_water() {
+        use bevy::time::TimeUpdateStrategy;
+        use std::time::Duration;
+
+        let game = DataModel::new(None);
+        let workspace = game.workspace().unwrap();
+        let service = game.instance().find_first_child_of_class("VoxelService").unwrap();
+        let field = service.with_state(|state: &crate::instance::voxel::VoxelServiceState| state.field.clone()).unwrap();
+        {
+            let mut field = field.write();
+            let water = field.palette_index(crate::voxel::field::PaletteEntry { water: true, can_collide: false, ..Default::default() });
+            field.union(Vec3::new(-20.0, -10.0, -20.0), Vec3::new(20.0, 0.0, 20.0), 0.0, |point| {
+                let q = (point - Vec3::new(0.0, -5.0, 0.0)).abs() - Vec3::new(20.0, 5.0, 20.0);
+                Some((q.max(Vec3::ZERO).length() + q.max_element().min(0.0), water))
+            }).unwrap();
+        }
+        let floor = Part::new();
+        floor.set_size(Vector3::new(60.0, 2.0, 60.0));
+        floor.set_position(Vector3::new(0.0, -12.0, 0.0));
+        floor.set_anchored(true);
+        floor.set_parent(Some(workspace.instance())).unwrap();
+        let boat = Part::new();
+        boat.set_size(Vector3::new(4.0, 2.0, 4.0));
+        boat.set_position(Vector3::new(0.0, 6.0, 0.0));
+        boat.set_parent(Some(workspace.instance())).unwrap();
+        let object = Instance::new_of(&crate::instance::physics_object::PHYSICS_OBJECT);
+        object.set_parent(Some(boat.instance())).unwrap();
+        let stone = Part::new();
+        stone.set_size(Vector3::new(2.0, 2.0, 2.0));
+        stone.set_position(Vector3::new(8.0, 6.0, 0.0));
+        stone.set_parent(Some(workspace.instance())).unwrap();
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TransformPlugin, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .add_plugins(ShadePhysicsPlugin)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 60.0)))
+            .insert_resource(SimulationSettings { enabled: true })
+            .insert_resource(ActiveGame(Some(game.instance().clone())))
+            .add_systems(Update, (pull_from_physics, dispatch_touches, push_to_physics, sync_assemblies).chain());
+        app.finish();
+        app.cleanup();
+        let mut trace = Vec::new();
+        for frame in 0..300 {
+            app.update();
+            if frame % 30 == 0 {
+                trace.push((boat.position().y * 100.0).round() / 100.0);
+            }
+        }
+        let floating = boat.position().y;
+        eprintln!("boat heights {trace:?}");
+        assert!(floating > -1.5 && floating < 1.0, "the boat floats at the surface, got {floating}");
+        assert!(object.with_state(|state: &crate::instance::physics_object::PhysicsObjectState| state.in_water).unwrap());
+        assert!(stone.position().y < -9.0, "a part without a PhysicsObject sinks, got {}", stone.position());
+        assert!(crate::voxel::foam::pending() > 0, "a floating part stamps foam");
+    }
+}

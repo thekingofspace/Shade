@@ -161,8 +161,14 @@ pub fn apply_window_look(
 static CENTER_WINDOW: AtomicBool = AtomicBool::new(false);
 static SCREEN_SIZE: parking_lot::RwLock<Vec2> = parking_lot::RwLock::new(Vec2::ZERO);
 
+static REFRESH_RATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 pub fn screen_size() -> Vec2 {
     *SCREEN_SIZE.read()
+}
+
+pub fn refresh_rate() -> f64 {
+    REFRESH_RATE.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1000.0
 }
 
 pub fn request_center_window() {
@@ -285,6 +291,7 @@ pub fn apply_window_settings(
         if *SCREEN_SIZE.read() != size {
             *SCREEN_SIZE.write() = size;
         }
+        REFRESH_RATE.store(monitor.refresh_rate_millihertz.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
     }
     if !control.window {
         return;

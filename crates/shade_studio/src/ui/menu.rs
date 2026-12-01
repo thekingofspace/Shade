@@ -11,7 +11,7 @@ use crate::state::{RibbonTab, StudioState};
 const RIBBON_BUTTON: egui::Vec2 = egui::vec2(74.0, 60.0);
 const RIBBON_BODY_HEIGHT: f32 = 74.0;
 
-pub fn menu_bar(ui: &mut egui::Ui, state: &StudioState, settings: &StudioSettings, actions: &mut Vec<Action>) {
+pub fn menu_bar(ui: &mut egui::Ui, state: &StudioState, settings: &StudioSettings, updates: &mut crate::updates::Updates, actions: &mut Vec<Action>) {
     egui::MenuBar::new().ui(ui, |ui| {
         ui.menu_button("File", |ui| {
             let item = |ui: &mut egui::Ui, actions: &mut Vec<Action>, label: &str, shortcut: &str, action: fn() -> Action| {
@@ -111,7 +111,10 @@ pub fn menu_bar(ui: &mut egui::Ui, state: &StudioState, settings: &StudioSetting
                 actions.push(Action::About);
                 ui.close();
             }
+            ui.separator();
+            updates.menu_items(ui);
         });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| updates.indicator(ui));
     });
 }
 

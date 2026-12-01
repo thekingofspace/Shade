@@ -55,10 +55,12 @@ Every service class has a scope that decides which tree it lives in:
 
 | Scope | Lives in | Services |
 | --- | --- | --- |
-| Client | every scene | Workspace, FileStorage, RenderedStorage, GameUI, GameScriptService, LightingService, SoundService, UserInputService (hidden), PhysicsService (hidden), TweenService (hidden) |
+| Client | every scene | Workspace, FileStorage, GameStorage, RenderedStorage, GameUI, GameScriptService, LightingService, SoundService, UserInputService (hidden), PhysicsService (hidden), TweenService (hidden) |
 | Both | every scene and the server | AssetService, DataStoreService, DebrisService, EnvironmentService, MemoryService, NetworkingService, RunService, SceneService (all hidden) |
 | Shared | the Shared tree | GameModuleService |
-| Server | the Server tree | ServerScriptService |
+| Server | the Server tree | ServerScriptService, BuildService (hidden) |
+
+The server has no storage services: it holds code and data, not instances to copy.
 | Studio | Studio only | SelectionService and PluginGUI, for [Studio plugins](plugins.md) |
 
 When a tree is loaded, services from the wrong scope are dropped and missing ones are created.
@@ -150,12 +152,13 @@ Audio mixing runs on a rodio background thread.
 - Sounds inside SoundService play flat. Sounds inside a BasePart are 3D: they roll off with distance and pan relative to the camera.
 - Sound graphs (`.shadsg`) are node graphs compiled to a per-sample plan. A `WiredSound` plays one. Scripts can play graphs and set their Parameter nodes, but cannot build them.
 - `SoundService.SoundDampeningMode` applies an acoustic preset, such as Cave or Underwater, to every game sound.
+- `SoundService.SoundOcclusion` muffles 3D sounds behind parts. Rays from the camera find the blocking parts, whose dampening comes from `SoundBehaviour` instances, `SoundService` methods or a default.
 
 See [Sound](api/sound.md).
 
 ## Animation
 
-Animations are `.shadanim` JSON files. `Animator:LoadAnimation` returns an `AnimationTrack`. Rigs are built from `Bone` instances: a Bone's `CFrame` is its offset from its parent part or Bone, and `Transform` is the animated pose. Studio has an [animation editor](studio.md#animation-editor). See [Animation](api/animation.md).
+Animations are `.shadanim` JSON files or clips inside FBX files (see [FBX animations](api/animation.md#fbx-animations)). `Animator:LoadAnimation` returns an `AnimationTrack`. Rigs are built from `Bone` instances: a Bone's `CFrame` is its offset from its parent part or Bone, and `Transform` is the animated pose. Studio has an [animation editor](studio.md#animation-editor). See [Animation](api/animation.md).
 
 ## Scenes and scene switching
 
@@ -178,12 +181,24 @@ Each scene is its own file. `project.shade` names the start scene, which the pla
 `assets/` is the root of the virtual file system (VFS).
 
 - Asset properties, such as a texture or a mesh, store a path relative to `assets/`. In Studio you set them with a pick from the Assets panel. Scripts must assign them through `AssetService:GetAsset`.
-- FileStorage shows the folder to scripts. Folders become `FileDirectory` instances, `.shademodel` files become models, `.fbx` files become imported models, and other files become `FileAsset` instances.
-- FileStorage contents are never kept in memory at run time. Every lookup reads the disk (or the pack).
+- FileStorage is an instance tree whose contents stay on disk. Its children are saved as `assets/<Name>.shademodel`, nothing in it is loaded, and every access reads the instance from disk (or the pack) again: slower than GameStorage, but it costs no memory. Assets used by those instances load only when a copy is drawn or played.
+- A FileStorage lookup can also reach other files in `assets/`: folders become `FileDirectory` instances, `.fbx` files become imported models, and other files become `FileAsset` instances.
 - Assets loaded from files are cached weakly: they stay loaded while something uses them.
 - In compiled builds, every engine read goes through the encrypted `data.shadepak`.
 
 See [Project files](project-files.md#assets) for the supported file types.
+
+## Memory and asset residency
+
+Shade frees what nothing uses instead of keeping a cache forever:
+
+- An instance is freed when nothing refers to it any more. `Destroy` disconnects its signals and releases its runtime state (sound voices, animation tracks, collision signals, editable mesh data) at once. An instance taken out with `Parent = nil` keeps its connections, so a connected function that mentions it keeps it alive until the script runtime ends.
+- [ShadeGC](api/globals.md#shadegc) makes Luau collect dropped instances promptly. Detaching, destroying, unparented `Instance.new` and `Clone` results, FileStorage reads, destroyed scripts and scene switches queue the affected instances; while any are queued, each runtime runs a little incremental garbage collection per frame (one full collection for large batches), then freed memory is handed back to the system. It never frees anything that is still reachable.
+- Signals tied to one instance (Touched, sound and GUI input events, CollectionService events of a game) live on that instance and are freed with it. Handlers of a script runtime that has ended are dropped the next time their signal is fired or bound.
+- Assets stay loaded while something drawn, something inside [RenderedStorage](api/services/RenderedStorage.md) or something preloaded uses them, and are freed after a short grace period otherwise. See [What stays in memory](api/services/RenderedStorage.md#what-stays-in-memory).
+- The player and the server keep only the last 200 output lines. Studio keeps up to 5000 lines or 32 MB, and its undo history up to 200 steps or about 192 MB of deleted instances and script text.
+
+The [heap](api/globals.md#heap) global reports memory and live instance counts per class and can force a collection.
 
 ## Networking
 

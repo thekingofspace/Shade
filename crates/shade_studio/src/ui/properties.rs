@@ -1,6 +1,6 @@
 use bevy_egui::egui;
 use shade_core::datatypes::{CFrame, Vector3};
-use shade_core::instance::{AssetFilter, Instance, PropertyDescriptor, PropertyKind, Variant};
+use shade_core::instance::{AssetFilter, ClassExt, Instance, PropertyDescriptor, PropertyKind, Variant};
 use shade_core::shading::parameters::{self, ParameterKind, ShaderParameter};
 
 use super::Action;
@@ -25,6 +25,7 @@ pub fn properties_panel(ui: &mut egui::Ui, state: &StudioState, actions: &mut Ve
             .class()
             .all_properties()
             .into_iter()
+            .filter(|property| instance.class().property_shown(&instance, property.name))
             .filter_map(|property| match property.name {
                 "Behaviour" | "Awake" if is_script => None,
                 "DenyExternalEditing" if is_script => Some(("Expose", property)),
@@ -679,7 +680,11 @@ fn shader_section(ui: &mut egui::Ui, state: &StudioState, instance: &Instance, a
                 let current = overrides.get(name).cloned();
                 ui.horizontal(|ui| {
                     let label = if current.is_some() { egui::RichText::new(name).strong() } else { egui::RichText::new(name) };
-                    let hint = if default.is_empty() { String::from("Texture, no default image") } else { format!("Texture\nDefault: {default}") };
+                    let hint = if default.is_empty() {
+                        format!("Image parameter, slot {slot}\nNo default image: samples white until set")
+                    } else {
+                        format!("Image parameter, slot {slot}\nDefault: {default}")
+                    };
                     ui.label(label).on_hover_text(hint);
                 });
                 shader_texture_picker(ui, state, instance, name, current.as_deref(), &default, actions);
@@ -729,7 +734,7 @@ fn shader_texture_picker(ui: &mut egui::Ui, state: &StudioState, instance: &Inst
         (true, _) => String::from("Click an asset…"),
         (false, true) => String::from("None"),
         (false, false) => {
-            let file = shown.rsplit('/').next().unwrap_or(shown).to_string();
+            let file = if shown.starts_with(shade_core::editable::image::PREFIX) { String::from("EditableImage") } else { shown.rsplit('/').next().unwrap_or(shown).to_string() };
             if current.is_some() { file } else { format!("{file} (default)") }
         }
     };

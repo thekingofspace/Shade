@@ -314,7 +314,7 @@ fn build(seeds: &[BladeSeed], palettes: &[u8], geometry: Geometry, lod: u32) -> 
 fn benders(game: &Instance, camera: Vec3, reach: f32) -> [Vec4; BENDERS] {
     let mut found: Vec<(f32, Vec4)> = Vec::new();
     if let Some(workspace) = game.find_first_child_of_class("Workspace") {
-        for part in workspace.descendants().iter().filter_map(BasePart::cast) {
+        for part in workspace.cached_matching("parts", |instance| instance.is_a("BasePart")).iter().filter_map(BasePart::cast) {
             let (position, size, transparency) = part.read(|state: &BasePartState| (state.cframe.position().to_vec3(), state.size.to_vec3(), state.transparency));
             let radius = size.max_element() * 0.5;
             if radius > MAX_BENDER_SIZE || transparency >= 1.0 {
@@ -449,10 +449,11 @@ pub fn render_blades(
         match (shadable, compiled, root.as_deref()) {
             (Some(shadable), Some(compiled), Some(root)) => {
                 let tint = shadable.color.to_bevy().to_linear();
+                let images = super::parts::shader_textures(&compiled, Some(&shadable.textures), &mut textures, root);
                 let desired = BladeShadMaterial {
                     uniform: super::shad::ShadUniform {
                         color: Vec4::new(color.red * tint.red, color.green * tint.green, color.blue * tint.blue, 1.0 - shadable.transparency),
-                        surface: Vec4::new(0.85, 0.0, 0.0, 0.0),
+                        surface: Vec4::new(0.85, 0.0, 0.0, super::parts::texture_mask(&images)),
                         emissive: Vec4::ZERO,
                         params: super::parts::shader_parameters(&compiled, Some(&shadable.parameters)),
                     },
@@ -465,7 +466,7 @@ pub fn render_blades(
                     shader: compiled.id,
                     alpha_mode: if shadable.transparency > 0.0 || compiled.transparent { AlphaMode::Blend } else { AlphaMode::Opaque },
                 };
-                let [texture_0, texture_1, texture_2, texture_3] = super::parts::shader_textures(&compiled, Some(&shadable.textures), &mut textures, root);
+                let [texture_0, texture_1, texture_2, texture_3] = images;
                 let desired = BladeShadMaterial { texture_0, texture_1, texture_2, texture_3, ..desired };
                 let handle = renderer.shaded.entry(*key).or_insert_with(|| shaded_materials.add(desired.clone())).clone();
                 let changed = shaded_materials.get(&handle).is_some_and(|existing| {

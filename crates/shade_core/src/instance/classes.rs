@@ -50,11 +50,18 @@ pub struct WorkspaceState {
     pub gravity: f32,
     pub wind: crate::datatypes::Vector3,
     pub default_camera_type: CameraType,
+    pub rays: crate::raycast::RayCacheSlot,
 }
 
 impl Default for WorkspaceState {
     fn default() -> Self {
-        Self { current_camera: WeakInstance::new(), gravity: DEFAULT_GRAVITY, wind: crate::datatypes::Vector3::ZERO, default_camera_type: CameraType::Freecam }
+        Self {
+            current_camera: WeakInstance::new(),
+            gravity: DEFAULT_GRAVITY,
+            wind: crate::datatypes::Vector3::ZERO,
+            default_camera_type: CameraType::Freecam,
+            rays: crate::raycast::RayCacheSlot::default(),
+        }
     }
 }
 
@@ -457,6 +464,15 @@ pub static RENDERED_STORAGE: ClassDescriptor = ClassDescriptor {
     new_state: no_state,
 };
 
+pub static GAME_STORAGE: ClassDescriptor = ClassDescriptor {
+    name: "GameStorage",
+    superclass: Some(&SERVICE_INSTANCE),
+    is_abstract: false,
+    meta: meta("📦").scope(ServiceScope::Client),
+    properties: &[],
+    new_state: no_state,
+};
+
 pub static GAME_UI: ClassDescriptor = ClassDescriptor {
     name: "GameUI",
     superclass: Some(&SERVICE_INSTANCE),
@@ -537,7 +553,7 @@ pub static SOUND_SERVICE: ClassDescriptor = ClassDescriptor {
     name: "SoundService",
     superclass: Some(&SERVICE_INSTANCE),
     is_abstract: false,
-    meta: meta("🔊"),
+    meta: meta("🔊").toggles(&[("SoundOcclusion", &super::sound::OCCLUSION_TUNING)]),
     properties: &super::sound::SOUND_SERVICE_PROPERTIES,
     new_state: || Box::new(super::sound::SoundServiceState::default()),
 };
@@ -803,7 +819,7 @@ pub static BUILD_SERVICE: ClassDescriptor = ClassDescriptor {
     name: "BuildService",
     superclass: Some(&SERVICE_INSTANCE),
     is_abstract: false,
-    meta: meta("🔌").scope(ServiceScope::Both).hidden(),
+    meta: meta("🔌").scope(ServiceScope::Server).hidden(),
     properties: &[],
     new_state: no_state,
 };
@@ -1096,13 +1112,14 @@ pub static FILE_ASSET: ClassDescriptor = ClassDescriptor {
     new_state: || Box::new(FileAssetState::default()),
 };
 
-pub static CORE_CLASSES: [&ClassDescriptor; 43] = [
+pub static CORE_CLASSES: [&ClassDescriptor; 44] = [
     &BASE_INSTANCE,
     &SERVICE_INSTANCE,
     &DATA_MODEL,
     &WORKSPACE,
     &FILE_STORAGE,
     &RENDERED_STORAGE,
+    &GAME_STORAGE,
     &GAME_UI,
     &GAME_SCRIPT_SERVICE,
     &GAME_MODULE_SERVICE,
@@ -1158,6 +1175,7 @@ pub fn all_classes() -> Vec<&'static ClassDescriptor> {
         .chain(super::voxel::VOXEL_CLASSES.iter())
         .chain(super::physics_object::PHYSICS_OBJECT_CLASSES.iter())
         .chain(super::editable::EDITABLE_CLASSES.iter())
+        .chain(super::nanite::NANITE_CLASSES.iter())
         .copied()
         .collect()
 }

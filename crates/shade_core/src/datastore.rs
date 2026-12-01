@@ -1,6 +1,4 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
@@ -47,7 +45,9 @@ pub struct Store {
     pub scope: String,
 }
 
-static LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+const LOCK_STRIPES: usize = 64;
+
+static LOCKS: [Mutex<()>; LOCK_STRIPES] = [const { Mutex::new(()) }; LOCK_STRIPES];
 
 fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_millis() as i64).unwrap_or_default()
@@ -94,8 +94,11 @@ impl Store {
         self.kind == ORDERED
     }
 
-    fn lock(&self, key: &str) -> Arc<Mutex<()>> {
-        LOCKS.lock().entry(self.file(key)).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
+    fn lock(&self, key: &str) -> &'static Mutex<()> {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.file(key).hash(&mut hasher);
+        &LOCKS[hasher.finish() as usize % LOCK_STRIPES]
     }
 
     fn load(&self, key: &str) -> Result<Option<Record>, String> {
