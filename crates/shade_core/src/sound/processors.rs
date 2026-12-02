@@ -74,7 +74,7 @@ pub enum Processor {
     Pure(Pure),
     Oscillator { waveform: usize, phase: f32, sync: Edge },
     Noise { color: usize, rng: [Rng; 2], pink: [[f32; 3]; 2], brown: [f32; 2] },
-    Sample { pcm: Option<Arc<Pcm>>, looped: bool, cursor: f64, playing: bool, trigger: Edge, stop: Edge },
+    Sample { pcm: Option<Arc<Pcm>>, looped: bool, cursor: f64, playing: bool, trigger: Edge, stop: Edge, pending: VecDeque<f64> },
     Fm { carrier: f32, modulator: f32, previous: f32 },
     Supersaw { phases: [f32; 7], gains: [[f32; 2]; 7], spread: f32 },
     Pluck { buffer: Vec<f32>, length: usize, index: usize, trigger: Edge, rng: Rng },
@@ -254,7 +254,7 @@ pub fn build(name: &str, setup: &NodeSetup, rate: f32) -> Processor {
     match name {
         "Oscillator" => Processor::Oscillator { waveform: setup.choice, phase: 0.0, sync: Edge::default() },
         "Noise" => Processor::Noise { color: setup.choice, rng: [Rng::new(seed()), Rng::new(seed())], pink: [[0.0; 3]; 2], brown: [0.0; 2] },
-        "Sample" => Processor::Sample { pcm: setup.pcm.clone(), looped: setup.toggle, cursor: 0.0, playing: false, trigger: Edge::default(), stop: Edge::default() },
+        "Sample" => Processor::Sample { pcm: setup.pcm.clone(), looped: setup.toggle, cursor: 0.0, playing: false, trigger: Edge::default(), stop: Edge::default(), pending: VecDeque::new() },
         "FMOscillator" => Processor::Fm { carrier: 0.0, modulator: 0.0, previous: 0.0 },
         "Supersaw" => {
             let mut rng = Rng::new(seed());
@@ -453,12 +453,25 @@ impl Processor {
                 }
                 o[0] = frame;
             }
-            Processor::Sample { pcm, looped, cursor, playing, trigger, stop } => {
+            Processor::Sample { pcm, looped, cursor, playing, trigger, stop, pending } => {
                 o[1] = [0.0; 2];
                 let speed = v(1);
-                let rising = trigger.rising(v(0));
                 if stop.rising(v(4)) {
                     *playing = false;
+                    pending.clear();
+                }
+                let mut rising = false;
+                if trigger.rising(v(0)) {
+                    let delay = v(5).max(0.0) as f64;
+                    if delay <= 0.0 {
+                        rising = true;
+                    } else if pending.len() < MAX_PENDING_TRIGGERS {
+                        pending.push_back(ctx.time + delay);
+                    }
+                }
+                while pending.front().is_some_and(|due| *due <= ctx.time) {
+                    pending.pop_front();
+                    rising = true;
                 }
                 let Some(pcm) = pcm.as_ref().filter(|pcm| pcm.frames > 0) else {
                     o[0] = [0.0; 2];

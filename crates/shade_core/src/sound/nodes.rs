@@ -148,8 +148,15 @@ pub static NODES: &[NodeSpec] = &[
     node(
         "Sample",
         "Sources",
-        "Plays an audio file. A Trigger of 1 starts it immediately; wire a trigger in to start it later. Stop cuts it off; negative Speed plays in reverse. Started pulses when it begins, Ended when it finishes.",
-        &[trigger("Trigger", 1.0), control("Speed", 1.0, -8.0, 8.0), control("Start", 0.0, 0.0, 3600.0), control("Volume", 1.0, 0.0, 4.0), trigger("Stop", 0.0)],
+        "Plays an audio file. A Trigger of 1 starts it immediately; wire a trigger in to start it later. Delay waits that many seconds after each Trigger before starting. Stop cuts it off and cancels delayed starts; negative Speed plays in reverse. Started pulses when it begins, Ended when it finishes.",
+        &[
+            trigger("Trigger", 1.0),
+            control("Speed", 1.0, -8.0, 8.0),
+            control("Start", 0.0, 0.0, 3600.0),
+            control("Volume", 1.0, 0.0, 4.0),
+            trigger("Stop", 0.0),
+            control("Delay", 0.0, 0.0, 600.0),
+        ],
         &[out_audio("Audio"), out_trigger("Ended"), out_control("Position"), out_trigger("Started")],
         &[FieldSpec { name: "File", kind: FieldKind::Audio }, toggle("Loop", false)],
     ),
@@ -316,7 +323,7 @@ pub static NODES: &[NodeSpec] = &[
         &[out_control("Level")],
         &[],
     ),
-    node("Start", "Triggers", "Pulses once when the sound starts. Wire it into several nodes to kick things off together.", &[], &[out_trigger("Trigger")], &[]),
+    node("Start", "Triggers", "Pulses once when the sound starts. Send it through a Splitter to kick off several nodes together.", &[], &[out_trigger("Trigger")], &[]),
     node(
         "Wait",
         "Triggers",

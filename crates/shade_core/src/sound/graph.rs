@@ -517,6 +517,35 @@ mod tests {
     }
 
     #[test]
+    fn sample_delay_starts_it_later() {
+        let rate = 1000.0;
+        let pcm = |frames: usize| Arc::new(Pcm { samples: vec![0.25; frames * 2], frames, sample_rate: rate as u32 });
+        let mut graph = SoundGraph { format: SOUND_GRAPH_FORMAT, ..SoundGraph::default() };
+        let first = graph.add_node("Sample", [0.0, 0.0]);
+        graph.set_value(first, "File", NodeValue::Text(String::from("a.wav")));
+        let second = graph.add_node("Sample", [0.0, 0.0]);
+        graph.set_value(second, "File", NodeValue::Text(String::from("b.wav")));
+        graph.set_value(second, "Delay", NodeValue::Number(2.0));
+        let event = graph.add_node("Event", [0.0, 0.0]);
+        graph.set_value(event, "Name", NodeValue::Text(String::from("B")));
+        graph.connect(second, "Started", event, "Trigger");
+        let join = graph.add_node("Join", [0.0, 0.0]);
+        graph.connect(first, "Audio", join, "In1");
+        graph.connect(second, "Audio", join, "In2");
+        let output = graph.add_node("Output", [0.0, 0.0]);
+        graph.connect(join, "Audio", output, "Audio");
+        let compiled = Arc::new(compile(&graph).expect("compiles"));
+        let samples = HashMap::from([(String::from("a.wav"), pcm(1000)), (String::from("b.wav"), pcm(1000))]);
+        let mut player = GraphPlayer::new(compiled, rate, &samples);
+        let levels: Vec<f32> = (0..3500).map(|_| player.next_frame()[0]).collect();
+        assert!((levels[500] - 0.25).abs() < 1e-4, "A plays at once: {}", levels[500]);
+        assert!(levels[1500].abs() < 1e-4, "silence between A and B: {}", levels[1500]);
+        assert!(levels[1990].abs() < 1e-4, "B has not started yet: {}", levels[1990]);
+        assert!((levels[2500] - 0.25).abs() < 1e-4, "B starts two seconds in: {}", levels[2500]);
+        assert!(levels[3200].abs() < 1e-4, "B finished: {}", levels[3200]);
+    }
+
+    #[test]
     fn cycles_are_rejected_and_parameters_are_listed() {
         let mut graph = SoundGraph::new();
         let a = graph.add_node("Add", [0.0, 0.0]);

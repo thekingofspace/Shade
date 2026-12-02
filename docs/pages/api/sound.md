@@ -486,7 +486,8 @@ Nodes come in these groups: Sources (oscillators, noise, samples, pluck), Drums,
 - A graph can't feed back into itself.
 - The `Output` node is what plays. Several `Output` nodes add together.
 - The `Start` node pulses once when the sound starts. A trigger input left at a constant 1 also fires once at the start.
-- A `Sample` node plays an audio file from the assets folder.
+- A `Sample` node plays an audio file from the assets folder. Its `Delay` input waits that many seconds after each trigger before it starts, and its `Started` and `Ended` outputs pulse when it begins and finishes.
+- To play one sound and then another a few seconds later, give the second `Sample` a `Delay`, or wire the first one's `Started` (or `Ended`) through a `Wait` node into the second one's `Trigger`. `Wait` passes each trigger on after `Seconds`, so Waits can be chained.
 
 These nodes connect a graph to scripts:
 
