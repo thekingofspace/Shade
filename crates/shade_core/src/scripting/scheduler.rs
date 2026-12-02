@@ -14,6 +14,7 @@ use super::convert::variants_to_multi;
 use crate::instance::Variant;
 use crate::output::OutputSink;
 
+const INTERRUPT_SAMPLE: u32 = 256;
 const MAX_DEFER_ROUNDS: usize = 64;
 const OWNERS_KEY: &str = "shade.threadOwners";
 pub const DEFAULT_EXECUTION_BUDGET: Duration = Duration::from_secs(10);
@@ -210,6 +211,7 @@ struct SchedulerInner {
     resume_depth: AtomicUsize,
     flushing: AtomicBool,
     resume_started_nanos: AtomicU64,
+    interrupt_ticks: std::sync::atomic::AtomicU32,
     execution_budget_nanos: AtomicU64,
     owners: OnceLock<Table>,
     epochs: Epochs,
@@ -231,6 +233,7 @@ impl Scheduler {
             resume_depth: AtomicUsize::new(0),
             flushing: AtomicBool::new(false),
             resume_started_nanos: AtomicU64::new(0),
+            interrupt_ticks: std::sync::atomic::AtomicU32::new(0),
             execution_budget_nanos: AtomicU64::new(DEFAULT_EXECUTION_BUDGET.as_nanos() as u64),
             owners: OnceLock::new(),
             epochs: Epochs::default(),
@@ -293,8 +296,11 @@ impl Scheduler {
 
     pub fn interrupt(&self) -> mlua::Result<VmState> {
         let started = self.0.resume_started_nanos.load(Ordering::Relaxed);
+        if started == 0 || self.0.interrupt_ticks.fetch_add(1, Ordering::Relaxed) % INTERRUPT_SAMPLE != 0 {
+            return Ok(VmState::Continue);
+        }
         let budget = self.0.execution_budget_nanos.load(Ordering::Relaxed);
-        if started != 0 && self.now_nanos().saturating_sub(started) > budget {
+        if self.now_nanos().saturating_sub(started) > budget {
             return Err(Error::runtime("Script timeout: exhausted allowed execution time"));
         }
         Ok(VmState::Continue)

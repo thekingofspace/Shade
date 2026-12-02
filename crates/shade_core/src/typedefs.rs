@@ -5,6 +5,7 @@ use crate::enums::registry;
 use crate::instance::{ClassDescriptor, PropertyKind, class_registry, creatable_classes, service_classes};
 
 pub const TYPES_FILE: &str = "types.d.luau";
+pub const DISTINCT_ITEM_ENUMS: &[&str] = &["Allocation"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeSection {
@@ -101,14 +102,25 @@ pub fn generate() -> String {
     push_fragments(&mut out, TypeSection::Base);
     for descriptor in registry().all() {
         let _ = writeln!(out, "\ndeclare extern type Enum{} extends EnumItem with end", descriptor.name);
+        let distinct = DISTINCT_ITEM_ENUMS.contains(&descriptor.name);
+        if distinct {
+            for item in descriptor.items {
+                let _ = writeln!(out, "declare extern type Enum{0}_{1} extends Enum{0} with end", descriptor.name, item.name);
+            }
+        }
         let _ = writeln!(out, "declare extern type Enum{}_INTERNAL extends Enum with", descriptor.name);
         for item in descriptor.items {
-            let _ = writeln!(out, "\t{}: Enum{}", item.name, descriptor.name);
+            if distinct {
+                let _ = writeln!(out, "\t{1}: Enum{0}_{1}", descriptor.name, item.name);
+            } else {
+                let _ = writeln!(out, "\t{}: Enum{}", item.name, descriptor.name);
+            }
         }
         out.push_str("end\n");
     }
     push_fragments(&mut out, TypeSection::Declarations);
     let mut names: Vec<&str> = class_registry().all().iter().map(|class| class.name).collect();
+    names.extend(crate::custom::trait_names());
     names.sort_unstable();
     let _ = writeln!(out, "\nexport type ClassName = {}", names.iter().map(|name| format!("\"{name}\"")).collect::<Vec<_>>().join(" | "));
     out.push_str(&class_map("ServiceMap", &service_classes(|_| true)));
@@ -209,6 +221,10 @@ mod tests {
             "declare task: {",
             "declare game: DataModel",
             "function CreateStream(self, options: StreamOptions): NetworkStream",
+            "declare extern type EnumAllocation_Vector3 extends EnumAllocation with end",
+            "\tVector3: EnumAllocation_Vector3",
+            "declare Alloc: AllocLibrary & AllocConstructor",
+            "declare function Dealloc(buffer: AllocBuffer): ()",
         ] {
             assert!(definitions.contains(expected), "missing {expected:?}");
         }

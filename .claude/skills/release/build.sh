@@ -45,7 +45,8 @@ cp lsp-shade/build-windows/luau-lsp.exe "$EXTENSION/bin/server.exe"
 (cd "$EXTENSION" && npm ci && npx --yes @vscode/vsce package --allow-missing-repository -o "$OUT/luau-lsp-shade-$VERSION.vsix")
 
 tar -czf "$OUT/shade-$VERSION-linux-x64.tar.gz" -C "$OUT/linux" .
+tar --owner=0 --group=0 --numeric-owner -czf "$OUT/shade-installer-linux-x64.tar.gz" -C "$OUT" shade-installer-linux-x64
 (cd "$OUT/windows" && zip -q -r "$OUT/shade-$VERSION-windows-x64.zip" .)
-(cd "$OUT" && sha256sum "shade-$VERSION-linux-x64.tar.gz" "shade-$VERSION-windows-x64.zip" "luau-lsp-shade-$VERSION.vsix" shade-installer-linux-x64 shade-installer-windows-x64.exe > SHA256SUMS)
+(cd "$OUT" && sha256sum "shade-$VERSION-linux-x64.tar.gz" "shade-$VERSION-windows-x64.zip" "luau-lsp-shade-$VERSION.vsix" shade-installer-linux-x64 shade-installer-windows-x64.exe shade-installer-linux-x64.tar.gz > SHA256SUMS)
 
 echo "$OUT"

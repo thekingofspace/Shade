@@ -12,15 +12,17 @@ Download the installer for your system. These links always point to the latest r
 
 | System | Download |
 | --- | --- |
-| Linux | [shade-installer-linux-x64](https://github.com/thekingofspace/Shade/releases/latest/download/shade-installer-linux-x64) |
+| Linux | [shade-installer-linux-x64.tar.gz](https://github.com/thekingofspace/Shade/releases/latest/download/shade-installer-linux-x64.tar.gz) |
 | Windows | [shade-installer-windows-x64.exe](https://github.com/thekingofspace/Shade/releases/latest/download/shade-installer-windows-x64.exe) |
 
-On Linux, make it executable and run it:
+On Linux, extract the archive (in the file manager, right-click it and choose **Extract here**), then double-click `shade-installer-linux-x64`. From a terminal:
 
 ```bash
-chmod +x shade-installer-linux-x64
+tar -xzf shade-installer-linux-x64.tar.gz
 ./shade-installer-linux-x64
 ```
+
+The release also has the installer as a bare file, [shade-installer-linux-x64](https://github.com/thekingofspace/Shade/releases/latest/download/shade-installer-linux-x64). A browser download drops its executable flag, so a file manager refuses to start it (KDE calls this a security issue). Mark it executable first: right-click it, choose **Properties > Permissions** and tick **Is executable** (**Allow executing file as program** in GNOME and Plasma 6), or run `chmod +x shade-installer-linux-x64`.
 
 On Windows, run the `.exe`. It isn't signed, so SmartScreen may warn about it: choose **More info > Run anyway**.
 

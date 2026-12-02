@@ -233,6 +233,7 @@ pub enum StudioModal {
     NewExtension { name: String, error: Option<String> },
     NewClass { name: String, error: Option<String> },
     NewEnum { name: String, error: Option<String> },
+    NewTrait { name: String, error: Option<String> },
     About,
     Error(String),
     DeleteAsset(PathBuf),

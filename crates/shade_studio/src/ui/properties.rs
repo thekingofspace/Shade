@@ -99,7 +99,12 @@ fn editor(ui: &mut egui::Ui, state: &StudioState, instance: &Instance, property:
             }
         }
         (PropertyKind::Number, Variant::Number(mut number)) => {
-            if ui.add(egui::DragValue::new(&mut number).speed(0.1)).changed() {
+            let changed = match shade_core::custom::property_range(instance, property.name) {
+                Some((low, high)) if low.is_finite() && high.is_finite() => ui.add(egui::Slider::new(&mut number, low..=high)).changed(),
+                Some((low, high)) => ui.add(egui::DragValue::new(&mut number).speed(0.1).range(low..=high)).changed(),
+                None => ui.add(egui::DragValue::new(&mut number).speed(0.1)).changed(),
+            };
+            if changed {
                 set(Variant::Number(number));
             }
         }

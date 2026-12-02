@@ -1,6 +1,6 @@
 # Shade Script
 
-Shade Script is the `.class` and `.enum` files in a project: small declaration scripts that add new entries to Shade's registries (instance classes, services and enums), with their behaviour programmed in Luau. A `.class` file says what a class is (its properties, methods and events); its *unit*, a `unit.luau` next to it, implements it. A `.enum` file adds an enum.
+Shade Script is the `.class`, `.trait` and `.enum` files in a project: small declaration scripts that add new entries to Shade's registries (instance classes, services, traits and enums), with their behaviour programmed in Luau. A `.class` file says what a class is (its properties, methods and events); its *unit*, a `unit.luau` next to it, implements it. A `.trait` file declares members that many classes can share, and a `.enum` file adds an enum.
 
 What Shade Script adds is real: custom classes work with `Instance.new`, `IsA`, `ClassName`, `FindFirstChildOfClass`, `CollectionService`, `Changed`, saving, `Clone`, `GetService`, the generated types and Studio's Insert menu, Explorer and Properties panel like built-in classes do.
 
@@ -16,6 +16,9 @@ MyGame/
     Inventory.class
     Inventory/
       unit.luau
+    Damageable.trait         a trait classes can implement
+    Damageable/
+      unit.luau              default methods for the trait
     Rarity.enum              a custom enum
     Loot/                    any folder layout works
       Gem.class
@@ -25,6 +28,7 @@ MyGame/
 - `classes/<Name>.class` declares the class. The file name must match the class name.
 - `classes/<Name>/unit.luau` is the unit, next to the declaration in a folder named after the class.
 - `classes/<Name>/icon.svg` is the icon Studio shows in the Explorer, the Insert menu and the Properties header. Classes without an icon use their parent class's icon, or a package icon.
+- `classes/<Name>.trait` declares a trait, with optional default methods in `classes/<Name>/unit.luau`, see [Traits](#traits).
 - `classes/<Name>.enum` declares a custom enum, see [Enums](#enums).
 - Declarations can sit in subfolders of `classes/` (up to 8 levels deep). Class and enum names are still global, so two files can't declare the same name.
 - Extension crates can ship their own Shade Script in `extensions/<crate>/classes/`, see [Shade Script in extensions](#shade-script-in-extensions).
@@ -55,7 +59,9 @@ Each line is one declaration. A declaration whose brackets are still open contin
 | `behaviour allowed` / `behaviour denied` | Optional. Whether instances can take a [Behaviour](api/behaviours.md), see [Behaviours](#behaviours). |
 | `service` / `service client` / `service server` / `service shared` | Optional. Makes the class a [service](#services). |
 | `internal` | Optional. Only class code can create the class, see [Internal classes](#internal-classes). |
-| `property [readonly] <Name>: <Type> [= <default>]` | A saved property. See the types and defaults below. |
+| `implements <Trait>, <Trait>` | Optional, one line. Adds the traits' members to the class, see [Traits](#traits). |
+| `parents [A, B]` / `children [A, B]` / `descendants [A, B]` | Optional. Where instances may sit and what they may contain, see [Hierarchy rules](#hierarchy-rules). |
+| `property [readonly] <Name>: <Type> [= <default>] [min <n>] [max <n>]` | A saved property. See the types, defaults and [ranges](#ranges) below. |
 | `property <Name>: signal(<parameters>)` | A signal on every instance. Same as `event`. |
 | `method <Name>(<parameters>)[: <ReturnType>]` | A method the unit implements. Leave out `self`. Without a return type it returns `()`. |
 | `event <Name>(<parameters>)` | A signal on every instance. `event Name` without parameters is fine. |
@@ -90,6 +96,21 @@ Only instance properties can be `nil`, so `?` on any other type is an error.
 ### Defaults
 
 Defaults are literals: numbers (`10`, `-2.5`, `0x10`, `math.huge`), strings (`"text"`, `'text'`), `true`, `false`, `nil` (instance properties only), and the constructors `Vector3.new`, `Vector3.zero/one`, `Vector2.new`, `Color3.new`, `Color3.fromRGB`, `Color3.fromHSV`, `Color3.fromHex`, `CFrame.new`, `CFrame.identity`, `UDim.new`, `UDim2.new`, `UDim2.fromScale`, `UDim2.fromOffset`, `Rect.new`, `NumberSequence.new` and `ColorSequence.new` with literal arguments. Enum properties take `Enum.PartShape.Ball`, `"Ball"` or just `Ball`.
+
+### Ranges
+
+Number properties can have a range: `min`, `max` or both, after the type or the default.
+
+```
+property Health: number = 100 min 0 max 100
+property Speed: number max 16
+property Floor: number min -5
+```
+
+- Every write is clamped into the range: from scripts, from the class's own unit, from Studio's Properties panel and IPC, and when values load or migrate. `Changing` sees the value already clamped, and whatever it returns is clamped again.
+- A default outside the range is an error (`property Health default 150 is outside its range (min 0 max 100)`). Without a default, the property starts at `0` clamped into the range, so `min 5` starts at 5.
+- Bounds are number literals, including `math.huge` and negative numbers. `min` can't be greater than `max`.
+- Only `number` properties take a range. Studio shows a slider when both bounds are set and a clamped number box when only one is.
 
 ### Read-only properties
 
@@ -138,7 +159,34 @@ property Damage: number = 10
 
 ### Names you can't use
 
-Members can't reuse a name every Instance already has (`Name`, `Parent`, `ClassName`, `Changed`, `Destroy`, `Clone`, `FindFirstChild`, `Data`, `Expose`, …), and a class can't redeclare a property or event its parent declares. Methods may be redeclared in a subclass to change their signature. Methods can't be called `Registered`, `Constructed`, `Super`, `Changing`, `Changed`, `ChildAdded`, `ChildRemoved`, `AncestryChanged`, `AttributeChanged`, `Destroying`, `TagAdded` or `TagRemoved`, because those are fields of the class table. A class and its ancestors can have up to 256 properties in total.
+Members can't reuse a name every Instance already has (`Name`, `Parent`, `ClassName`, `Changed`, `Destroy`, `Clone`, `FindFirstChild`, `Implements`, `Data`, `Expose`, …), and a class can't redeclare a property or event its parent declares. Methods may be redeclared in a subclass to change their signature. Methods can't be called `Registered`, `Constructed`, `Super`, `Changing`, `Changed`, `ChildAdded`, `ChildRemoved`, `AncestryChanged`, `AttributeChanged`, `Destroying`, `TagAdded` or `TagRemoved`, because those are fields of the class table. A class and its ancestors can have up to 256 properties in total.
+
+### Hierarchy rules
+
+Three lines limit where instances of a class can go and what they can hold. Each takes a list of class or trait names in brackets:
+
+```
+class Vault
+children [Coin, Folder]
+descendants [Valuable, Folder]
+
+class Coin
+implements Valuable
+parents [Vault, Model]
+```
+
+| Line | Rule |
+| --- | --- |
+| `parents [A, B]` | Instances may only be parented to an `A` or a `B`. |
+| `children [A, B]` | Only an `A` or a `B` may be a direct child. |
+| `descendants [A, B]` | Everything anywhere below the instance must be an `A` or a `B`. |
+
+- Names can be built-in classes (a subclass counts, so `BasePart` allows every part), custom classes, traits, or `Instance` for anything.
+- A class keeps its parent class's rules and adds its own, so both lists must allow a move. In the example, a `class Purse inherits Vault` with `children [Coin]` only accepts coins.
+- Every move is checked, from scripts (`Parent`, `Instance.new(class, parent)`) and from Studio. `descendants` checks the whole subtree being moved under any ancestor with the rule. A move that breaks a rule fails like other locked parents: `Coin can only be parented to Vault or Model`, `Vault only accepts Coin and Folder children`, `Vault only accepts Valuable and Folder descendants, not Part`.
+- Loading never fails: an instance that breaks a rule in a scene or model file still loads, and a warning in the Output names it, so no data is lost.
+- In Studio, the Insert menu greys out classes that the selected instance doesn't accept (hover for the reason), and a refused drag in the Explorer shows the reason in the status bar and the Output.
+- Services can have rules too, for example a service with `children [Coin]`.
 
 ## Services
 
@@ -163,6 +211,52 @@ method Issue(name: string): Sword
 - `Instance.new("Armory")` fails with `Armory is a service; get it with game:GetService("Armory") instead of creating one`. Services can't be cloned, reparented or destroyed.
 - Apart from that it is an ordinary custom instance: properties, read-only properties, methods, events, hooks, children and `self.Data` all work, and its property values and children are saved with its tree.
 - If a class stops being a service, existing instances stay where they are as ordinary instances, with a warning. If its scope changes, Studio warns: trees outside the new scope drop the service the next time they load, so move anything you need first.
+
+## Traits
+
+A trait is a set of members that many classes can share. It lives in `classes/<Name>.trait`:
+
+```
+-- classes/Damageable.trait
+trait Damageable
+requires Living
+property readonly Health: number = 100 min 0 max 100
+method TakeDamage(amount: number): number
+method Heal(amount: number)
+event Damaged(amount: number)
+```
+
+- The first line is `trait <Name>`, and the name must match the file name. Traits and classes share names, so a trait can't be named like a class.
+- `requires A, B` (one line, also spelled `inherits`) pulls other traits in: whoever implements `Damageable` also gets `Living`.
+- The members use the same `property`, `method` and `event` lines as a `.class` file, including `readonly` and ranges. Traits can't have `inherits` (of a class), `behaviour`, `service`, `internal` or hierarchy rules.
+
+A class picks traits up with one `implements` line:
+
+```
+class Golem
+implements Damageable, Burnable
+property Speed: number = 4 min 0 max 10
+```
+
+- The traits' properties, methods and events become members of the class. In Studio's Properties panel each trait's properties are grouped under the trait's name.
+- A name may only come from one place. Two traits declaring the same member, or a trait member that the class or one of its parent classes also declares, is an error that names both. A trait the parent class already implements isn't added again.
+- `instance:IsA("Damageable")` is true for every implementor (traits count as classes for `IsA`, `FindFirstChildWhichIsA` and `FindFirstAncestorWhichIsA`), and `instance:Implements("Damageable")` is true only for traits. Properties can be typed with a trait (`property Target: Damageable?`), and [hierarchy rules](#hierarchy-rules) can name traits.
+
+### Trait units
+
+`classes/<Name>/unit.luau` next to the trait gives it default methods, written against a `trait` global (a table with `Name` and `Data`, one per trait per runtime):
+
+```lua
+function trait.TakeDamage(self, amount)
+	self.Health -= amount
+	self.Damaged:Fire(amount)
+	return self.Health
+end
+```
+
+- A method call looks in the class's unit first, then its parent classes' units, then the trait units, and fails with an error naming the trait and both units if none defines it. So a class overrides a trait method just by defining it.
+- `trait.Constructed(self)` runs for every implementor before the classes' own `Constructed`, `trait.Registered()` runs once per runtime, and hooks (`trait.Changed`, …) work like class hooks; a class hook of the same name wins.
+- Trait units count as the class's own code for its read-only properties, so `self.Health -= amount` above works while scripts get `Health is a read-only property of Golem`.
 
 ## Enums
 
@@ -293,7 +387,8 @@ A class with errors is not registered. A class whose unit fails to compile is re
 
 Custom properties are saved like built-in ones in scene files, the binary format, FileStorage models and `.ssmf` exports. Read-only properties are saved too.
 
-- **Unknown classes.** If a scene contains a class that isn't defined (the `.class` file was deleted, renamed or has an error), its instances load as placeholders that keep their class name, properties and children, save them back unchanged, and can't be created with `Instance.new`. When the class appears, they become real instances of it.
+- **Deleting a class.** When a `.class` file is deleted while Studio is open, Studio removes the instances of that class from the open scene, shared and server trees in one undo step (Ctrl+Z restores them) and writes how many it removed to the Output. Classes that `inherits` the deleted one are flagged in the Output; their instances stay as placeholders until the `inherits` line is fixed. A `.class` file with an error is not treated as deleted.
+- **Unknown classes.** If a scene contains a class that isn't defined (the `.class` file was deleted while the scene was closed, renamed, or has an error), its instances load as placeholders that keep their class name, properties and children, save them back unchanged, and can't be created with `Instance.new`. When the class appears, they become real instances of it.
 - **Reloading in Studio.** Studio rescans `classes/` and `extensions/*/classes/` every 1.5 s outside Play and reloads changed declarations and units. Instances keep their values: new properties get their defaults, values that still fit a changed type are converted (for example `number` to `string`), and values that don't fit fall back to the default with a warning naming the property. Values of removed properties are kept and saved, so putting the property back restores them.
 - **Units in running runtimes.** When a unit changes, plugins and the command bar re-run it: function fields are replaced, `class.Data` and every `self.Data` are kept, and `Registered` runs again. Existing instances are not constructed again.
 
@@ -314,17 +409,33 @@ end
 
 Read-only properties are declared with `read`. Custom services are in `ServiceMap`, so `game:GetService("Armory")` is typed `Armory`, and custom enums are declared like built-in ones. Studio's `sourcemap.json` uses the custom class names, so luau-lsp types `workspace.Backpack` as `Inventory`.
 
-For units, the file also has an `<Name>Class` type for each class table and declares the `class` global as `any`. To type a unit, cast it:
+In every unit, `class` is typed as `ShadeClass`, the defaults every class has: `Name`, `Data`, `Super`, `Registered`, `Constructed`, and the hooks with their parameters (`Changing(self, property: string, value: any)`, `ChildAdded(self, child: Instance)` and so on). Your own methods can be added to it freely.
+
+For full typing, bind `class` to the class's own type. The file has an `<Name>Class` type for each class, with `self` typed as the class and the declared methods included, and units made with **New Class** start with this line:
 
 ```lua
-local class = class :: InventoryClass
+local class: InventoryClass = class :: any
 ```
+
+With it, `function class.Constructed(self: Inventory)` and `class.AddItem(...)` are checked against the `.class` declaration.
+
+Each trait becomes a type made of `Instance` and the trait's members (including required traits), usable in annotations, and its implementors' declarations include the trait members:
+
+```luau
+export type Damageable = BaseInstance & {
+	Health: number,
+	Damaged: GameBindableInput<number>,
+	TakeDamage: (self: any, amount: number) -> number,
+}
+```
+
+Trait names are also in `ClassName`, so `IsA("Damageable")` autocompletes. In trait units, `trait` is typed `ShadeTrait`; trait units made with **New Trait** start with `local trait: DamageableTrait = trait :: any` for full typing. Ranges and hierarchy rules aren't part of the types; they are checked when the game runs.
 
 ## Studio
 
-- **Insert** lists custom classes under *Custom* (services and internal classes are left out). **Project > New Class…** / **New Enum…**, or **+ New Class** / **+ New Enum** in the Assets panel's *Shade Script* section, create a template and open it.
+- **Insert** lists custom classes under *Custom* (services and internal classes are left out, and classes the selected instance's [hierarchy rules](#hierarchy-rules) refuse are greyed out). **Project > New Class…** / **New Trait…** / **New Enum…**, or **+ New Class** / **+ New Trait** / **+ New Enum** in the Assets panel's *Shade Script* section, create a template and open it.
 - **Explorer** and the **Properties** header draw a class's `icon.svg`; classes without one use their parent's icon, or a package icon. Custom services are listed among the services.
-- **Properties** groups custom properties under their class, shows read-only ones greyed out, uses the instance picker for instance properties and a dropdown for enums, and records edits for undo.
+- **Properties** groups custom properties under their class (trait properties under the trait), shows read-only ones greyed out, uses the instance picker for instance properties, a dropdown for enums and a slider for numbers with both bounds, and records edits for undo.
 - **Live reload.** Outside Play, Studio rescans the Shade Script files every 1.5 s and reloads what changed (see [reloading](#saving-loading-and-reloading)), rewrites `types.d.luau` and redraws icons.
 - **Errors** appear in the Output with their `file:line`; click the location to open the file.
 

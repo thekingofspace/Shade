@@ -753,3 +753,28 @@ Extensions can add their own enums. They appear under `Enum` and work the same w
 | `Smooth` | 1 |
 | `Exponential` | 2 |
 | `Custom` | 3 |
+
+## Allocation
+
+`Enum.Allocation`, item type `EnumAllocation`. The element kinds of [Alloc buffers](alloc.md): `Alloc(Enum.Allocation.Vector3, 100)` and the leaves of a schema. Unlike other enums, each item also has its own type, `EnumAllocation_` plus the item name (for example `EnumAllocation_Vector3`), so `Alloc` can return a typed buffer for each kind.
+
+| Item | Value |
+|---|---|
+| `Number` | 0 |
+| `F64` | 1 |
+| `F32` | 2 |
+| `I8` | 3 |
+| `I16` | 4 |
+| `I32` | 5 |
+| `U8` | 6 |
+| `U16` | 7 |
+| `U32` | 8 |
+| `Boolean` | 9 |
+| `Vector2` | 10 |
+| `Vector3` | 11 |
+| `Color3` | 12 |
+| `CFrame` | 13 |
+| `UDim` | 14 |
+| `UDim2` | 15 |
+| `Rect` | 16 |
+| `Ray` | 17 |

@@ -1,3 +1,5 @@
+pub mod alloc_api;
+mod alloc_raw;
 pub mod animation_api;
 pub mod asset_api;
 pub mod convert;
@@ -612,6 +614,7 @@ impl ScriptRuntime {
         lua.set_named_registry_value(expose::LIBRARY_KEY, &instance_library)?;
         globals.set("Instance", instance_library)?;
         globals.set("heap", heap_api::create(&lua)?)?;
+        alloc_api::install(&lua)?;
         globals.set("RaycastParams", world_api::create_raycast_params(&lua)?)?;
         globals.set("OverlapParams", world_api::create_overlap_params(&lua)?)?;
         globals.set("game", game.clone())?;

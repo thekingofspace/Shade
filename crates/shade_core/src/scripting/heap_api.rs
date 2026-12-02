@@ -42,6 +42,9 @@ fn info(lua: &Lua) -> mlua::Result<Table> {
     table.raw_set("PhysicsBodies", gauge(Gauge::PhysicsBodies))?;
     table.raw_set("GpuMeshes", gauge(Gauge::GpuMeshes))?;
     table.raw_set("GpuImages", gauge(Gauge::GpuImages))?;
+    let (alloc_buffers, alloc_bytes) = crate::alloc::process_totals();
+    table.raw_set("AllocBuffers", alloc_buffers)?;
+    table.raw_set("AllocMemory", kilobytes(alloc_bytes))?;
     let collector = crate::gc::stats();
     table.raw_set("GcPending", collector.pending)?;
     table.raw_set("GcCollected", collector.collected)?;
@@ -196,6 +199,8 @@ export type HeapInfo = {
 	PhysicsBodies: number,
 	GpuMeshes: number,
 	GpuImages: number,
+	AllocBuffers: number,
+	AllocMemory: number,
 	GcPending: number,
 	GcCollected: number,
 }

@@ -260,6 +260,11 @@ fn custom_write(lua: &Lua, instance: &Instance, key: &str, value: Value) -> mlua
     if property.read_only && !inside {
         return Err(Error::runtime(format!("{} is a read-only property of {}", property.name, instance.class_name())));
     }
+    let value = match (crate::custom::property_range(instance, property.name), value) {
+        (Some((low, high)), Value::Number(number)) => Value::Number(number.clamp(low, high)),
+        (Some((low, high)), Value::Integer(number)) => Value::Number((number as f64).clamp(low, high)),
+        (_, value) => value,
+    };
     let value = if inside { value } else { runtime.classes.changing(instance, property.name, value)? };
     property_value(instance, key, &value, inside)
 }
@@ -400,6 +405,7 @@ fn base_instance_methods(lua: &Lua, wrap_yielding: &Function) -> mlua::Result<Ve
             })?,
         ),
         ("IsA", method(lua, |_, (this, class): (Instance, String)| Ok(this.is_a(&class)))?),
+        ("Implements", method(lua, |_, (this, name): (Instance, String)| Ok(this.implements(&name)))?),
         (
             "IsAncestorOf",
             method(lua, |_, (this, other): (Instance, Instance)| Ok(this.is_ancestor_of(&other)))?,
@@ -811,6 +817,7 @@ function GetChildren(self): { Instance }
 function GetDescendants(self): { Instance }
 function GetPropertyNames(self): { string }
 function IsA(self, className: ClassName): boolean
+function Implements(self, traitName: string): boolean
 function IsAncestorOf(self, descendant: Instance): boolean
 function IsDescendantOf(self, ancestor: Instance): boolean
 function GetFullName(self): string

@@ -26,6 +26,7 @@ impl ClassSync {
 pub struct ClassScan {
     fingerprint: u64,
     built: Option<Built>,
+    files: Vec<String>,
 }
 
 pub type ClassIcons = Vec<(String, Option<egui::ColorImage>)>;
@@ -47,7 +48,8 @@ pub fn tick(context: &mut StudioContext, delta: f32) {
     spawn_blocking(move || {
         let fingerprint = custom::fingerprint(&root);
         let built = (known.is_some() && known != Some(fingerprint)).then(|| custom::build(custom::read_sources(&root)));
-        let _ = sender.send(StudioEvent::ClassesScanned(ClassScan { fingerprint, built }));
+        let files = if built.is_some() { custom::class_files(&root) } else { Vec::new() };
+        let _ = sender.send(StudioEvent::ClassesScanned(ClassScan { fingerprint, built, files }));
     });
 }
 
@@ -65,11 +67,29 @@ pub fn apply(context: &mut StudioContext, scan: ClassScan) {
         return;
     }
     context.state.class_sync.fingerprint = Some(scan.fingerprint);
+    let previous = custom::current();
+    let deleted: Vec<(String, String)> = previous.classes.iter().filter(|class| !scan.files.contains(&class.class_path)).map(|class| (class.name.to_string(), class.class_path.clone())).collect();
+    let orphans: Vec<(String, String, String)> = previous
+        .classes
+        .iter()
+        .filter(|class| scan.files.contains(&class.class_path))
+        .filter_map(|class| {
+            let parent = class.parent?;
+            let (_, path) = deleted.iter().find(|(name, _)| name == parent)?;
+            Some((class.name.to_string(), class.class_path.clone(), format!("{parent} ({path})")))
+        })
+        .collect();
     let count = built.classes.len();
     let diagnostics = custom::install(built);
     shade_core::instance::game::ensure_scene_services(&context.state.edit_game, None);
     shade_core::instance::game::ensure_shared_services(&context.state.shared_tree);
     shade_core::instance::game::ensure_server_services(&context.state.server_tree);
+    if !deleted.is_empty() {
+        remove_deleted(context, &deleted);
+    }
+    for (child, path, parent) in &orphans {
+        context.output.error(format!("{path}: {child} inherits {parent}, whose class file was deleted; change or remove its `inherits` line"));
+    }
     let errors = diagnostics.iter().filter(|diagnostic| diagnostic.severity == Severity::Error).count();
     context.state.status = match errors {
         0 => format!("Reloaded {count} custom class{}", if count == 1 { "" } else { "es" }),
@@ -78,6 +98,41 @@ pub fn apply(context: &mut StudioContext, scan: ClassScan) {
     shade_core::typedefs::write_in_background(context.state.project.root().to_path_buf());
     context.state.refresh_assets();
     load_icons(context);
+}
+
+fn remove_deleted(context: &mut StudioContext, deleted: &[(String, String)]) {
+    let names: Vec<&str> = deleted.iter().map(|(name, _)| name.as_str()).collect();
+    let roots = [context.state.edit_game.clone(), context.state.shared_tree.clone(), context.state.server_tree.clone()];
+    let doomed: Vec<shade_core::instance::Instance> = roots
+        .iter()
+        .flat_map(|root| root.descendants())
+        .filter(|instance| names.contains(&instance.class_name()))
+        .collect();
+    let mut edits = Vec::new();
+    for instance in &doomed {
+        if instance.ancestors().any(|ancestor| doomed.contains(&ancestor)) {
+            continue;
+        }
+        let parent = instance.parent();
+        if instance.is_identity_locked() || parent.is_none() {
+            continue;
+        }
+        context.state.remember_script_tree(instance);
+        if instance.set_parent(None).is_ok() {
+            context.state.detach_script_files(instance);
+            edits.push(crate::history::Edit::Parent { instance: instance.clone(), from: parent, to: None });
+        }
+    }
+    for (name, path) in deleted {
+        let removed = edits.iter().filter(|edit| matches!(edit, crate::history::Edit::Parent { instance, .. } if instance.class_name() == name)).count();
+        context.output.warn(format!("{path} was deleted: removed {removed} {name} instance(s) from the open trees (Ctrl+Z restores them)"));
+    }
+    if !edits.is_empty() {
+        crate::ui::record_group(context, "delete class instances", edits);
+        let remaining = context.state.selected_instances();
+        context.state.select_many(remaining, false);
+        context.state.mark_dirty();
+    }
 }
 
 pub fn extension_icon_path(declared: &str, engine_root: &Path) -> PathBuf {

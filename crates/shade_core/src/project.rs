@@ -747,6 +747,7 @@ fn deserialize_game(data: &SerializedInstance) -> Result<Instance, ProjectError>
         }
     }
     resolve_references(&by_uuid, references);
+    crate::custom::report_hierarchy(&root);
     Ok(root)
 }
 
@@ -759,6 +760,7 @@ pub fn deserialize_instance(data: &SerializedInstance, fresh_uuids: bool) -> Res
         return Err(ProjectError::Invalid("models cannot contain services".to_string()));
     }
     resolve_references(&by_uuid, references);
+    crate::custom::report_hierarchy(&instance);
     Ok(instance)
 }
 

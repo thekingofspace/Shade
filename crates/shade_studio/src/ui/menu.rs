@@ -81,6 +81,10 @@ pub fn menu_bar(ui: &mut egui::Ui, state: &StudioState, settings: &StudioSetting
                 actions.push(Action::NewClass);
                 ui.close();
             }
+            if ui.button("New Trait…").on_hover_text("Add a trait (classes/<Name>.trait) whose members classes get with `implements <Name>`").clicked() {
+                actions.push(Action::NewTrait);
+                ui.close();
+            }
             if ui.button("New Enum…").on_hover_text("Add a custom enum (classes/<Name>.enum) usable as Enum.<Name> and as a class property type").clicked() {
                 actions.push(Action::NewEnum);
                 ui.close();

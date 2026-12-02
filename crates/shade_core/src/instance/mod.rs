@@ -730,7 +730,12 @@ impl Instance {
     }
 
     pub fn is_a(&self, class_name: &str) -> bool {
-        self.0.class().is_a(class_name)
+        let class = self.0.class();
+        class.is_a(class_name) || class.meta.custom.is_some_and(|shape| shape.traits.contains(&class_name))
+    }
+
+    pub fn implements(&self, trait_name: &str) -> bool {
+        self.0.class().meta.custom.is_some_and(|shape| shape.traits.contains(&trait_name))
     }
 
     pub fn is_service(&self) -> bool {
@@ -978,6 +983,9 @@ impl Instance {
                 }
                 if !force && parent.class().meta.leaf {
                     return Err(InstanceError::ParentLocked(format!("{} cannot have children", parent.class_name())));
+                }
+                if !force && crate::custom::rules_active() {
+                    crate::custom::check_move(self, parent).map_err(InstanceError::ParentLocked)?;
                 }
                 if !force && self.class().meta.strict_parents && !self.class().accepts_parent(parent) {
                     return Err(InstanceError::ParentLocked(format!(

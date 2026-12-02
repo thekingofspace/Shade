@@ -1086,7 +1086,8 @@ pub fn render_parts(
             visual.layer = layer;
         }
         let is_mesh = !state.mesh_id.is_empty() && crate::instance::ClassHandle::instance(&part).is_a("MeshPart");
-        let model_mesh = if is_mesh { model_meshes.get(&state.mesh_id, root.as_deref(), &mut meshes) } else { None };
+        let stripped = visible && state.transparency >= 1.0;
+        let model_mesh = if is_mesh && !stripped { model_meshes.get(&state.mesh_id, root.as_deref(), &mut meshes) } else { None };
         if let Some((_, native, _)) = &model_mesh
             && state.mesh_size == crate::datatypes::Vector3::ZERO
         {
@@ -1116,13 +1117,14 @@ pub fn render_parts(
         let shown_base = visible && state.transparency < 1.0 && (!is_mesh || model_mesh.is_some());
         let culled = visible && lod.is_some_and(|lod| lod.culled);
         let shown = shown_base && !culled;
-        let texture_id = if is_mesh { Some(state.texture_id.clone()).filter(|id| !id.is_empty()) } else { None };
+        let texture_id = if is_mesh && !stripped { Some(state.texture_id.clone()).filter(|id| !id.is_empty()) } else { None };
         let mesh_texture = texture_id.and_then(|id| map_path(root.as_deref()?, &id)).and_then(|path| textures.get(TextureKey::Image { path, srgb: true }));
         let surface = state.material().and_then(|material| material.with_state(|surface: &MaterialState| surface.clone()));
         let texture = crate::instance::ClassHandle::instance(&part)
             .find_first_child_of_class("Texture")
             .and_then(|texture| texture.with_state(|texture: &TextureState| texture.clone()));
         let mut resolved = match &texture {
+            _ if stripped => Textures::default(),
             Some(texture) => resolve_textures(&mut textures, root.as_deref(), &texture_surface(texture)),
             None => surface.as_ref().map(|surface| resolve_textures(&mut textures, root.as_deref(), surface)).unwrap_or_default(),
         };
@@ -1247,6 +1249,7 @@ pub fn render_parts(
         let graph = look
             .surface
             .as_ref()
+            .filter(|_| !stripped)
             .and_then(|surface| map_path(root.as_deref()?, &surface.shader))
             .and_then(|path| graphs.get(&path, root.as_deref(), &mut shaders));
         match (graph, root.as_deref()) {

@@ -317,6 +317,28 @@ players:UpdateOneAsync({ userId = 42 }, { coins = DataQuery.Inc(25) })
 local rich = players:FindAsync({ coins = DataQuery.Gte(1000), banned = DataQuery.NoValue })
 ```
 
+## Alloc
+
+`Alloc(kind: EnumAllocation, count: number)`, `Alloc(schema)`, `Alloc(schema, count: number)`
+
+Creates a fixed-layout buffer of plain data (numbers, booleans, vectors, colors, CFrames) that lives in Rust memory. It is indexed like a table but every element has a fixed type, and `Dealloc` frees it at once. `Alloc` is also a library: `Alloc.Resize`, `Alloc.Fill`, `Alloc.FromTable`, `Alloc.Stats` and the rest.
+
+```lua
+local positions = Alloc(Enum.Allocation.Vector3, 1000)
+positions[1] = Vector3.new(0, 10, 0)
+
+local player = Alloc({ Health = Enum.Allocation.Number, Stats = { Strength = Enum.Allocation.U16 } })
+player.Stats.Strength = 10
+```
+
+See [Alloc buffers](alloc.md) for kinds, schemas, views, methods and performance.
+
+## Dealloc
+
+`Dealloc(buffer: AllocBuffer)`
+
+Frees a buffer made by `Alloc` immediately. Any later use of it, or of a view into it, raises `attempt to use a deallocated Alloc buffer`. A buffer you never pass to `Dealloc` is freed by the garbage collector once nothing refers to it. See [Dealloc and garbage collection](alloc.md#dealloc-and-garbage-collection).
+
 ## Datatype constructors
 
 These globals build value types. Each one is described on [Datatypes](datatypes.md).
@@ -412,6 +434,7 @@ Returns a table of current figures. Counts that belong to the renderer are refre
 | `GuiElements` | GUI objects the renderer has drawn. |
 | `PhysicsBodies` | Physics assemblies. |
 | `GpuMeshes`, `GpuImages` | Every mesh and image asset the renderer holds. |
+| `AllocBuffers`, `AllocMemory` | Live [Alloc buffers](alloc.md) in the whole process, and the memory they hold, in KB. |
 | `GcPending`, `GcCollected` | Instances [ShadeGC](#shadegc) is watching, and how many it has seen freed so far. |
 
 ```lua
@@ -521,6 +544,7 @@ The type definitions also export names you can use in annotations:
 | `ServiceMap` | Maps service names to their types for `game:GetService`. |
 | `Enum<Name>` | The type of one item of an enum, for example `EnumKeyCode`. See [Enums](enums.md). |
 | `GameBindableInput<T...>`, `GameBinding` | Signals and their bindings. See [Signals](signals.md). |
+| `AllocArray<T>`, `AllocRecord`, `AllocRecords`, `AllocBuffer` | [Alloc buffers](alloc.md) and their views. |
 
 ```lua
 local function onKey(key: EnumKeyCode, target: Instance)

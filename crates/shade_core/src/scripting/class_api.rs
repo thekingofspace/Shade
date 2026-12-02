@@ -34,6 +34,8 @@ struct Constructed {
 pub(crate) struct ClassRuntime {
     set: Function,
     remove: Function,
+    set_trait: Function,
+    remove_trait: Function,
     find: Function,
     method: Function,
     construct: Function,
@@ -44,6 +46,7 @@ pub(crate) struct ClassRuntime {
     constructed: Mutex<HashMap<usize, Constructed>>,
     generation: AtomicU64,
     loaded: Mutex<HashMap<&'static str, Loaded>>,
+    traits: Mutex<HashMap<&'static str, Loaded>>,
     dispatchers: Mutex<HashMap<(&'static str, &'static str), Function>>,
     hook_id: String,
 }
@@ -58,9 +61,9 @@ fn key(instance: &Instance) -> LightUserData {
     LightUserData(instance.ptr_id() as *mut c_void)
 }
 
-fn instantiate_unit(lua: &Lua, chunk_name: &str, chunk: &[u8], class: &Table) -> mlua::Result<Function> {
+fn instantiate_unit(lua: &Lua, chunk_name: &str, chunk: &[u8], global: &str, class: &Table) -> mlua::Result<Function> {
     let environment = lua.create_table()?;
-    environment.raw_set("class", class)?;
+    environment.raw_set(global, class)?;
     let metatable = lua.create_table()?;
     metatable.raw_set("__index", lua.globals())?;
     environment.set_metatable(Some(metatable))?;
@@ -74,6 +77,8 @@ impl ClassRuntime {
         Ok(Self {
             set: module.get("set")?,
             remove: module.get("remove")?,
+            set_trait: module.get("setTrait")?,
+            remove_trait: module.get("removeTrait")?,
             find: module.get("find")?,
             method: module.get("method")?,
             construct: module.get("construct")?,
@@ -84,6 +89,7 @@ impl ClassRuntime {
             constructed: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(UNCHECKED),
             loaded: Mutex::new(HashMap::new()),
+            traits: Mutex::new(HashMap::new()),
             dispatchers: Mutex::new(HashMap::new()),
             hook_id: format!("\u{1}class-hooks-{}", uuid::Uuid::new_v4()),
         })
@@ -109,6 +115,21 @@ impl ClassRuntime {
                 runtime.output.error(error_message(&error));
             }
         }
+        let live_traits: HashSet<&str> = set.traits.iter().map(|trait_| trait_.name).collect();
+        let stale_traits: Vec<&'static str> = self.traits.lock().keys().copied().filter(|name| !live_traits.contains(name)).collect();
+        for name in stale_traits {
+            self.traits.lock().remove(name);
+            if let Err(error) = self.remove_trait.call::<()>(name) {
+                runtime.output.error(error_message(&error));
+            }
+        }
+        let mut traits_changed = false;
+        for trait_ in &set.traits {
+            match self.register_trait(lua, runtime, trait_) {
+                Ok(changed) => traits_changed |= changed,
+                Err(error) => runtime.output.error(format!("{}: {}", trait_.unit_path, error_message(&error))),
+            }
+        }
         let mut added = Vec::new();
         let mut changed = Vec::new();
         for class in &set.classes {
@@ -120,6 +141,9 @@ impl ClassRuntime {
             }
         }
         if added.is_empty() && changed.is_empty() {
+            if traits_changed {
+                self.rebind(lua, runtime);
+            }
             return;
         }
         let instances: Vec<Instance> = std::iter::once(runtime.game.clone()).chain(runtime.game.descendants()).filter(|instance| instance.class().meta.custom.is_some()).collect();
@@ -146,7 +170,7 @@ impl ClassRuntime {
                     let table = existing.table.clone();
                     drop(loaded);
                     table.raw_set("Super", parent_table.clone())?;
-                    self.set.call::<()>((class.name, class.parent, table))?;
+                    self.set.call::<()>((class.name, class.parent, table, class.traits.clone()))?;
                     return Ok(None);
                 }
                 Some(existing) => {
@@ -169,14 +193,46 @@ impl ClassRuntime {
         }
         table.raw_set("Name", class.name)?;
         table.raw_set("Super", parent_table)?;
-        self.set.call::<()>((class.name, class.parent, table.clone()))?;
+        self.set.call::<()>((class.name, class.parent, table.clone(), class.traits.clone()))?;
         if let Some(chunk) = &class.unit {
             runtime.remember_chunk(&class.unit_path, &class.unit_path);
-            let function = instantiate_unit(lua, &class.unit_path, chunk, &table)?;
+            let function = instantiate_unit(lua, &class.unit_path, chunk, "class", &table)?;
             runtime.scheduler.spawn(lua, Target::Function(self.boot.clone()), ResumeArgs::Values(MultiValue::from_vec(vec![Value::Function(function), Value::Table(table.clone())])))?;
             self.check_unit(class, &table);
         }
         Ok(Some(fresh))
+    }
+
+    fn register_trait(&self, lua: &Lua, runtime: &RuntimeShared, trait_: &Arc<custom::CustomTrait>) -> mlua::Result<bool> {
+        let unit = trait_.unit.as_ref().map(|chunk| Arc::as_ptr(chunk) as *const u8 as usize);
+        let table = {
+            let mut traits = self.traits.lock();
+            match traits.get_mut(trait_.name) {
+                Some(existing) if existing.unit == unit => return Ok(false),
+                Some(existing) => {
+                    existing.unit = unit;
+                    existing.table.clone()
+                }
+                None => {
+                    let table = lua.create_table()?;
+                    table.raw_set("Data", lua.create_table()?)?;
+                    traits.insert(trait_.name, Loaded { table: table.clone(), unit });
+                    table
+                }
+            }
+        };
+        let functions: Vec<Value> = table.clone().pairs::<Value, Value>().filter_map(Result::ok).filter(|(_, value)| matches!(value, Value::Function(_))).map(|(key, _)| key).collect();
+        for key in functions {
+            table.raw_set(key, Value::Nil)?;
+        }
+        table.raw_set("Name", trait_.name)?;
+        self.set_trait.call::<()>((trait_.name, table.clone()))?;
+        if let Some(chunk) = &trait_.unit {
+            runtime.remember_chunk(&trait_.unit_path, &trait_.unit_path);
+            let function = instantiate_unit(lua, &trait_.unit_path, chunk, "trait", &table)?;
+            runtime.scheduler.spawn(lua, Target::Function(self.boot.clone()), ResumeArgs::Values(MultiValue::from_vec(vec![Value::Function(function), Value::Table(table)])))?;
+        }
+        Ok(true)
     }
 
     fn check_unit(&self, class: &Arc<CustomClass>, table: &Table) {
@@ -185,10 +241,15 @@ impl ClassRuntime {
         for method in &class.methods {
             let implemented = self.find.call::<Option<Function>>((class.name, method.name)).ok().flatten().is_some();
             if !implemented {
-                custom::report_once(
-                    format!("missing:{}:{}:{}", class.name, method.name, set.generation),
-                    custom::Diagnostic::warning(&class.class_path, method.line, format!("{} declares {}, but {} doesn't define function class.{}(self, ...)", class.name, method.name, class.unit_path, method.name)),
-                );
+                let diagnostic = match method.origin.and_then(|origin| set.get_trait(origin)) {
+                    Some(origin) => custom::Diagnostic::warning(
+                        &class.class_path,
+                        class.line,
+                        format!("{} gets {} from trait {}, but neither {} nor {} defines it", class.name, method.name, origin.name, class.unit_path, origin.unit_path),
+                    ),
+                    None => custom::Diagnostic::warning(&class.class_path, method.line, format!("{} declares {}, but {} doesn't define function class.{}(self, ...)", class.name, method.name, class.unit_path, method.name)),
+                };
+                custom::report_once(format!("missing:{}:{}:{}", class.name, method.name, set.generation), diagnostic);
             }
         }
         let declared: HashSet<&str> = chain.iter().flat_map(|ancestor| ancestor.methods.iter().map(|method| method.name)).collect();
@@ -311,11 +372,18 @@ impl ClassRuntime {
                 if let Some(cached) = self.dispatchers.lock().get(&(class_name, name)) {
                     return Ok(Some(Value::Function(cached.clone())));
                 }
+                let set = custom::current();
                 let missing = match custom::method_declaration(class_name, name) {
-                    Some((declaring, line)) => format!(
-                        "{class_name}:{name}() is declared in {} (line {line}), but {} doesn't define function class.{name}(self, ...)",
-                        declaring.class_path, declaring.unit_path
-                    ),
+                    Some((declaring, line)) => match declaring.method(name).and_then(|method| method.origin).and_then(|origin| set.get_trait(origin)) {
+                        Some(origin) => format!(
+                            "{class_name}:{name}() comes from trait {} ({}), but neither {} nor {} defines function {name}(self, ...)",
+                            origin.name, origin.path, declaring.unit_path, origin.unit_path
+                        ),
+                        None => format!(
+                            "{class_name}:{name}() is declared in {} (line {line}), but {} doesn't define function class.{name}(self, ...)",
+                            declaring.class_path, declaring.unit_path
+                        ),
+                    },
                     None => format!("{class_name}:{name}() has no implementation"),
                 };
                 let dispatcher = self.method.call::<Function>((class_name, name, missing))?;
@@ -326,46 +394,43 @@ impl ClassRuntime {
         }
     }
 
-    pub(crate) fn inside_class(&self, lua: &Lua, instance: &Instance) -> bool {
-        let tables: Vec<*const c_void> = {
-            let set = custom::current();
-            let loaded = self.loaded.lock();
-            set.chain(instance.class_name()).iter().filter_map(|class| loaded.get(class.name).map(|loaded| loaded.table.to_pointer())).collect()
-        };
+    fn unit_frame(&self, lua: &Lua) -> Option<*const c_void> {
         for level in 1..MAX_STACK_WALK {
-            let Some(function) = lua.inspect_stack(level, |debug| debug.function()) else {
-                return false;
-            };
+            let function = lua.inspect_stack(level, |debug| debug.function())?;
             let Some(environment) = function.environment() else {
                 continue;
             };
             if matches!(environment.raw_get::<Value>("script"), Ok(Value::UserData(_))) {
-                return false;
+                return None;
             }
-            if let Ok(Value::Table(class)) = environment.raw_get::<Value>("class") {
-                return tables.contains(&class.to_pointer());
+            for global in ["class", "trait"] {
+                if let Ok(Value::Table(table)) = environment.raw_get::<Value>(global) {
+                    return Some(table.to_pointer());
+                }
             }
         }
-        false
+        None
+    }
+
+    pub(crate) fn inside_class(&self, lua: &Lua, instance: &Instance) -> bool {
+        let Some(frame) = self.unit_frame(lua) else {
+            return false;
+        };
+        let set = custom::current();
+        let loaded = self.loaded.lock();
+        if set.chain(instance.class_name()).iter().any(|class| loaded.get(class.name).is_some_and(|loaded| loaded.table.to_pointer() == frame)) {
+            return true;
+        }
+        drop(loaded);
+        let traits = self.traits.lock();
+        instance.class().meta.custom.is_some_and(|shape| shape.traits.iter().any(|name| traits.get(name).is_some_and(|loaded| loaded.table.to_pointer() == frame)))
     }
 
     pub(crate) fn inside_unit(&self, lua: &Lua) -> bool {
-        let tables: Vec<*const c_void> = self.loaded.lock().values().map(|loaded| loaded.table.to_pointer()).collect();
-        for level in 1..MAX_STACK_WALK {
-            let Some(function) = lua.inspect_stack(level, |debug| debug.function()) else {
-                return false;
-            };
-            let Some(environment) = function.environment() else {
-                continue;
-            };
-            if matches!(environment.raw_get::<Value>("script"), Ok(Value::UserData(_))) {
-                return false;
-            }
-            if let Ok(Value::Table(class)) = environment.raw_get::<Value>("class") {
-                return tables.contains(&class.to_pointer());
-            }
-        }
-        false
+        let Some(frame) = self.unit_frame(lua) else {
+            return false;
+        };
+        self.loaded.lock().values().any(|loaded| loaded.table.to_pointer() == frame) || self.traits.lock().values().any(|loaded| loaded.table.to_pointer() == frame)
     }
 
     pub(crate) fn changing(&self, instance: &Instance, property: &str, value: Value) -> mlua::Result<Value> {

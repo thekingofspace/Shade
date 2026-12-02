@@ -120,6 +120,11 @@ pub fn note_debt(weight: usize) {
     COLLECTOR.lock().extra += weight.min(WEIGHT_LIMIT);
 }
 
+pub fn refund_debt(weight: usize) {
+    let mut collector = COLLECTOR.lock();
+    collector.extra = collector.extra.saturating_sub(weight.min(WEIGHT_LIMIT));
+}
+
 pub fn request_full() {
     let mut collector = COLLECTOR.lock();
     collector.force_full = true;

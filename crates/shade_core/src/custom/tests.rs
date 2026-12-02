@@ -156,6 +156,7 @@ fn enum_source(path: &str, text: &str) -> EnumSource {
 #[test]
 fn enums_build_and_type_class_properties() {
     let built = build(Sources {
+        traits: Vec::new(),
         classes: vec![
             source("EnumLoot", "class EnumLoot\nproperty Tier: Enum.BuildRarity = Rare\nproperty Other: Enum.BuildRarity = Enum.BuildRarity.Legendary\nproperty Plain: Enum.BuildRarity\nproperty Shape: Enum.PartShape = Ball\nmethod Roll(): Enum.BuildRarity"),
             source("EnumBad", "class EnumBad\nproperty A: Enum.BuildRarity = Mythic\nproperty B: Enum.Missing\nproperty C: Enum.BuildRarity = 7"),
@@ -234,4 +235,120 @@ fn extension_crates_ship_shade_script_and_clashes_are_reported() {
     let errors = messages(&built);
     assert_eq!(errors, [(String::from("extensions/alpha/classes/ExtShared.class"), 1, String::from("class ExtShared is already declared in classes/ExtShared.class"))]);
     assert_eq!(built.classes.iter().map(|class| class.name).collect::<Vec<_>>(), ["ExtShared", "ExtAlpha"]);
+}
+
+fn trait_source(name: &str, text: &str) -> ClassSource {
+    ClassSource {
+        name: name.to_string(),
+        class_path: format!("classes/{name}.trait"),
+        declaration: Ok(text.to_string()),
+        unit_path: format!("classes/{name}/unit.luau"),
+        unit: None,
+        icon_path: None,
+    }
+}
+
+fn all_errors(built: &Built) -> Vec<(String, u32, String)> {
+    built.diagnostics.iter().filter(|diagnostic| diagnostic.severity == Severity::Error).map(|diagnostic| (diagnostic.path.clone(), diagnostic.line, diagnostic.message.clone())).collect()
+}
+
+#[test]
+fn ranges_check_defaults_and_clamp_implicit_ones() {
+    let built = build(vec![
+        source("RangeGood", "class RangeGood\nproperty Health: number = 100 min 0 max 100\nproperty Floor: number min 5\nproperty Cap: number = -3 max 0"),
+        source("RangeBad", "class RangeBad\nproperty High: number = 150 min 0 max 100\nproperty Label: string min 1\nproperty Low: number = -1 min 0"),
+    ]);
+    let errors = all_errors(&built);
+    assert_eq!(
+        errors,
+        [
+            (String::from("classes/RangeBad.class"), 2, String::from("property High default 150 is outside its range (min 0 max 100)")),
+            (String::from("classes/RangeBad.class"), 3, String::from("property Label: min and max only work on number properties")),
+            (String::from("classes/RangeBad.class"), 4, String::from("property Low default -1 is outside its range (min 0 max math.huge)")),
+        ]
+    );
+    let good = &built.classes[0];
+    let slots = &good.descriptor.meta.custom.unwrap().slots;
+    assert_eq!(slots[0].range, Some((0.0, 100.0)));
+    assert_eq!(slots[1].range, Some((5.0, f64::INFINITY)));
+    assert_eq!(slots[1].default, Variant::Number(5.0), "an implicit default is clamped into the range");
+    assert_eq!(slots[2].range, Some((f64::NEG_INFINITY, 0.0)));
+    assert_eq!(good.properties[0].range, Some((0.0, 100.0)));
+}
+
+#[test]
+fn traits_merge_into_classes_and_report_conflicts() {
+    let built = build(Sources {
+        classes: vec![
+            source("TraitChest", "class TraitChest\nimplements TraitDamageable, TraitBurnable\nproperty Label: string\nmethod Open()"),
+            source("TraitBigChest", "class TraitBigChest\ninherits TraitChest\nimplements TraitDamageable, TraitShiny"),
+            source("TraitClash", "class TraitClash\nimplements TraitDamageable, TraitHealthy"),
+            source("TraitOwnClash", "class TraitOwnClash\nimplements TraitDamageable\n\nproperty Health: number"),
+            source("TraitParentClash", "class TraitParentClash\ninherits TraitHasArmor\nimplements TraitArmored"),
+            source("TraitHasArmor", "class TraitHasArmor\nproperty Armor: number"),
+            source("TraitWrong", "class TraitWrong\nimplements TraitChest, TraitNowhere"),
+            source("TraitInherits", "class TraitInherits\ninherits TraitDamageable"),
+        ],
+        traits: vec![
+            trait_source("TraitLiving", "trait TraitLiving\nproperty readonly Alive: boolean = true\nevent Died()"),
+            trait_source("TraitDamageable", "trait TraitDamageable\nrequires TraitLiving\nproperty Health: number = 100 min 0 max 100\nmethod TakeDamage(amount: number)"),
+            trait_source("TraitBurnable", "trait TraitBurnable\nrequires TraitLiving\nmethod Ignite(): boolean"),
+            trait_source("TraitShiny", "trait TraitShiny\nproperty Sparkle: number = 1"),
+            trait_source("TraitHealthy", "trait TraitHealthy\nproperty Health: number"),
+            trait_source("TraitArmored", "trait TraitArmored\nproperty Armor: number"),
+            trait_source("TraitChest", "trait TraitChest\nproperty X: number"),
+            trait_source("TraitCycleA", "trait TraitCycleA\nrequires TraitCycleB"),
+            trait_source("TraitCycleB", "trait TraitCycleB\nrequires TraitCycleA"),
+            trait_source("TraitNeedsClass", "trait TraitNeedsClass\nrequires TraitHasArmor"),
+            trait_source("TraitDouble", "trait TraitDouble\nrequires TraitHealthy\nproperty Health: number"),
+            trait_source("TraitBadMember", "trait TraitBadMember\nmethod Destroy()"),
+        ],
+        enums: Vec::new(),
+    });
+    let errors = all_errors(&built);
+    let at = |path: &str| -> Vec<(u32, String)> { errors.iter().filter(|(file, ..)| file == path).map(|(_, line, message)| (*line, message.clone())).collect() };
+    assert_eq!(at("classes/TraitChest.trait"), [(1, String::from("TraitChest is already a class; traits and classes share names"))]);
+    assert_eq!(at("classes/TraitCycleA.trait"), [(2, String::from("trait requirement cycle: TraitCycleA -> TraitCycleB -> TraitCycleA"))]);
+    assert_eq!(at("classes/TraitNeedsClass.trait"), [(2, String::from("TraitNeedsClass can only require other traits; TraitHasArmor is a class"))]);
+    assert_eq!(at("classes/TraitDouble.trait"), [(3, String::from("Health is already declared by trait TraitHealthy"))]);
+    assert_eq!(at("classes/TraitBadMember.trait"), [(2, String::from("Destroy is already a member of every Instance; pick another method name"))]);
+    assert_eq!(at("classes/TraitClash.class"), [(2, String::from("TraitDamageable and TraitHealthy both declare Health"))]);
+    assert_eq!(at("classes/TraitOwnClash.class"), [(4, String::from("Health is already declared by trait TraitDamageable"))]);
+    assert_eq!(at("classes/TraitParentClash.class"), [(3, String::from("Armor from trait TraitArmored is already declared as a property by TraitHasArmor"))]);
+    let wrong = at("classes/TraitWrong.class");
+    assert!(wrong.contains(&(2, String::from("TraitWrong can only implement traits; TraitChest is a class"))), "{wrong:?}");
+    assert!(wrong.contains(&(2, String::from("TraitWrong implements TraitNowhere, but there is no classes/TraitNowhere.trait"))), "{wrong:?}");
+    assert_eq!(at("classes/TraitInherits.class"), [(2, String::from("TraitInherits can't inherit TraitDamageable because it is a trait; use `implements TraitDamageable`"))]);
+
+    let chest = built.classes.iter().find(|class| class.name == "TraitChest").unwrap();
+    assert_eq!(chest.traits, ["TraitLiving", "TraitDamageable", "TraitBurnable"]);
+    let properties: Vec<(&str, &str)> = chest.descriptor.properties.iter().map(|property| (property.name, property.category)).collect();
+    assert_eq!(properties, [("Alive", "TraitLiving"), ("Health", "TraitDamageable"), ("Label", "TraitChest")]);
+    assert!(chest.descriptor.find_property("Alive").unwrap().read_only);
+    assert_eq!(chest.methods.iter().map(|method| (method.name, method.origin)).collect::<Vec<_>>(), [("TakeDamage", Some("TraitDamageable")), ("Ignite", Some("TraitBurnable")), ("Open", None)]);
+    assert_eq!(chest.events[0].name, "Died");
+    let big = built.classes.iter().find(|class| class.name == "TraitBigChest").unwrap();
+    assert_eq!(big.traits, ["TraitShiny", "TraitLiving", "TraitDamageable", "TraitBurnable"], "a trait the parent already implements is not added twice");
+    assert_eq!(big.descriptor.properties.iter().map(|property| property.name).collect::<Vec<_>>(), ["Sparkle"]);
+    assert!(crate::custom::class_is_a(big.descriptor, "TraitDamageable") && crate::custom::class_is_a(big.descriptor, "TraitChest"));
+}
+
+#[test]
+fn hierarchy_rules_resolve_names_and_combine_with_parents() {
+    let built = build(Sources {
+        classes: vec![
+            source("RuleVault", "class RuleVault\nchildren [RuleCoin, Folder]\ndescendants [RuleValuable, Folder]"),
+            source("RuleSafe", "class RuleSafe\ninherits RuleVault\nchildren [RuleCoin]\nparents [Model, Instance]"),
+            source("RuleCoin", "class RuleCoin\nimplements RuleValuable\nparents [RuleVault, Model]"),
+            source("RuleBad", "class RuleBad\nparents [Nowhere, Folder]"),
+        ],
+        traits: vec![trait_source("RuleValuable", "trait RuleValuable\nproperty Worth: number")],
+        enums: Vec::new(),
+    });
+    assert_eq!(all_errors(&built), [(String::from("classes/RuleBad.class"), 2, String::from("parents: there is no class or trait named Nowhere"))]);
+    let safe = built.classes.iter().find(|class| class.name == "RuleSafe").unwrap();
+    let rules = &safe.descriptor.meta.custom.unwrap().rules;
+    assert_eq!(rules.children, [vec!["RuleCoin", "Folder"], vec!["RuleCoin"]]);
+    assert_eq!(rules.descendants, [vec!["RuleValuable", "Folder"]]);
+    assert_eq!(rules.parents, [vec!["Model", "BaseInstance"]]);
 }

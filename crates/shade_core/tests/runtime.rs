@@ -3161,6 +3161,49 @@ function class.Constructions(self)
 end
 "#;
 
+const TEST_DAMAGEABLE_TRAIT: &str = "trait TestDamageable\nrequires TestLiving\nproperty readonly Health: number = 100 min 0 max 100\nmethod TakeDamage(amount: number): number\nmethod Heal(amount: number)\nevent Damaged(amount: number)\n";
+
+const TEST_DAMAGEABLE_UNIT: &str = r#"
+function trait.Registered()
+	trait.Data.Registered = (trait.Data.Registered or 0) + 1
+end
+
+function trait.Constructed(self)
+	self.Data.TraitLog = { "damageable" }
+end
+
+function trait.TakeDamage(self, amount)
+	self.Health -= amount
+	self.Damaged:Fire(amount)
+	return self.Health
+end
+
+function trait.Heal(self, amount)
+	self.Health += amount
+end
+"#;
+
+const TEST_GOLEM_UNIT: &str = r#"
+function class.Constructed(self)
+	table.insert(self.Data.TraitLog, "golem")
+end
+
+function class.Heal(self, amount)
+	self.Health += amount * 2
+end
+
+function class.Describe(self)
+	return `golem {self.Health}`
+end
+
+function class.Changing(self, property, value)
+	if property == "Speed" then
+		self.Data.SawSpeed = value
+	end
+	return value
+end
+"#;
+
 static CLASS_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
 static CLASS_INSTALL: std::sync::Mutex<u64> = std::sync::Mutex::new(u64::MAX);
 static CLASS_FIXTURE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -3193,6 +3236,15 @@ fn class_fixture() -> &'static PathBuf {
                 ("classes/Services/TestSharedService.class", "class TestSharedService\nservice shared\nproperty Motd: string = \"hi\"\n"),
                 ("classes/TestItem.class", "class TestItem\ninternal\nproperty Power: number = 1\n"),
                 ("classes/TestSubItem.class", "class TestSubItem\ninherits TestItem\n"),
+                ("classes/Traits/TestLiving.trait", "trait TestLiving\nproperty readonly Alive: boolean = true\nmethod Kill()\n"),
+                ("classes/Traits/TestLiving/unit.luau", "function trait.Kill(self)\n\tself.Alive = false\nend\n"),
+                ("classes/Traits/TestDamageable.trait", TEST_DAMAGEABLE_TRAIT),
+                ("classes/Traits/TestDamageable/unit.luau", TEST_DAMAGEABLE_UNIT),
+                ("classes/TestGolem.class", "class TestGolem\nimplements TestDamageable\nproperty Speed: number = 4 min 0 max 10\nmethod Describe(): string\n"),
+                ("classes/TestGolem/unit.luau", TEST_GOLEM_UNIT),
+                ("classes/Rules/TestVault.class", "class TestVault\nchildren [TestCoin, Folder]\ndescendants [TestCoin, Folder, TestGolem]\n"),
+                ("classes/Rules/TestPurse.class", "class TestPurse\ninherits TestVault\nchildren [TestCoin]\n"),
+                ("classes/Rules/TestCoin.class", "class TestCoin\nparents [TestVault, Folder]\nproperty Value: number = 1 min 1\nproperty Owner: TestDamageable?\n"),
                 ("classes/TestLoot/unit.luau", "function class.Upgrade(self)\n\tself.Tier = Enum.TestRarity.Legendary\n\tself.Rolled:Fire(self.Tier)\nend\n\nfunction class.Grade(self)\n\treturn self.Tier\nend\n"),
             ],
         );
@@ -3864,4 +3916,697 @@ fn shade_script_service_example_runs_as_documented() {
     assert!(printed[3].starts_with("false ") && printed[3].contains("Armory is a service; get it with game:GetService(\"Armory\") instead of creating one"), "{}", printed[3]);
     shade_core::custom::clear();
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn shade_script_ranges_clamp_every_write() {
+    let _classes = shared_classes();
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local golem = Instance.new("TestGolem")
+        golem.Speed = 50
+        print(golem.Speed, golem.Data.SawSpeed)
+        golem.Speed = -3
+        print(golem.Speed, golem.Data.SawSpeed)
+        golem.Speed = 7.5
+        print(golem.Speed)
+        print(golem:TakeDamage(500), golem.Health)
+        golem:Heal(1000)
+        print(golem.Health)
+        local coin = Instance.new("TestCoin")
+        coin.Value = 0
+        print(coin.Value)
+        "#,
+    );
+    harness.expect_printed(&["10 10", "0 0", "7.5", "0 0", "100", "1"]);
+    let golem = shade_core::instance::Instance::new("TestGolem").unwrap();
+    golem.set_property("Speed", shade_core::instance::Variant::Number(99.0)).unwrap();
+    assert_eq!(golem.get_property("Speed").unwrap(), shade_core::instance::Variant::Number(10.0));
+    assert_eq!(shade_core::custom::property_range(&golem, "Speed"), Some((0.0, 10.0)));
+}
+
+#[test]
+fn shade_script_traits_add_members_defaults_and_overrides() {
+    let _classes = shared_classes();
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local golem = Instance.new("TestGolem")
+        print(golem:IsA("TestDamageable"), golem:IsA("TestLiving"), golem:Implements("TestDamageable"), golem:Implements("TestGolem"), Instance.new("Folder"):Implements("TestDamageable"))
+        print(golem.Health, golem.Alive, table.concat(golem.Data.TraitLog, ","))
+        golem.Damaged:BindAction("t", function(amount) print("damaged", amount) end)
+        print(golem:TakeDamage(30))
+        golem:Heal(5)
+        print(golem.Health)
+        golem:Kill()
+        print(golem.Alive)
+        local ok, message = pcall(function() golem.Health = 5 end)
+        print(ok, tostring(message):find("Health is a read-only property of TestGolem", 1, true) ~= nil)
+        local folder = Instance.new("Folder")
+        golem.Parent = folder
+        print(folder:FindFirstChildWhichIsA("TestDamageable") == golem, golem:Describe())
+        local coin = Instance.new("TestCoin")
+        coin.Owner = golem
+        ok, message = pcall(function() coin.Owner = Instance.new("Folder") end)
+        print(coin.Owner == golem, ok, tostring(message):find("TestDamageable expected, got Folder", 1, true) ~= nil)
+        task.wait()
+        "#,
+    );
+    harness.expect_printed(&[
+        "true true true false false",
+        "100 true damageable,golem",
+        "70",
+        "80",
+        "false",
+        "false true",
+        "true golem 80",
+        "true false true",
+        "damaged 30",
+    ]);
+    let types = shade_core::typedefs::generate();
+    for expected in [
+        "export type TestDamageable = BaseInstance & {",
+        "\tHealth: number,",
+        "\tTakeDamage: (self: any, amount: number) -> number,",
+        "\tDamaged: GameBindableInput<number>,",
+        "\tAlive: boolean,",
+        "export type TestDamageableTrait = {",
+        "declare trait: ShadeTrait",
+        "\"TestDamageable\"",
+        "\tread Health: number",
+        "\tfunction TakeDamage(self, amount: number): number",
+        "\tOwner: TestDamageable?",
+        "function Implements(self, traitName: string): boolean",
+    ] {
+        assert!(types.contains(expected), "missing {expected:?}");
+    }
+}
+
+#[test]
+fn shade_script_hierarchy_rules_guard_moves_and_warn_on_load() {
+    let _classes = shared_classes();
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local function reason(action)
+            local ok, message = pcall(action)
+            if ok then
+                return "ok"
+            end
+            local text = tostring(message)
+            for _, known in { "can only be parented to [%w, ]+", "only accepts [%w, ]+ children", "only accepts [%w, ]+ descendants, not %w+" } do
+                local found = text:match("Test%w+ " .. known)
+                if found then
+                    return found
+                end
+            end
+            return text
+        end
+        local vault = Instance.new("TestVault")
+        local coin = Instance.new("TestCoin")
+        print(reason(function() coin.Parent = vault end))
+        print(reason(function() coin.Parent = workspace end))
+        print(reason(function() Instance.new("Part").Parent = vault end))
+        local folder = Instance.new("Folder")
+        folder.Parent = vault
+        print(reason(function() Instance.new("Part").Parent = folder end))
+        local box = Instance.new("Folder")
+        local stray = Instance.new("Part")
+        stray.Parent = box
+        print(reason(function() box.Parent = vault end), box.Parent == nil)
+        local golem = Instance.new("TestGolem")
+        print(reason(function() golem.Parent = folder end))
+        local purse = Instance.new("TestPurse")
+        print(reason(function() Instance.new("Folder").Parent = purse end))
+        print(reason(function() coin.Parent = purse end))
+        print(reason(function() Instance.new("TestCoin", workspace) end))
+        "#,
+    );
+    harness.expect_printed(&[
+        "ok",
+        "TestCoin can only be parented to TestVault or Folder",
+        "TestVault only accepts TestCoin and Folder children",
+        "TestVault only accepts TestCoin, Folder and TestGolem descendants, not Part",
+        "TestVault only accepts TestCoin, Folder and TestGolem descendants, not Part true",
+        "ok",
+        "TestPurse only accepts TestCoin children",
+        "ok",
+        "TestCoin can only be parented to TestVault or Folder",
+    ]);
+    let game = DataModel::new(None);
+    let folder = shade_core::instance::Instance::new("Folder").unwrap();
+    folder.set_parent(Some(game.workspace().unwrap().instance())).unwrap();
+    let coin = shade_core::instance::Instance::new("TestCoin").unwrap();
+    coin.set_name("StrayCoin").unwrap();
+    coin.set_parent(Some(&folder)).unwrap();
+    let mut snapshot = shade_core::project::snapshot_scene(game.instance()).unwrap();
+    let workspace = snapshot.children.iter_mut().find(|child| child.class == "Workspace").unwrap();
+    let folder_index = workspace.children.iter().position(|child| child.class == "Folder").unwrap();
+    let moved = workspace.children[folder_index].children.remove(0);
+    workspace.children.push(moved);
+    let loaded = shade_core::project::decode_scene(&shade_core::project::encode_snapshot(snapshot).unwrap(), None).unwrap();
+    let stray = loaded.find_first_child_of_class("Workspace").unwrap().find_first_child("StrayCoin", false).expect("rule breakers still load");
+    assert_eq!(stray.class_name(), "TestCoin");
+    let warnings: Vec<String> = shade_core::custom::take_pending().into_iter().map(|diagnostic| diagnostic.text()).filter(|text| text.contains("StrayCoin")).collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].starts_with("classes/Rules/TestCoin.class:1: Workspace.StrayCoin breaks a hierarchy rule and was loaded anyway: TestCoin can only be parented to TestVault or Folder"), "{}", warnings[0]);
+}
+
+#[test]
+fn script_timeout_still_stops_runaway_loops() {
+    let harness = Harness::new();
+    harness.runtime.scheduler().set_execution_budget(Duration::from_millis(200));
+    harness.run(
+        r#"
+        local total = 0
+        for index = 1, 200000 do
+            total += index
+        end
+        print("short loop", total > 0)
+        task.spawn(function()
+            while true do
+            end
+        end)
+        "#,
+    );
+    harness.pump_until(|harness| harness.lines(OutputLevel::Error).iter().any(|line| line.contains("Script timeout")));
+    assert_eq!(harness.printed(), vec![String::from("short loop true")]);
+}
+
+fn run_alloc_script(source: &str) {
+    let harness = Harness::new();
+    harness.run(source);
+    harness.expect_printed(&["done"]);
+}
+
+#[test]
+fn alloc_scalar_kinds_store_read_and_default() {
+    run_alloc_script(
+        r#"
+        local K = Enum.Allocation
+        local function same(a, b)
+            return a == b or tostring(a) == tostring(b)
+        end
+        local cases = {
+            { K.Number, 0, 0.1 }, { K.F64, 0, -1e300 }, { K.F32, 0, 0.5 },
+            { K.I8, 0, -128 }, { K.I16, 0, 32767 }, { K.I32, 0, -2147483648 },
+            { K.U8, 0, 255 }, { K.U16, 0, 65535 }, { K.U32, 0, 4294967295 },
+            { K.Boolean, false, true },
+            { K.Vector2, Vector2.new(0, 0), Vector2.new(1.5, -2) },
+            { K.Vector3, Vector3.new(0, 0, 0), Vector3.new(1, 2, 3) },
+            { K.Color3, Color3.new(0, 0, 0), Color3.new(0.25, 0.5, 1) },
+            { K.CFrame, CFrame.new(), CFrame.new(1, 2, 3) * CFrame.Angles(0, math.rad(90), 0) },
+            { K.UDim, UDim.new(0, 0), UDim.new(0.5, 10) },
+            { K.UDim2, UDim2.new(0, 0, 0, 0), UDim2.new(1, -4, 0.5, 8) },
+            { K.Rect, Rect.new(0, 0, 0, 0), Rect.new(1, 2, 3, 4) },
+            { K.Ray, Ray.new(Vector3.new(), Vector3.new()), Ray.new(Vector3.new(1, 2, 3), Vector3.new(0, -1, 0)) },
+        }
+        for _, case in cases do
+            local kind, default, value = case[1], case[2], case[3]
+            local buffer = Alloc(kind, 3)
+            assert(#buffer == 3, kind.Name .. " length")
+            assert(Alloc.KindOf(buffer) == kind and buffer:KindOf() == kind, kind.Name .. " kind")
+            for index = 1, 3 do
+                assert(same(buffer[index], default), kind.Name .. " default " .. tostring(buffer[index]))
+            end
+            buffer[2] = value
+            assert(same(buffer[2], value), kind.Name .. " stored " .. tostring(buffer[2]) .. " vs " .. tostring(value))
+            assert(same(buffer[1], default) and same(buffer[3], default), kind.Name .. " neighbours")
+            assert(typeof(buffer) == "Alloc", typeof(buffer))
+        end
+        local floats = Alloc(K.F32, 1)
+        floats[1] = 0.1
+        assert(floats[1] ~= 0.1 and math.abs(floats[1] - 0.1) < 1e-7, "f32 rounds")
+        print("done")
+        "#,
+    );
+}
+
+const ALLOC_PRELUDE: &str = r#"
+local K = Enum.Allocation
+local function fails(f, needle)
+    local ok, problem = pcall(f)
+    assert(not ok, "expected an error containing: " .. needle)
+    problem = tostring(problem)
+    assert(string.find(problem, needle, 1, true), "expected '" .. needle .. "' in: " .. problem)
+end
+"#;
+
+fn run_alloc_test(body: &str) {
+    run_alloc_script(&format!("{ALLOC_PRELUDE}\n{body}\nprint(\"done\")"));
+}
+
+#[test]
+fn alloc_rejects_bad_indexes_values_and_schemas() {
+    run_alloc_test(
+        r#"
+        local bytes = Alloc(K.U8, 4)
+        fails(function() return bytes[5] end, "index 5 is out of range for an Alloc array of 4 elements")
+        fails(function() return bytes[0] end, "index 0 is out of range")
+        fails(function() bytes[1.5] = 1 end, "indexed by whole numbers from 1, got 1.5")
+        fails(function() bytes[1] = 256 end, "256 is out of range for Enum.Allocation.U8 (0 to 255)")
+        fails(function() bytes[1] = -1 end, "-1 is out of range for Enum.Allocation.U8")
+        fails(function() bytes[1] = 1.5 end, "Enum.Allocation.U8 expects a whole number, got 1.5")
+        fails(function() bytes[1] = 0 / 0 end, "expects a whole number")
+        fails(function() bytes[1] = "1" end, "Enum.Allocation.U8 expects a number, got string")
+        fails(function() bytes[1] = true end, "expects a number, got boolean")
+        fails(function() bytes[1] = nil end, "expects a number, got nil")
+        fails(function() bytes[1] = Vector3.new() end, "Enum.Allocation.U8 expects a number, got Vector3")
+        fails(function() return bytes.Name end, "Name is not a column of this Alloc array of U8")
+        fails(function() return bytes[true] end, "can't be indexed with a boolean")
+        fails(function() bytes:Explode() end, "Explode is not a valid method of Alloc")
+        local flags = Alloc(K.Boolean, 1)
+        fails(function() flags[1] = 1 end, "Enum.Allocation.Boolean expects a boolean, got number")
+        local points = Alloc(K.Vector3, 1)
+        fails(function() points[1] = Color3.new() end, "Enum.Allocation.Vector3 expects a Vector3, got Color3")
+        fails(function() points[1] = 5 end, "Enum.Allocation.Vector3 expects a Vector3, got number")
+        fails(function() points[1] = Instance.new("Folder") end, "expects a Vector3")
+        local floats = Alloc(K.F32, 1)
+        fails(function() floats[1] = 1e39 end, "is out of range for Enum.Allocation.F32")
+        floats[1] = math.huge
+        assert(floats[1] == math.huge)
+        floats[1] = 0 / 0
+        assert(floats[1] ~= floats[1])
+        local wide = Alloc(K.I32, 1)
+        fails(function() wide[1] = 2 ^ 31 end, "out of range for Enum.Allocation.I32 (-2147483648 to 2147483647)")
+        fails(function() Alloc("Vector3", 4) end, "\"Vector3\" is not an allocation kind; use Enum.Allocation.Vector3")
+        fails(function() Alloc("number", 4) end, "use Enum.Allocation.Number")
+        fails(function() Alloc("float", 4) end, "use Enum.Allocation.F32")
+        fails(function() Alloc("Banana", 4) end, "use an Enum.Allocation item")
+        fails(function() Alloc(Enum.CameraType.Freecam, 4) end, "Enum.CameraType.Freecam is not an Enum.Allocation item")
+        fails(function() Alloc(K.U8) end, "Alloc(Enum.Allocation.U8, count) needs a count")
+        fails(function() Alloc(K.U8, -1) end, "whole number from 0, got -1")
+        fails(function() Alloc(K.U8, 1.5) end, "whole number from 0, got 1.5")
+        fails(function() Alloc(K.Number, 2 ^ 31) end, "can't be larger than 4 GiB")
+        fails(function() Alloc() end, "expected an Enum.Allocation item or a schema table, got nil")
+        fails(function() Alloc({}) end, "is an empty schema table")
+        fails(function() Alloc({ A = K.U8, K.U8 }) end, "mixes named fields with array entries")
+        fails(function() Alloc({ A = { K.U8, 0 } }) end, "Alloc.A: a fixed array needs a whole count from 1")
+        fails(function() Alloc({ A = { K.U8, 2.5 } }) end, "whole count from 1")
+        fails(function() Alloc({ A = { B = "Vector3" } }) end, "use Enum.Allocation.Vector3")
+        fails(function() Alloc({ A = { K.U8 } }) end, "Alloc.A: a fixed array is written { kind, count }")
+        fails(function() Alloc({ A = 5 }) end, "Alloc.A: expected an Enum.Allocation item or a schema table, got number")
+        fails(function() Alloc({ [true] = K.U8 }) end, "schema keys must be field names")
+        fails(function() Alloc({ A = { K.Number, 1048576 }, B = { K.Number, 1048576 }, C = { K.Number, 1048576 } }) end, "larger than 16 MiB")
+        local deep = K.U8
+        for _ = 1, 20 do
+            deep = { Inner = deep }
+        end
+        fails(function() Alloc(deep) end, "schemas can nest at most 16 levels deep")
+        fails(function() Alloc.Resize(5, 1) end, "Alloc.Resize expects an Alloc buffer as argument #1, got number")
+        fails(function() Alloc.CopyFrom(bytes, {}) end, "Alloc.CopyFrom expects an Alloc buffer as argument #2, got table")
+        fails(function() Dealloc({}) end, "Dealloc expects an Alloc buffer as argument #1, got table")
+        fails(function() getmetatable(bytes).__index = nil end, "")
+        assert(getmetatable(bytes) == "The metatable is locked")
+        fails(function() Alloc.Extra = 1 end, "")
+        "#,
+    );
+}
+
+#[test]
+fn alloc_dealloc_frees_at_once_and_kills_views() {
+    run_alloc_test(
+        r#"
+        local buffer = Alloc(K.Number, 100)
+        local before = Alloc.Stats()
+        assert(before.Live >= 1 and before.Bytes >= 800 and before.Kinds[K.Number] >= 1)
+        assert(Alloc.IsAlive(buffer) and buffer:IsAlive())
+        Dealloc(buffer)
+        assert(not Alloc.IsAlive(buffer) and not buffer:IsAlive())
+        local after = Alloc.Stats()
+        assert(after.Live == before.Live - 1 and after.Bytes == before.Bytes - 800, after.Bytes)
+        fails(function() return buffer[1] end, "attempt to use a deallocated Alloc buffer")
+        fails(function() buffer[1] = 1 end, "attempt to use a deallocated Alloc buffer")
+        fails(function() return #buffer end, "deallocated")
+        fails(function() for _ in buffer do end end, "deallocated")
+        fails(function() buffer:Resize(10) end, "deallocated")
+        fails(function() buffer:Fill(1) end, "deallocated")
+        fails(function() buffer:ToTable() end, "deallocated")
+        fails(function() Alloc.SizeOf(buffer) end, "deallocated")
+        fails(function() Dealloc(buffer) end, "deallocated")
+        assert(tostring(buffer) == "Alloc (deallocated)", tostring(buffer))
+        assert(Alloc.IsAlive(5) == false and Alloc.IsAlive(nil) == false)
+        local player = Alloc({ Stats = { Strength = K.U16 }, Slots = { K.U16, 4 } })
+        local stats, slots = player.Stats, player.Slots
+        stats.Strength = 3
+        fails(function() Dealloc(stats) end, "Dealloc expects the buffer returned by Alloc, not a view into it")
+        Dealloc(player)
+        fails(function() return stats.Strength end, "attempt to use a deallocated Alloc buffer")
+        fails(function() slots[1] = 1 end, "attempt to use a deallocated Alloc buffer")
+        fails(function() return player.Stats end, "deallocated")
+        assert(not Alloc.IsAlive(stats) and not Alloc.IsAlive(slots))
+        local ran = pcall(function()
+            local doomed = Alloc(K.U8, 1)
+            Dealloc(doomed)
+            doomed[1] = 1
+            print("unreachable")
+        end)
+        assert(not ran)
+        "#,
+    );
+}
+
+#[test]
+fn alloc_records_nest_tables_arrays_and_arrays_of_records() {
+    run_alloc_test(
+        r#"
+        local player = Alloc({
+            Health = K.Number,
+            Alive = K.Boolean,
+            Tint = K.Color3,
+            Stats = { Strength = K.U16, Agility = K.U16 },
+            Slots = { K.U16, 32 },
+            Bones = { { Position = K.Vector3, Weight = K.F32 }, 64 },
+            Grid = { { K.I8, 3 }, 3 },
+        })
+        assert(player.Health == 0 and player.Alive == false and player.Tint == Color3.new(0, 0, 0))
+        player.Health = 75
+        player.Alive = true
+        player.Tint = Color3.new(1, 0, 0)
+        player.Stats.Strength = 10
+        player.Slots[3] = 7
+        player.Bones[5].Weight = 0.5
+        player.Bones[5].Position = Vector3.new(1, 2, 3)
+        player.Grid[2][3] = -4
+        assert(player.Health == 75 and player.Alive and player.Tint == Color3.new(1, 0, 0))
+        assert(player.Stats.Strength == 10 and player.Stats.Agility == 0)
+        assert(player.Slots[3] == 7 and #player.Slots == 32 and player.Slots[1] == 0)
+        assert(player.Bones[5].Weight == 0.5 and player.Bones[5].Position == Vector3.new(1, 2, 3))
+        assert(#player.Bones == 64 and #player.Grid == 3 and player.Grid[2][3] == -4 and player.Grid[3][2] == 0)
+        assert(rawequal(player.Stats, player.Stats) and rawequal(player.Bones[5], player.Bones[5]))
+        assert(player.Stats ~= player.Bones[5])
+        local weights = player.Bones.Weight
+        weights[6] = 0.25
+        assert(player.Bones[6].Weight == 0.25 and #weights == 64)
+        assert(player.Bones.Position.Y[5] == 2 and player.Bones.Position[5] == Vector3.new(1, 2, 3))
+        player.Stats = { Strength = 1, Agility = 2 }
+        assert(player.Stats.Strength == 1 and player.Stats.Agility == 2)
+        player.Stats = { Agility = 9 }
+        assert(player.Stats.Strength == 0 and player.Stats.Agility == 9)
+        player.Slots = { 1, 2, 3 }
+        assert(player.Slots[1] == 1 and player.Slots[3] == 3 and player.Slots[4] == 0)
+        player.Bones[2] = { Position = Vector3.new(4, 5, 6), Weight = 1 }
+        assert(player.Bones[2].Position == Vector3.new(4, 5, 6) and player.Bones[2].Weight == 1)
+        player.Grid = { { 1, 2, 3 }, nil, { 7 } }
+        assert(player.Grid[1][3] == 3 and player.Grid[2][3] == 0 and player.Grid[3][1] == 7)
+        fails(function() player.Slots = table.create(33, 1) end, "Slots has room for 32 values, got index 33")
+        fails(function() player.Stats = { Speed = 1 } end, "Speed is not a field of Stats")
+        fails(function() player.Stats = { Strength = -1 } end, "Stats.Strength: -1 is out of range for Enum.Allocation.U16")
+        fails(function() player.Stats = 5 end, "assign a table to copy values into it, got number")
+        fails(function() player.Bones[1] = { Position = 3 } end, "[1].Position: Enum.Allocation.Vector3 expects a Vector3, got number")
+        fails(function() return player.Mana end, "Mana is not a field of this Alloc record")
+        fails(function() return player.Stats.Luck end, "Luck is not a field of this Alloc record")
+        fails(function() return player.Slots[33] end, "index 33 is out of range for an Alloc array of 32 elements")
+        fails(function() return player.Bones[65] end, "index 65 is out of range for an Alloc array of 64 elements")
+        fails(function() return player.Bones[1].Speed end, "Speed is not a field of this Alloc record")
+        fails(function() return player.Grid[1][4] end, "index 4 is out of range for an Alloc array of 3 elements")
+        fails(function() return player[1] end, "Alloc records are indexed by field name, not by number")
+        fails(function() player.Stats.Strength = 70000 end, "70000 is out of range for Enum.Allocation.U16")
+        local names = {}
+        for name, value in player.Stats do
+            table.insert(names, name .. "=" .. value)
+        end
+        assert(table.concat(names, ",") == "Agility=9,Strength=0", table.concat(names, ","))
+        local fields = {}
+        for name in player do
+            table.insert(fields, name)
+        end
+        assert(table.concat(fields, ",") == "Alive,Bones,Grid,Health,Slots,Stats,Tint", table.concat(fields, ","))
+        local total = 0
+        for index, slot in player.Slots do
+            total += slot * index
+        end
+        assert(total == 1 + 4 + 9)
+        local copy = player:ToTable()
+        assert(copy.Stats.Agility == 9 and copy.Slots[2] == 2 and #copy.Slots == 32 and copy.Bones[2].Weight == 1 and copy.Grid[1][2] == 2)
+        assert(copy.Bones[2].Position == Vector3.new(4, 5, 6) and copy.Alive == true and copy.Health == 75)
+        copy.Stats.Agility = 100
+        assert(player.Stats.Agility == 9)
+        local other = Alloc({ Strength = K.U16, Agility = K.U16 })
+        other.Strength = 42
+        player.Stats = other
+        assert(player.Stats.Strength == 42 and player.Stats.Agility == 0)
+        fails(function() player.Stats = Alloc({ Strength = K.U8, Agility = K.U16 }) end, "same fields")
+        assert(tostring(player.Stats) == "Alloc<record {Agility, Strength}>", tostring(player.Stats))
+        assert(Alloc.SizeOf(player.Stats) == 4 and Alloc.SizeOf(player.Slots) == 64)
+        local deep = K.U8
+        for _ = 1, 16 do
+            deep = { Inner = deep }
+        end
+        local nested = Alloc(deep)
+        local cursor = nested
+        for _ = 1, 15 do
+            cursor = cursor.Inner
+        end
+        cursor.Inner = 9
+        assert(nested:ToTable().Inner.Inner.Inner.Inner.Inner.Inner.Inner.Inner.Inner.Inner.Inner.Inner.Inner.Inner.Inner.Inner == 9)
+        local wide = {}
+        for index = 1, 40 do
+            wide["Field" .. index] = K.U16
+        end
+        local many = Alloc(wide)
+        for index = 1, 40 do
+            many["Field" .. index] = index
+        end
+        for index = 1, 40 do
+            assert(many["Field" .. index] == index)
+        end
+        fails(function() return many.Field41 end, "Field41 is not a field")
+        local pose = Alloc({ Pose = K.CFrame, Offsets = { K.CFrame, 2 } })
+        assert(pose.Pose == CFrame.new() and pose.Offsets[2] == CFrame.new())
+        pose:Clear()
+        assert(pose.Pose == CFrame.new())
+        "#,
+    );
+}
+
+#[test]
+fn alloc_arrays_resize_copy_fill_clone_and_convert() {
+    run_alloc_test(
+        r#"
+        local particles = Alloc({ Position = K.Vector3, Life = K.F32 }, 3)
+        assert(#particles == 3)
+        particles[1].Life = 1
+        particles.Position.X[2] = 5
+        assert(particles[2].Position == Vector3.new(5, 0, 0))
+        particles:Resize(5)
+        assert(#particles == 5 and particles[1].Life == 1 and particles[5].Life == 0 and particles[2].Position.X == 5)
+        local last = particles[5]
+        local lives = particles.Life
+        particles:Resize(2)
+        assert(#particles == 2 and #lives == 2)
+        fails(function() return last.Life end, "points past the end of its buffer (it was shrunk by Resize)")
+        fails(function() return particles[3] end, "index 3 is out of range for an Alloc array of 2 elements")
+        fails(function() particles.Position:Resize(3) end, "only arrays created by Alloc(kind, count) or Alloc(schema, count) can be resized")
+        fails(function() Alloc({ A = K.U8 }):Resize(2) end, "can be resized")
+        fails(function() Alloc({ A = { K.U8, 2 } }).A:Resize(4) end, "can be resized")
+        fails(function() particles:Resize(-2) end, "whole number from 0")
+        particles:Resize(0)
+        assert(#particles == 0)
+        particles:Resize(1)
+        assert(particles[1].Life == 0)
+        local poses = Alloc({ Pose = K.CFrame }, 1)
+        poses:Resize(3)
+        assert(poses[3].Pose == CFrame.new())
+        local frames = Alloc(K.CFrame, 0)
+        frames:Resize(2)
+        assert(frames[2] == CFrame.new())
+        local numbers = Alloc(K.I32, 4)
+        numbers:Fill(7)
+        assert(numbers[1] == 7 and numbers[4] == 7)
+        fails(function() numbers:Fill(1.5) end, "Alloc.Fill: Enum.Allocation.I32 expects a whole number, got 1.5")
+        numbers:Clear()
+        assert(numbers[1] == 0 and numbers[4] == 0)
+        local crowd = Alloc({ Position = K.Vector3, Life = K.F32 }, 3)
+        crowd:Fill({ Life = 2, Position = Vector3.new(1, 1, 1) })
+        assert(crowd[3].Life == 2 and crowd[3].Position == Vector3.one)
+        crowd.Life:Fill(4)
+        assert(crowd[2].Life == 4 and crowd[2].Position == Vector3.one)
+        crowd.Position.Y:Fill(9)
+        assert(crowd[1].Position == Vector3.new(1, 9, 1))
+        fails(function() Alloc({ A = K.U8 }):Fill(1) end, "Alloc.Fill works on arrays")
+        local list = Alloc.FromTable(K.U16, { 1, 2, 3, 4 })
+        assert(#list == 4 and list[4] == 4)
+        fails(function() Alloc.FromTable(K.U16, { 1, "two" }) end, "Alloc.FromTable[2]: Enum.Allocation.U16 expects a number, got string")
+        fails(function() Alloc.FromTable(K.U16, { 1, 2, x = 3 }) end, "x is not an index")
+        local copy = list:Clone()
+        copy[1] = 100
+        assert(list[1] == 1 and copy[1] == 100 and #copy == 4)
+        copy:Resize(8)
+        assert(#copy == 8 and #list == 4)
+        local target = Alloc(K.U16, 6)
+        target:CopyFrom(list)
+        assert(target[4] == 4 and target[5] == 0)
+        target:CopyFrom(list, 2, 5)
+        assert(target[5] == 2 and target[6] == 3)
+        Alloc.CopyFrom(target, list, 4, 1, 1)
+        assert(target[1] == 4 and target[2] == 2)
+        fails(function() target:CopyFrom(list, 1, 1, 5) end, "can't copy 5 elements")
+        fails(function() target:CopyFrom(Alloc(K.U8, 2)) end, "Alloc.CopyFrom needs arrays of the same kind")
+        fails(function() target:CopyFrom(Alloc({ A = K.U16 })) end, "copies an array into an array or a record into a record")
+        list:CopyFrom(list, 1, 2, 3)
+        assert(list[1] == 1 and list[2] == 1 and list[3] == 2 and list[4] == 3)
+        local plain = Alloc(K.Number, 3)
+        plain:CopyFrom(Alloc.FromTable(K.F64, { 1.5, 2.5, 3.5 }))
+        assert(plain[3] == 3.5)
+        local values = list:ToTable()
+        assert(#values == 4 and values[4] == 3 and type(values) == "table")
+        local records = Alloc.FromTable({ Name = { K.U8, 4 }, Score = K.U32 }, { { Score = 5 }, { Score = 6, Name = { 65, 66 } } })
+        assert(#records == 2 and records[2].Score == 6 and records[2].Name[2] == 66 and records[1].Name[1] == 0)
+        local scores = records.Score
+        assert(scores[1] == 5 and scores[2] == 6)
+        local cloned = records[2]:Clone()
+        cloned.Score = 1
+        assert(records[2].Score == 6 and cloned.Name[1] == 65)
+        local column = records.Score:Clone()
+        assert(#column == 2 and column[2] == 6 and Alloc.KindOf(column) == K.U32)
+        records:Assign({ { Score = 9 } })
+        assert(records[1].Score == 9 and records[2].Score == 0)
+        fails(function() records:Assign({ { Score = -1 } }) end, "Alloc.Assign[1].Score: -1 is out of range for Enum.Allocation.U32")
+        assert(Alloc.SizeOf(Alloc(K.Vector3, 10)) == 120)
+        assert(Alloc.SizeOf(records) == 2 * 8 and Alloc.SizeOf(records[1]) == 8 and Alloc.KindOf(records) == nil)
+        local points = Alloc(K.Vector3, 3)
+        points.X[1] = 1
+        points.Y[1] = 2
+        points.Z[1] = 3
+        assert(points[1] == Vector3.new(1, 2, 3) and points.X[2] == 0)
+        local colors = Alloc(K.Color3, 1)
+        colors.G[1] = 0.5
+        assert(colors[1] == Color3.new(0, 0.5, 0))
+        local cframes = Alloc(K.CFrame, 1)
+        cframes.Position[1] = Vector3.new(4, 5, 6)
+        assert(cframes[1].Position == Vector3.new(4, 5, 6) and cframes.R00[1] == 1 and cframes.R01[1] == 0)
+        local frames2 = Alloc(K.UDim2, 1)
+        frames2.X.Offset[1] = 12
+        assert(frames2[1] == UDim2.new(0, 12, 0, 0))
+        local rays = Alloc(K.Ray, 1)
+        rays.Direction.Y[1] = -1
+        assert(rays[1].Direction == Vector3.new(0, -1, 0))
+        fails(function() return points.W end, "W is not a column of this Alloc array of Vector3")
+        local seen = 0
+        for index, value in Alloc.FromTable(K.Number, { 10, 20, 30 }) do
+            seen += index * value
+        end
+        assert(seen == 10 + 40 + 90)
+        local count = 0
+        for index, element in records do
+            count += element.Score + index
+        end
+        assert(count == 9 + 1 + 2)
+        assert(tostring(Alloc(K.Vector3, 2)) == "Alloc<Vector3>[2]")
+        assert(tostring(records) == "Alloc<record {Name, Score}>[2]", tostring(records))
+        local stats = Alloc.Stats()
+        assert(stats.Records >= 1 and stats.Kinds[K.U16] >= 2 and stats.ProcessLive >= stats.Live and stats.ProcessBytes >= stats.Bytes)
+        "#,
+    );
+}
+
+#[test]
+fn alloc_garbage_collects_unreachable_buffers_but_not_held_views() {
+    run_alloc_test(
+        r#"
+        heap:Collect()
+        local start = Alloc.Stats()
+        local function churn()
+            for _ = 1, 50 do
+                local scratch = Alloc(K.Number, 1000)
+                scratch[1] = 1
+            end
+        end
+        churn()
+        assert(Alloc.Stats().Live > start.Live)
+        heap:Collect()
+        local after = Alloc.Stats()
+        assert(after.Live == start.Live and after.Bytes == start.Bytes, after.Live .. " vs " .. start.Live)
+        local function keepView()
+            local player = Alloc({ Stats = { Strength = K.U16 }, Pad = { K.U8, 100 } })
+            player.Stats.Strength = 5
+            return player.Stats
+        end
+        local view = keepView()
+        heap:Collect()
+        assert(view.Strength == 5)
+        assert(Alloc.Stats().Live == start.Live + 1)
+        view = nil
+        heap:Collect()
+        assert(Alloc.Stats().Live == start.Live)
+        local info = heap:Info()
+        assert(type(info.AllocMemory) == "number" and type(info.AllocBuffers) == "number")
+        local big = Alloc(K.U8, 1024 * 1024)
+        assert(heap:Info().AllocMemory >= 1024 and heap:Info().AllocBuffers >= 1)
+        Dealloc(big)
+        local function flood()
+            for _ = 1, 40 do
+                local chunk = Alloc(K.U8, 4 * 1024 * 1024)
+                chunk[1] = 1
+            end
+        end
+        flood()
+        assert(Alloc.Stats().Bytes < 64 * 1024 * 1024, "large dropped buffers should be reclaimed while allocating: " .. Alloc.Stats().Bytes)
+        "#,
+    );
+}
+
+#[test]
+fn alloc_top_level_array_schemas_and_empty_arrays() {
+    run_alloc_test(
+        r#"
+        local bytes = Alloc({ K.U8, 10 })
+        assert(#bytes == 10 and Alloc.KindOf(bytes) == K.U8)
+        bytes:Resize(12)
+        assert(#bytes == 12)
+        local grid = Alloc({ K.I16, 4 }, 3)
+        assert(#grid == 3 and #grid[1] == 4)
+        grid[2][3] = -5
+        grid[3] = { 1, 2, 3, 4 }
+        assert(grid[2][3] == -5 and grid[3][4] == 4 and grid:ToTable()[3][2] == 2)
+        fails(function() return grid.X end, "is not a column of this Alloc array of array of 4 Enum.Allocation.I16")
+        local empty = Alloc(K.Number, 0)
+        assert(#empty == 0)
+        for _ in empty do
+            error("an empty array has no elements")
+        end
+        assert(#empty:ToTable() == 0 and Alloc.SizeOf(empty) == 0)
+        fails(function() return empty[1] end, "index 1 is out of range for an Alloc array of 0 elements")
+        local copied = Alloc.FromTable(K.Boolean, {})
+        assert(#copied == 0)
+        "#,
+    );
+}
+
+#[test]
+fn alloc_buffers_print_and_stay_in_their_runtime() {
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local K = Enum.Allocation
+        local buffer = Alloc(K.U8, 2)
+        print(buffer, typeof(buffer))
+        print(Alloc({ Health = K.Number }))
+        print(pcall(function() game:GetService("MemoryService"):GetTable("Alloc").Buffer = buffer end) == false)
+        print(pcall(function() game:GetService("MessagingService"):PostSerial("Alloc", buffer) end) == false)
+        print(pcall(function() game:GetService("MessagingService"):PostSerial("Alloc", buffer:ToTable()) end))
+        "#,
+    );
+    harness.expect_printed(&["Alloc<U8>[2] Alloc", "Alloc<record {Health}>", "true", "true", "true"]);
+}
+
+#[test]
+#[ignore]
+fn alloc_benchmark() {
+    for interrupt in [true, false] {
+        let harness = Harness::new();
+        harness.runtime.scheduler().set_execution_budget(Duration::from_secs(600));
+        if !interrupt {
+            harness.runtime.lua().remove_interrupt();
+        }
+        harness.run(include_str!("alloc_bench.luau"));
+        harness.pump_until(|harness| harness.printed().iter().any(|line| line == "bench done") || !harness.lines(OutputLevel::Error).is_empty());
+        assert!(harness.lines(OutputLevel::Error).is_empty(), "{:#?}", harness.lines(OutputLevel::Error));
+        println!("{}", if interrupt { "with the script-timeout interrupt (a normal runtime)" } else { "interrupt removed (access cost alone)" });
+        for line in harness.printed() {
+            println!("{line}");
+        }
+    }
 }

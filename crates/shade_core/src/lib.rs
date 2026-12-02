@@ -1,3 +1,4 @@
+pub mod alloc;
 pub mod animation;
 pub mod assets;
 pub mod binary;

@@ -13,6 +13,7 @@ A release has five downloads:
 | `shade-<version>-windows-x64.zip` | the same programs as `.exe` |
 | `luau-lsp-shade-<version>.vsix` | the VS Code extension, with the server for both platforms |
 | `shade-installer-linux-x64` | the installer app on its own (no version in the name) |
+| `shade-installer-linux-x64.tar.gz` | the same Linux installer in a tarball, which keeps its executable bit (browser downloads lose it, and file managers then refuse to run the bare file) |
 | `shade-installer-windows-x64.exe` | the same for Windows |
 
 Plus `SHA256SUMS`. No changelog is needed. The installer app, Studio's updater and the one-line installers in `install/` download these files by name from the latest release, so keep the names. The docs link to `https://github.com/thekingofspace/Shade/releases/latest/download/shade-installer-<platform>`, which only works while the installer names stay version-free.
@@ -27,7 +28,7 @@ Shade 0.2.0 and later update themselves: Studio (Help > Check for Updates, and a
   - `shade-<version>-linux-x64.tar.gz`: the programs at the archive root (no top folder), with their executable bits.
   - `shade-<version>-windows-x64.zip`: the `.exe` programs at the zip root.
   - Both archives must contain `shade_studio` / `shade_studio.exe`; an archive without it is rejected.
-  - `luau-lsp-shade-<version>.vsix`, `shade-installer-linux-x64`, `shade-installer-windows-x64.exe`.
+  - `luau-lsp-shade-<version>.vsix`, `shade-installer-linux-x64`, `shade-installer-linux-x64.tar.gz`, `shade-installer-windows-x64.exe`.
   - `SHA256SUMS`: `sha256sum` output (`<hex>  <file name>`, one line per asset) covering every other asset. The updater refuses an archive whose SHA-256 doesn't match its line (it also cross-checks GitHub's own asset digest).
 - **Source at the tag.** Installs and updates put the engine source next to the programs (`source/`, used to compile games): a shallow git fetch of `refs/tags/v<version>` from `https://github.com/thekingofspace/Shade.git`, or the tag archive `https://github.com/thekingofspace/Shade/archive/refs/tags/v<version>.tar.gz` without git. Never delete or move a released tag.
 - **Changing the format** (asset names, archive layout, checksum file, repository): change `crates/shade_update` to accept both the old and the new format, ship that in a release, and only switch the format in a later release. Installed copies can't follow a change they don't know about.
@@ -113,6 +114,7 @@ gh release create "v$VERSION" \
   "release/$VERSION/shade-$VERSION-windows-x64.zip" \
   "release/$VERSION/luau-lsp-shade-$VERSION.vsix" \
   "release/$VERSION/shade-installer-linux-x64" \
+  "release/$VERSION/shade-installer-linux-x64.tar.gz" \
   "release/$VERSION/shade-installer-windows-x64.exe" \
   "release/$VERSION/SHA256SUMS"
 ```
@@ -126,7 +128,7 @@ Add `--draft` to look it over on GitHub before it goes public, then
 gh release view "v$VERSION"
 ```
 
-All six files are attached and the sizes look right (the Windows zip and the
+All seven files are attached and the sizes look right (the Windows zip and the
 Linux archive are each tens of megabytes, the installers a few megabytes). Then
 check that the updater sees it: `shade-installer-linux-x64 --check` prints the
 new version as the latest release.

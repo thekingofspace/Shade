@@ -100,6 +100,9 @@ pub fn asset_browser(ui: &mut egui::Ui, state: &StudioState, actions: &mut Vec<A
                 if ui.small_button("+ New Class").clicked() {
                     actions.push(Action::NewClass);
                 }
+                if ui.small_button("+ New Trait").clicked() {
+                    actions.push(Action::NewTrait);
+                }
                 if ui.small_button("+ New Enum").clicked() {
                     actions.push(Action::NewEnum);
                 }
@@ -358,6 +361,7 @@ fn file_icon(name: &str) -> Icon {
         "luau" | "lua" => Icon::Script,
         "shademodel" | "class" => Icon::Package,
         "enum" => Icon::GuiList,
+        "trait" => Icon::Tag,
         "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tga" | "gif" | "hdr" | "exr" => Icon::Image,
         "wav" | "ogg" | "mp3" | "flac" => Icon::Speaker,
         "glb" | "gltf" | "obj" | "fbx" => Icon::ModelFile,

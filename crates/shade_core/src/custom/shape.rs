@@ -12,11 +12,27 @@ pub struct Slot {
     pub name: &'static str,
     pub kind: PropertyKind,
     pub default: Variant,
+    pub range: Option<(f64, f64)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Rules {
+    pub parents: Vec<Vec<&'static str>>,
+    pub children: Vec<Vec<&'static str>>,
+    pub descendants: Vec<Vec<&'static str>>,
+}
+
+impl Rules {
+    pub fn is_empty(&self) -> bool {
+        self.parents.is_empty() && self.children.is_empty() && self.descendants.is_empty()
+    }
 }
 
 pub struct CustomShape {
     pub name: &'static str,
     pub slots: Vec<Slot>,
+    pub traits: Vec<&'static str>,
+    pub rules: Rules,
     pub behaviour: bool,
     pub placeholder: bool,
     pub service: Option<ServiceScope>,
@@ -112,6 +128,10 @@ fn write_slot(instance: &Instance, index: usize, value: Variant) -> Result<(), I
     };
     let value = value.coerce(slot.kind).map_err(|message| InstanceError::InvalidValue(format!("Unable to assign property {}. {message}", slot.name)))?;
     crate::instance::classes::write(instance, |state: &mut CustomState| {
+        let value = match (value, slot.range) {
+            (Variant::Number(number), Some((low, high))) => Variant::Number(number.clamp(low, high)),
+            (value, _) => value,
+        };
         state.values.insert(slot.name.to_string(), Stored::from_variant(value));
     })
 }
@@ -196,10 +216,13 @@ pub fn intern(name: &str) -> &'static str {
     leaked
 }
 
+#[derive(Clone)]
 pub struct OwnProperty {
     pub name: &'static str,
     pub kind: PropertyKind,
     pub default: Variant,
+    pub category: &'static str,
+    pub range: Option<(f64, f64)>,
     pub read_only: bool,
 }
 
@@ -208,21 +231,23 @@ static DESCRIPTORS: LazyLock<Mutex<HashMap<String, &'static ClassDescriptor>>> =
 pub struct Flags {
     pub behaviour: bool,
     pub placeholder: bool,
+    pub traits: Vec<&'static str>,
+    pub rules: Rules,
     pub service: Option<ServiceScope>,
     pub internal: bool,
 }
 
 fn shape_key(name: &str, parent: &'static ClassDescriptor, own: &[OwnProperty], flags: &Flags) -> String {
-    let mut key = format!("{name}|{:p}|{}|{}|{:?}|{}", parent, flags.behaviour, flags.placeholder, flags.service, flags.internal);
+    let mut key = format!("{name}|{:p}|{}|{}|{:?}|{}|{:?}|{:?}", parent, flags.behaviour, flags.placeholder, flags.service, flags.internal, flags.traits, flags.rules);
     for property in own {
-        key.push_str(&format!("|{}{}:{:?}={:?}", if property.read_only { "readonly " } else { "" }, property.name, property.kind, property.default));
+        key.push_str(&format!("|{}{}:{:?}={:?}@{}{:?}", if property.read_only { "readonly " } else { "" }, property.name, property.kind, property.default, property.category, property.range));
     }
     key
 }
 
 pub fn descriptor(name: &'static str, parent: &'static ClassDescriptor, own: Vec<OwnProperty>, flags: Flags) -> Result<&'static ClassDescriptor, String> {
     let key = shape_key(name, parent, &own, &flags);
-    let Flags { behaviour, placeholder, service, internal } = flags;
+    let Flags { behaviour, placeholder, traits, rules, service, internal } = flags;
     if let Some(existing) = DESCRIPTORS.lock().get(&key) {
         return Ok(existing);
     }
@@ -233,7 +258,7 @@ pub fn descriptor(name: &'static str, parent: &'static ClassDescriptor, own: Vec
     let mut slots: Vec<Slot> = parent
         .meta
         .custom
-        .map(|shape| shape.slots.iter().map(|slot| Slot { name: slot.name, kind: slot.kind, default: slot.default.clone() }).collect())
+        .map(|shape| shape.slots.iter().map(|slot| Slot { name: slot.name, kind: slot.kind, default: slot.default.clone(), range: slot.range }).collect())
         .unwrap_or_default();
     let properties: Vec<PropertyDescriptor> = own
         .iter()
@@ -241,15 +266,15 @@ pub fn descriptor(name: &'static str, parent: &'static ClassDescriptor, own: Vec
         .map(|(index, property)| PropertyDescriptor {
             name: property.name,
             kind: property.kind,
-            category: name,
+            category: property.category,
             read_only: property.read_only,
             serialized: true,
             get: getter(inherited + index),
             set: Some(setter(inherited + index)),
         })
         .collect();
-    slots.extend(own.into_iter().map(|property| Slot { name: property.name, kind: property.kind, default: property.default }));
-    let shape: &'static CustomShape = Box::leak(Box::new(CustomShape { name, slots, behaviour, placeholder, service, internal }));
+    slots.extend(own.into_iter().map(|property| Slot { name: property.name, kind: property.kind, default: property.default, range: property.range }));
+    let shape: &'static CustomShape = Box::leak(Box::new(CustomShape { name, slots, traits, rules, behaviour, placeholder, service, internal }));
     let meta = match (placeholder, service, internal) {
         (true, _, _) => ClassMeta::new("◇").hidden().custom(shape),
         (false, Some(scope), _) => ClassMeta::new("◇").scope(scope).custom(shape),
@@ -270,7 +295,7 @@ pub fn descriptor(name: &'static str, parent: &'static ClassDescriptor, own: Vec
 
 pub fn placeholder(name: &str) -> &'static ClassDescriptor {
     let name = intern(name);
-    descriptor(name, &crate::instance::classes::BASE_INSTANCE, Vec::new(), Flags { behaviour: true, placeholder: true, service: None, internal: false }).expect("placeholders have no properties")
+    descriptor(name, &crate::instance::classes::BASE_INSTANCE, Vec::new(), Flags { behaviour: true, placeholder: true, traits: Vec::new(), rules: Rules::default(), service: None, internal: false }).expect("placeholders have no properties")
 }
 
 pub fn store_raw(instance: &Instance, name: &str, value: Variant) {
@@ -342,6 +367,14 @@ pub fn migrate(instance: &Instance, target: &'static ClassDescriptor) -> Vec<Mis
                     state.values.remove(slot.name);
                     mismatches.push(Mismatch { class: shape.name, property: slot.name, kind: slot.kind });
                 }
+            }
+        }
+    });
+    instance.with_state_quiet(|state: &mut CustomState| {
+        for slot in &shape.slots {
+            if let (Some((low, high)), Some(Stored::Value(Variant::Number(number)))) = (slot.range, state.values.get(slot.name)) {
+                let clamped = number.clamp(low, high);
+                state.values.insert(slot.name.to_string(), Stored::Value(Variant::Number(clamped)));
             }
         }
     });

@@ -93,6 +93,10 @@
         "title": "Datatypes"
       },
       {
+        "path": "api/alloc",
+        "title": "Alloc buffers"
+      },
+      {
         "path": "api/signals",
         "title": "Signals"
       },

@@ -102,6 +102,8 @@ pub enum Action {
     CreateClass(String),
     NewEnum,
     CreateEnum(String),
+    NewTrait,
+    CreateTrait(String),
     CreateExtension(String),
     RefreshAssets,
     OpenSettings,
@@ -442,6 +444,10 @@ fn show_modal(ctx: &egui::Context, state: &mut StudioState, actions: &mut Vec<Ac
             StudioModal::NewClass { name, error } => {
                 ui.label("Creates classes/<Name>.class and classes/<Name>/unit.luau. The class shows up in Insert once it loads.");
                 name_prompt(ui, "New Class", name, error, Action::CreateClass, actions);
+            }
+            StudioModal::NewTrait { name, error } => {
+                ui.label("Creates classes/<Name>.trait and a classes/<Name>/unit.luau with default methods. Classes use it with `implements <Name>`.");
+                name_prompt(ui, "New Trait", name, error, Action::CreateTrait, actions);
             }
             StudioModal::NewEnum { name, error } => {
                 ui.label("Creates classes/<Name>.enum. Scripts use it as Enum.<Name> and .class files as a property type.");
@@ -1118,6 +1124,7 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
             }
             if let Some(error) = failures.first() {
                 context.state.status = error.clone();
+                context.output.warn(format!("Could not move into {}: {error}", parent.full_name()));
             }
         }
         Action::SetProperty { instance, property, value } => set_property_recorded(context, instance, property, value),
@@ -1351,6 +1358,17 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
         Action::NewExtension => context.state.modal = Some(StudioModal::NewExtension { name: String::new(), error: None }),
         Action::NewClass => context.state.modal = Some(StudioModal::NewClass { name: String::new(), error: None }),
         Action::NewEnum => context.state.modal = Some(StudioModal::NewEnum { name: String::new(), error: None }),
+        Action::NewTrait => context.state.modal = Some(StudioModal::NewTrait { name: String::new(), error: None }),
+        Action::CreateTrait(name) => match shade_core::custom::create_trait_files(context.state.project.root(), name.trim()) {
+            Ok(path) => {
+                context.state.modal = None;
+                context.state.status = format!("Created {path}");
+                context.state.class_sync.rescan_now();
+                context.state.refresh_assets();
+                context.state.open_path(context.state.project.root().join(&path));
+            }
+            Err(error) => context.state.modal = Some(StudioModal::NewTrait { name, error: Some(error) }),
+        },
         Action::CreateEnum(name) => match shade_core::custom::create_enum_file(context.state.project.root(), name.trim()) {
             Ok(path) => {
                 context.state.modal = None;
@@ -1473,11 +1491,15 @@ const INSERT_MENU_HEIGHT: f32 = 320.0;
 const INSERT_ROW_HEIGHT: f32 = 18.0;
 const INSERT_ICON_SIZE: f32 = 14.0;
 
-fn insert_placeable(class: &ClassDescriptor, parent: Option<&Instance>) -> bool {
+fn insert_placeable(class: &'static ClassDescriptor, parent: Option<&Instance>) -> bool {
     let required = class.required_parents();
-    required.is_empty()
-        || required.iter().any(|name| matches!(*name, "Skybox" | "LightingService"))
-        || parent.is_some_and(|parent| class.accepts_parent(parent))
+    let parent_ok = required.is_empty() || required.iter().any(|name| matches!(*name, "Skybox" | "LightingService")) || parent.is_some_and(|parent| class.accepts_parent(parent));
+    parent_ok && rule_blocker(class, parent).is_none()
+}
+
+fn rule_blocker(class: &'static ClassDescriptor, parent: Option<&Instance>) -> Option<String> {
+    let parent = parent?;
+    shade_core::custom::rules_active().then(|| shade_core::custom::check_parent_class(class, parent).err()).flatten()
 }
 
 fn step_highlight(entries: &[(&'static ClassDescriptor, bool)], current: Option<usize>, forward: bool) -> Option<usize> {
@@ -1588,7 +1610,8 @@ pub fn insert_menu(ui: &mut egui::Ui, parent: Option<Instance>, actions: &mut Ve
                 chosen = Some(*class);
             }
             if !placeable {
-                row.on_hover_text(format!("Select a {} first", class.required_parents().join(" or ")));
+                let hint = rule_blocker(class, parent.as_ref()).unwrap_or_else(|| format!("Select a {} first", class.required_parents().join(" or ")));
+                row.on_hover_text(hint);
             }
         }
         if entries.is_empty() {

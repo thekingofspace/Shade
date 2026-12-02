@@ -64,7 +64,7 @@ Within a section, fragments are sorted by their order number.
 The file is built in this order:
 
 1. `Base` fragments.
-2. Two types per enum: `Enum<Name>` for its items and `Enum<Name>_INTERNAL` for the enum itself.
+2. Two types per enum: `Enum<Name>` for its items and `Enum<Name>_INTERNAL` for the enum itself. Enums listed in `typedefs::DISTINCT_ITEM_ENUMS` (only `Allocation`) also get one subtype per item, `Enum<Name>_<Item>`, so overloads can tell the items apart.
 3. `Declarations` fragments.
 4. `ClassName`, `ServiceMap`, `GetServiceFunction` and `CreatableMap`.
 5. One `declare extern type` block per registered class, with its own properties and its `ClassMembers` fragments.
