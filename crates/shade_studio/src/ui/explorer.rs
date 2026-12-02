@@ -231,7 +231,7 @@ fn row(ui: &mut egui::Ui, state: &StudioState, instance: &Instance, actions: &mu
         return;
     }
     let selected = state.is_selected(instance);
-    icons::icon(ui, icons::for_instance(instance), 15.0);
+    icons::instance_icon(ui, instance, 15.0);
     let label = instance.name();
     let response = ui.add(egui::Button::selectable(selected, label).sense(egui::Sense::click_and_drag()));
     if state.reveal.as_ref() == Some(instance) {

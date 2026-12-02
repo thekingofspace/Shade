@@ -34,6 +34,7 @@ pub struct AssetTree {
     pub scenes: Vec<String>,
     pub assets: AssetNode,
     pub scripts: AssetNode,
+    pub classes: AssetNode,
     pub extensions: AssetNode,
 }
 
@@ -102,6 +103,7 @@ pub fn scan_project(project: &Project) -> AssetTree {
         scenes: project.scene_names(),
         assets: scan_directory(&project.assets_dir()),
         scripts: scan_directory(&project.scripts_dir()),
+        classes: scan_directory(&project.root().join(shade_core::custom::CLASSES_DIR)),
         extensions: scan_directory(&project.extensions_dir()),
     }
 }
@@ -135,6 +137,7 @@ pub fn load_project(root: &Path, create: bool) -> Result<LoadedProject, ProjectE
     shade_core::extension::set_host(shade_core::extension::HostInfo::new(shade_core::extension::HostKind::Studio).with_project(&project));
     let vfs = project.vfs();
     let scene = project.start_scene().to_string();
+    shade_core::custom::load_project(project.root());
     let game = project.load_scene(&scene, Some(vfs.clone()))?;
     let server = project.load_server()?;
     let shared = project.load_shared()?;
@@ -167,6 +170,8 @@ pub enum StudioEvent {
     SoundGraphOpened { path: PathBuf, result: Result<shade_core::sound::graph::SoundGraph, String> },
     AssetsChanged(String),
     ScriptFolders(Vec<crate::script_sync::FolderScan>),
+    ClassesScanned(crate::class_sync::ClassScan),
+    ClassIcons(crate::class_sync::ClassIcons),
     ModelLoaded { relative: String, mesh: Option<String>, result: Result<std::sync::Arc<shade_core::mesh::ModelData>, String> },
     AnimationOpened { name: String, result: Result<shade_core::animation::AnimationData, String> },
     AnimationSaved { relative: String, result: Result<(), String> },
@@ -226,6 +231,8 @@ pub enum StudioModal {
     UnsavedChanges(Navigation),
     NewScene { name: String, error: Option<String> },
     NewExtension { name: String, error: Option<String> },
+    NewClass { name: String, error: Option<String> },
+    NewEnum { name: String, error: Option<String> },
     About,
     Error(String),
     DeleteAsset(PathBuf),
@@ -345,6 +352,7 @@ pub struct StudioState {
     pub expose_pick_key: Option<String>,
     pub expose_drafts: HashMap<String, shade_core::scripting::expose_source::ExposeValue>,
     pub script_sync: crate::script_sync::ScriptSync,
+    pub class_sync: crate::class_sync::ClassSync,
     pub autoplay: bool,
     pub scan_cooldown: f32,
     pub events_tx: Sender<StudioEvent>,
@@ -468,6 +476,7 @@ impl StudioState {
             expose_pick_key: None,
             expose_drafts: HashMap::new(),
             script_sync: crate::script_sync::ScriptSync::default(),
+            class_sync: crate::class_sync::ClassSync::default(),
             autoplay: false,
             scan_cooldown: 0.0,
             events_tx,

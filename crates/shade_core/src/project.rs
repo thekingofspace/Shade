@@ -547,6 +547,7 @@ fn serialize_with(instance: &Instance, include_file_storage: bool) -> Option<Ser
             }
             SerializedValue::from_variant(&value).map(|value| (property.name.to_string(), value))
         })
+        .chain(crate::custom::extra_values(instance))
         .collect();
     Some(SerializedInstance {
         class: instance.class_name().to_string(),
@@ -610,9 +611,14 @@ pub fn encode_file_storage(root: &Instance) -> Result<Vec<(String, Vec<u8>)>, Pr
         .collect()
 }
 
+enum ReferenceSlot {
+    Property(&'static PropertyDescriptor),
+    Raw(String),
+}
+
 struct PendingReference {
     instance: Instance,
-    property: &'static PropertyDescriptor,
+    slot: ReferenceSlot,
     target: Option<Uuid>,
 }
 
@@ -626,6 +632,7 @@ fn apply(instance: &Instance, property: &'static PropertyDescriptor, value: Vari
                 bevy::log::warn!("could not restore {}.{}: {error}", instance.full_name(), property.name);
             }
         }
+        Err(error) if instance.class().meta.custom.is_some() => crate::custom::report_restore_failure(instance, property.name, &error),
         Err(error) => bevy::log::warn!("could not restore {}.{}: {error}", instance.full_name(), property.name),
     }
 }
@@ -636,9 +643,16 @@ fn build(
     by_uuid: &mut HashMap<Uuid, Instance>,
     references: &mut Vec<PendingReference>,
 ) -> Option<Instance> {
-    let Some(class) = class_registry().get(&data.class) else {
-        bevy::log::warn!("skipping {} \"{}\": class is not registered", data.class, data.name);
-        return None;
+    let class = match class_registry().get(&data.class) {
+        Some(class) => class,
+        None if crate::custom::parse::is_identifier(&data.class) => {
+            bevy::log::warn!("{} \"{}\": class is not defined; keeping its data until the class exists", data.class, data.name);
+            crate::custom::placeholder(&data.class)
+        }
+        None => {
+            bevy::log::warn!("skipping {} \"{}\": class is not registered", data.class, data.name);
+            return None;
+        }
     };
     if class.is_abstract {
         bevy::log::warn!("skipping {} \"{}\": class is abstract", data.class, data.name);
@@ -649,11 +663,19 @@ fn build(
     by_uuid.insert(data.uuid, instance.clone());
     for (name, value) in &data.properties {
         let Some(property) = class.find_property(name) else {
+            if class.meta.custom.is_some() {
+                match value {
+                    SerializedValue::Instance(target) => {
+                        references.push(PendingReference { instance: instance.clone(), slot: ReferenceSlot::Raw(name.clone()), target: *target });
+                    }
+                    _ => crate::custom::store_serialized(&instance, name, value.clone()),
+                }
+            }
             continue;
         };
         match (property.kind, value) {
             (PropertyKind::Instance(_), SerializedValue::Instance(target)) => {
-                references.push(PendingReference { instance: instance.clone(), property, target: *target });
+                references.push(PendingReference { instance: instance.clone(), slot: ReferenceSlot::Property(property), target: *target });
             }
             _ => apply(&instance, property, value.clone().into_variant(|_| None)),
         }
@@ -689,13 +711,23 @@ fn build(
 fn resolve_references(by_uuid: &HashMap<Uuid, Instance>, references: Vec<PendingReference>) {
     for reference in references {
         let target = reference.target.and_then(|uuid| by_uuid.get(&uuid).cloned());
-        if reference.property.name == "Behaviour" {
-            if target.as_ref().is_none_or(|target| target.class_name() == "BehaviourScript") && !reference.instance.is_a("BaseScript") {
+        let property = match reference.slot {
+            ReferenceSlot::Property(property) => property,
+            ReferenceSlot::Raw(name) => {
+                crate::custom::store_raw(&reference.instance, &name, Variant::Instance(target));
+                continue;
+            }
+        };
+        if property.name == "Behaviour" {
+            if target.as_ref().is_none_or(|target| target.class_name() == "BehaviourScript")
+                && !reference.instance.is_a("BaseScript")
+                && crate::custom::behaviour_allowed(&reference.instance)
+            {
                 reference.instance.restore_behaviour(target.as_ref());
             }
             continue;
         }
-        apply(&reference.instance, reference.property, Variant::Instance(target));
+        apply(&reference.instance, property, Variant::Instance(target));
     }
 }
 

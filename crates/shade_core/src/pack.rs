@@ -204,6 +204,35 @@ mod tests {
     }
 
     #[test]
+    fn packed_games_read_custom_classes_without_icons() {
+        let _mounting = MOUNTING.lock();
+        let folder = std::env::temp_dir().join(format!("shade-packed-classes-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut files = BTreeMap::new();
+        files.insert(String::from("classes/PackedCrate.class"), b"class PackedCrate\nproperty Size: number = 4\nmethod Open(): string\n".to_vec());
+        files.insert(String::from("classes/PackedCrate/unit.luau"), crate::scripting::compile_bytecode(b"function class.Open(self) return 'open' end").unwrap());
+        files.insert(String::from("classes/Nested/PackedGem.class"), b"class PackedGem\ninherits PackedCrate\nproperty Grade: Enum.PackedGrade = High\n".to_vec());
+        files.insert(String::from("classes/Nested/PackedGrade.enum"), b"enum PackedGrade\nLow\nHigh\n".to_vec());
+        let key = random_key();
+        write_pack(&folder.join(PACK_FILE), &files, key).unwrap();
+        std::fs::create_dir_all(folder.join("classes/PackedCrate")).unwrap();
+        std::fs::write(folder.join("classes/PackedCrate/icon.svg"), "<svg/>").unwrap();
+        mount(&folder, key).unwrap();
+        let sources = crate::custom::read_sources(&folder);
+        *MOUNTED.write() = None;
+        let _ = std::fs::remove_dir_all(&folder);
+        let names: Vec<&str> = sources.classes.iter().map(|source| source.class_path.as_str()).collect();
+        assert_eq!(names, ["classes/Nested/PackedGem.class", "classes/PackedCrate.class"]);
+        assert_eq!(sources.enums.iter().map(|source| source.path.as_str()).collect::<Vec<_>>(), ["classes/Nested/PackedGrade.enum"]);
+        assert!(sources.classes.iter().all(|source| source.icon_path.is_none()));
+        let built = crate::custom::build(sources);
+        assert!(built.diagnostics.is_empty(), "{:?}", built.diagnostics);
+        let crate_class = built.classes.iter().find(|class| class.name == "PackedCrate").unwrap();
+        assert!(crate_class.unit.is_some());
+        assert_eq!(built.classes.iter().map(|class| class.name).collect::<Vec<_>>(), ["PackedCrate", "PackedGem"]);
+    }
+
+    #[test]
     fn packs_round_trip_and_reject_wrong_keys() {
         let _mounting = MOUNTING.lock();
         let folder = std::env::temp_dir().join(format!("shade-pack-{}", uuid::Uuid::new_v4()));

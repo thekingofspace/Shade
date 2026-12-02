@@ -98,6 +98,10 @@ pub enum Action {
     CreateScene(String),
     SetStartScene(String),
     NewExtension,
+    NewClass,
+    CreateClass(String),
+    NewEnum,
+    CreateEnum(String),
     CreateExtension(String),
     RefreshAssets,
     OpenSettings,
@@ -178,6 +182,7 @@ pub fn studio_ui(
     play::step_server(&mut context, time.delta_secs_f64());
     context.state.run_due_relayout();
     crate::script_sync::tick(&mut context, time.delta_secs());
+    crate::class_sync::tick(&mut context, time.delta_secs());
     if !context.state.is_playing() {
         context.state.command_bar.step(time.delta_secs_f64());
     }
@@ -434,6 +439,14 @@ fn show_modal(ctx: &egui::Context, state: &mut StudioState, actions: &mut Vec<Ac
                 ui.label("Creates a Rust crate in the project's extensions folder. It is compiled into the game and server.");
                 name_prompt(ui, "New Extension", name, error, Action::CreateExtension, actions);
             }
+            StudioModal::NewClass { name, error } => {
+                ui.label("Creates classes/<Name>.class and classes/<Name>/unit.luau. The class shows up in Insert once it loads.");
+                name_prompt(ui, "New Class", name, error, Action::CreateClass, actions);
+            }
+            StudioModal::NewEnum { name, error } => {
+                ui.label("Creates classes/<Name>.enum. Scripts use it as Enum.<Name> and .class files as a property type.");
+                name_prompt(ui, "New Enum", name, error, Action::CreateEnum, actions);
+            }
             StudioModal::About => {
                 ui.heading("Shade Studio");
                 ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
@@ -559,6 +572,8 @@ fn poll_events(context: &mut StudioContext, actions: &mut Vec<Action>) {
             StudioEvent::ExposeWritten { path, before, after, source_path, key, literal } => crate::expose_panel::written(context, path, before, after, source_path, key, literal),
             StudioEvent::RobloxExported(result) => crate::roblox_studio::finish_export(context, result),
             StudioEvent::ScriptFolders(scans) => crate::script_sync::apply(context, scans),
+            StudioEvent::ClassesScanned(scan) => crate::class_sync::apply(context, scan),
+            StudioEvent::ClassIcons(images) => icons::set_class_icons(images),
             StudioEvent::AssetsChanged(message) => {
                 context.state.status = message;
                 context.state.refresh_assets();
@@ -1334,6 +1349,28 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
             Err(error) => context.state.modal = Some(StudioModal::Error(error.to_string())),
         },
         Action::NewExtension => context.state.modal = Some(StudioModal::NewExtension { name: String::new(), error: None }),
+        Action::NewClass => context.state.modal = Some(StudioModal::NewClass { name: String::new(), error: None }),
+        Action::NewEnum => context.state.modal = Some(StudioModal::NewEnum { name: String::new(), error: None }),
+        Action::CreateEnum(name) => match shade_core::custom::create_enum_file(context.state.project.root(), name.trim()) {
+            Ok(path) => {
+                context.state.modal = None;
+                context.state.status = format!("Created {path}");
+                context.state.class_sync.rescan_now();
+                context.state.refresh_assets();
+                context.state.open_path(context.state.project.root().join(&path));
+            }
+            Err(error) => context.state.modal = Some(StudioModal::NewEnum { name, error: Some(error) }),
+        },
+        Action::CreateClass(name) => match shade_core::custom::create_files(context.state.project.root(), name.trim()) {
+            Ok(class_path) => {
+                context.state.modal = None;
+                context.state.status = format!("Created {class_path}");
+                context.state.class_sync.rescan_now();
+                context.state.refresh_assets();
+                context.state.open_path(context.state.project.root().join(&class_path));
+            }
+            Err(error) => context.state.modal = Some(StudioModal::NewClass { name, error: Some(error) }),
+        },
         Action::CreateExtension(name) => match compile::create_extension(&context.state.project, &context.settings.engine_root(), &name) {
             Ok(directory) => {
                 context.state.modal = None;
@@ -1464,7 +1501,7 @@ fn insert_row(ui: &mut egui::Ui, class: &ClassDescriptor, placeable: bool, highl
     let icon = icons::for_class(class.name);
     let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + 4.0 + INSERT_ICON_SIZE * 0.5, rect.center().y), egui::Vec2::splat(INSERT_ICON_SIZE));
     let icon_color = if placeable { icons::color_for(ui, icon) } else { visuals.weak_text_color() };
-    icons::paint(ui.painter(), icon_rect, icon, icon_color);
+    icons::paint_class(ui.painter(), icon_rect, class.name, icon_color);
     let text_color = if !placeable {
         visuals.weak_text_color()
     } else if highlighted {

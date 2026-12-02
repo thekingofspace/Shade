@@ -1,4 +1,4 @@
-use mlua::{AnyUserData, Error, FromLua, IntoLua, Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value};
+use mlua::{AnyUserData, Error, FromLua, IntoLua, LightUserData, Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value};
 
 use crate::enums::{EnumDescriptor, EnumItem, registry};
 
@@ -23,19 +23,20 @@ fn cache(lua: &Lua, key: &str) -> mlua::Result<Table> {
 
 pub fn enum_value(lua: &Lua, descriptor: &'static EnumDescriptor) -> mlua::Result<Value> {
     let types = cache(lua, ENUM_CACHE)?;
-    if let Value::UserData(existing) = types.raw_get::<Value>(descriptor.name)? {
+    let key = LightUserData(std::ptr::from_ref(descriptor).cast_mut().cast());
+    if let Value::UserData(existing) = types.raw_get::<Value>(key)? {
         return Ok(Value::UserData(existing));
     }
     let value = Value::UserData(lua.create_userdata(LuaEnum(descriptor))?);
-    types.raw_set(descriptor.name, &value)?;
+    types.raw_set(key, &value)?;
     Ok(value)
 }
 
 impl IntoLua for EnumItem {
     fn into_lua(self, lua: &Lua) -> mlua::Result<Value> {
         let items = cache(lua, ITEM_CACHE)?;
-        let key = self.full_name();
-        if let Value::UserData(existing) = items.raw_get::<Value>(key.as_str())? {
+        let key = LightUserData(std::ptr::from_ref(self.descriptor()).cast_mut().cast());
+        if let Value::UserData(existing) = items.raw_get::<Value>(key)? {
             return Ok(Value::UserData(existing));
         }
         let value = Value::UserData(lua.create_userdata(LuaEnumItem(self))?);
@@ -77,6 +78,10 @@ impl UserData for LuaEnum {
 
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("GetEnumItems", |_, this, ()| Ok(this.0.all_items().collect::<Vec<_>>()));
+        methods.add_method("FromName", |_, this, name: String| Ok(this.0.item_by_name(&name)));
+        methods.add_method("FromValue", |_, this, value: f64| {
+            Ok((value >= 0.0 && value.fract() == 0.0 && value <= u32::MAX as f64).then(|| this.0.item_by_value(value as u32)).flatten())
+        });
         methods.add_meta_method(MetaMethod::Index, |_, this, name: String| {
             this.0
                 .item_by_name(&name)
@@ -118,5 +123,7 @@ end
 
 declare extern type Enum with
 	function GetEnumItems(self): { any }
+	function FromName(self, name: string): EnumItem?
+	function FromValue(self, value: number): EnumItem?
 end
 "#);

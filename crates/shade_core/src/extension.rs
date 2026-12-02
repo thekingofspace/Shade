@@ -23,6 +23,10 @@ pub trait ShadeExtension: Send + Sync + 'static {
         Vec::new()
     }
 
+    fn icons(&self) -> Vec<(&'static str, &'static str)> {
+        Vec::new()
+    }
+
     fn lua_methods(&self, _lua: &Lua, _class: &'static ClassDescriptor) -> mlua::Result<Vec<(&'static str, Function)>> {
         Ok(Vec::new())
     }
@@ -186,6 +190,10 @@ pub fn register_extension(extension: Arc<dyn ShadeExtension>) -> Result<bool, sh
     }
     EXTENSIONS.write().push(extension);
     Ok(true)
+}
+
+pub fn class_icons() -> Vec<(&'static str, &'static str)> {
+    extensions().iter().flat_map(|extension| extension.icons()).collect()
 }
 
 pub fn configure_plugins(plugins: PluginGroupBuilder) -> PluginGroupBuilder {

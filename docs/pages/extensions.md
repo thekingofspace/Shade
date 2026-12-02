@@ -45,6 +45,22 @@ Besides `classes`, `enums`, `lua_methods`, `index`, `setup_runtime`, `setup_netw
 | `scene_started(scene, game)` | A scene's game tree has started running (in the player, and in Studio when Play starts or switches scene). Set up per-scene state here. |
 | `scene_ended(scene, game)` | The running scene is being left. Its instances are destroyed and its scripts stop, so drop anything the extension made for it. The next visit starts completely fresh. |
 
+## Classes and services
+
+`classes()` registers instance classes. A class whose superclass is `instance::classes::SERVICE_INSTANCE` and whose meta has a scope (`ClassMeta::new("*").scope(ServiceScope::Client)`, or `Server`, `Both`, `Shared`) is a service: every tree in its scope gets one by default, `game:GetService` returns it, it saves with its tree, and it appears in the Explorer, `types.d.luau` (`ServiceMap`) and the class reference. Ordinary classes use `ClassMeta::new("*").creatable("Extensions")` to show up in Studio's Insert menu. See [Example: Steam extension](steam-extension.md) for a service and a class, and [Shade Script in extensions](shade-script.md#shade-script-in-extensions) for classes written in Luau and shipped in the crate's `classes/` folder.
+
+### Class icons
+
+`icons()` gives Studio an SVG icon for each of your classes, as pairs of class name and file path:
+
+```rust
+fn icons(&self) -> Vec<(&'static str, &'static str)> {
+    vec![("RadarService", concat!(env!("CARGO_MANIFEST_DIR"), "/icons/RadarService.svg"))]
+}
+```
+
+Studio reads and rasterizes the files when it starts and when classes reload, and draws them in the Explorer, the Insert menu and the Properties header. Only the path is compiled into the extension, so the SVG data never reaches a compiled game. If the path doesn't exist (a bundled extension built on another machine), Studio looks for the same `crates/...` path in the engine source it uses. Classes without an icon get the extension icon.
+
 ## Networking
 
 Shade connects clients and servers with TCP by default. A **transport** carries the same connection over something else: Steam networking, a relay, WebRTC, an in-memory pipe. Addresses pick the transport by scheme:

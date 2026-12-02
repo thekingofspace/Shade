@@ -54,6 +54,7 @@ pub struct ClassMeta {
     pub strict_parents: bool,
     pub leaf: bool,
     pub toggles: &'static [PropertyToggle],
+    pub custom: Option<&'static crate::custom::CustomShape>,
     live: std::sync::atomic::AtomicUsize,
 }
 
@@ -70,6 +71,7 @@ impl ClassMeta {
             strict_parents: false,
             leaf: false,
             toggles: &[],
+            custom: None,
             live: std::sync::atomic::AtomicUsize::new(0),
         }
     }
@@ -127,6 +129,11 @@ impl ClassMeta {
         self.resolve_child = Some(resolver);
         self
     }
+
+    pub const fn custom(mut self, shape: &'static crate::custom::CustomShape) -> Self {
+        self.custom = Some(shape);
+        self
+    }
 }
 
 pub type ClassDescriptor = shade_class::Class<InstanceModel>;
@@ -144,6 +151,7 @@ pub trait ClassExt {
     fn required_parents(&self) -> &'static [&'static str];
     fn accepts_parent(&self, parent: &Instance) -> bool;
     fn property_shown(&'static self, instance: &Instance, property: &str) -> bool;
+    fn is_custom(&self) -> bool;
 }
 
 impl ClassExt for ClassDescriptor {
@@ -164,7 +172,7 @@ impl ClassExt for ClassDescriptor {
     }
 
     fn is_service(&'static self) -> bool {
-        self.superclasses().any(|class| std::ptr::eq(class, &classes::SERVICE_INSTANCE))
+        self.meta.custom.is_some_and(|shape| shape.service.is_some()) || self.superclasses().any(|class| std::ptr::eq(class, &classes::SERVICE_INSTANCE))
     }
 
     fn child_resolver(&'static self) -> Option<ChildResolver> {
@@ -185,28 +193,52 @@ impl ClassExt for ClassDescriptor {
             .filter(|(_, shown)| shown.contains(&property))
             .all(|(switch, _)| instance.get_property(switch).is_ok_and(|value| value == Variant::Bool(true)))
     }
+
+    fn is_custom(&self) -> bool {
+        self.meta.custom.is_some()
+    }
 }
 
-static REGISTRY: LazyLock<RwLock<Arc<ClassRegistry>>> = LazyLock::new(|| {
-    RwLock::new(Arc::new(
-        ClassRegistry::new(&classes::all_classes()).expect("built-in class hierarchy is valid"),
-    ))
+struct Registries {
+    base: Vec<&'static ClassDescriptor>,
+    custom: Vec<&'static ClassDescriptor>,
+    current: Arc<ClassRegistry>,
+}
+
+static REGISTRY: LazyLock<RwLock<Registries>> = LazyLock::new(|| {
+    let base = classes::all_classes();
+    let current = Arc::new(ClassRegistry::new(&base).expect("built-in class hierarchy is valid"));
+    RwLock::new(Registries { base, custom: Vec::new(), current })
 });
 
 pub fn class_registry() -> Arc<ClassRegistry> {
-    REGISTRY.read().clone()
+    REGISTRY.read().current.clone()
 }
 
 pub fn register_classes(new_classes: &[&'static ClassDescriptor]) -> Result<(), shade_class::RegistryError> {
     let mut registry = REGISTRY.write();
-    let mut all = registry.all().to_vec();
+    let mut base = registry.base.clone();
     for class in new_classes {
-        if !all.iter().any(|existing| std::ptr::eq(*existing, *class)) {
-            all.push(class);
+        if !base.iter().any(|existing| std::ptr::eq(*existing, *class)) {
+            base.push(class);
         }
     }
-    *registry = Arc::new(ClassRegistry::new(&all)?);
+    let all: Vec<&'static ClassDescriptor> = base.iter().chain(registry.custom.iter()).copied().collect();
+    registry.current = Arc::new(ClassRegistry::new(&all)?);
+    registry.base = base;
     Ok(())
+}
+
+pub fn set_custom_classes(custom: Vec<&'static ClassDescriptor>) -> Result<(), shade_class::RegistryError> {
+    let mut registry = REGISTRY.write();
+    let all: Vec<&'static ClassDescriptor> = registry.base.iter().chain(custom.iter()).copied().collect();
+    registry.current = Arc::new(ClassRegistry::new(&all)?);
+    registry.custom = custom;
+    Ok(())
+}
+
+pub fn is_builtin_class(name: &str) -> bool {
+    REGISTRY.read().base.iter().any(|class| class.name == name)
 }
 
 pub fn creatable_classes() -> Vec<&'static ClassDescriptor> {

@@ -94,6 +94,17 @@ pub fn asset_browser(ui: &mut egui::Ui, state: &StudioState, actions: &mut Vec<A
         egui::CollapsingHeader::new("📜 Scripts").default_open(true).show(ui, |ui| {
             directory(ui, &state.assets.scripts, &assets_root, None, false, actions);
         });
+        egui::CollapsingHeader::new("◆ Shade Script").default_open(true).show(ui, |ui| {
+            directory(ui, &state.assets.classes, &assets_root, None, false, actions);
+            ui.horizontal(|ui| {
+                if ui.small_button("+ New Class").clicked() {
+                    actions.push(Action::NewClass);
+                }
+                if ui.small_button("+ New Enum").clicked() {
+                    actions.push(Action::NewEnum);
+                }
+            });
+        });
         egui::CollapsingHeader::new("🔧 Extensions").default_open(false).show(ui, |ui| {
             directory(ui, &state.assets.extensions, &assets_root, None, false, actions);
             if ui.small_button("+ New Extension").clicked() {
@@ -345,7 +356,8 @@ fn file_icon(name: &str) -> Icon {
     let extension = name.rsplit_once('.').map(|(_, extension)| extension.to_ascii_lowercase()).unwrap_or_default();
     match extension.as_str() {
         "luau" | "lua" => Icon::Script,
-        "shademodel" => Icon::Package,
+        "shademodel" | "class" => Icon::Package,
+        "enum" => Icon::GuiList,
         "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tga" | "gif" | "hdr" | "exr" => Icon::Image,
         "wav" | "ogg" | "mp3" | "flac" => Icon::Speaker,
         "glb" | "gltf" | "obj" | "fbx" => Icon::ModelFile,

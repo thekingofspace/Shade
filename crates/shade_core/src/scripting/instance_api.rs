@@ -49,7 +49,7 @@ impl UserData for LuaInstance {
                     return Ok(());
                 }
             }
-            new_index(&this.0, key, value)
+            new_index(lua, &this.0, key, value)
         });
         methods.add_meta_method(MetaMethod::ToString, |_, this, ()| Ok(this.0.name()));
         methods.add_meta_function(MetaMethod::Eq, |_, (a, b): (AnyUserData, AnyUserData)| {
@@ -105,6 +105,14 @@ fn index(lua: &Lua, instance: &Instance, key: Value) -> mlua::Result<Value> {
     let runtime = runtime_handle(lua)?;
     if let Some(method) = runtime.methods.resolve(instance.class_name(), &key) {
         return Ok(Value::Function(method.clone()));
+    }
+    if instance.class().meta.custom.is_some() {
+        if let Some(method) = instance.class().superclasses().find_map(|class| runtime.methods.resolve(class.name, &key)) {
+            return Ok(Value::Function(method.clone()));
+        }
+        if let Some(member) = runtime.classes.member(lua, &runtime, instance, &key)? {
+            return Ok(member);
+        }
     }
     if matches!(key.as_str(), "Expose" | "ExposedUpdate") && !instance.is_a("BaseScript") && instance.behaviour().is_some()
         && let Some(copy) = running_behaviour(lua, instance)?
@@ -202,10 +210,13 @@ fn index(lua: &Lua, instance: &Instance, key: Value) -> mlua::Result<Value> {
     Err(invalid_member(instance, &key))
 }
 
-fn property_value(instance: &Instance, key: &str, value: &Value) -> mlua::Result<(&'static crate::instance::PropertyDescriptor, Variant)> {
+fn property_value(instance: &Instance, key: &str, value: &Value, inside: bool) -> mlua::Result<(&'static crate::instance::PropertyDescriptor, Variant)> {
     let Some(property) = instance.class().find_property(key) else {
         return Err(invalid_member(instance, key));
     };
+    if property.read_only && instance.class().meta.custom.is_some() && !inside {
+        return Err(Error::runtime(format!("{} is a read-only property of {}", property.name, instance.class_name())));
+    }
     if let crate::instance::PropertyKind::Asset(filter) = property.kind {
         let reference = super::asset_api::asset_reference(value)?;
         if let Some(path) = &reference
@@ -224,16 +235,42 @@ fn property_value(instance: &Instance, key: &str, value: &Value) -> mlua::Result
             value.type_name()
         )));
     }
-    if !instance.is_property_writable(property) {
+    if !instance.is_property_writable(property) && !(inside && property.read_only && property.set.is_some()) {
         return Err(Error::runtime(format!("{} of {} is read-only", property.name, instance.full_name())));
     }
     let variant = variant.coerce(property.kind).map_err(|message| Error::runtime(format!("Unable to assign property {}. {message}", property.name)))?;
     Ok((property, variant))
 }
 
-fn new_index(instance: &Instance, key: Value, value: Value) -> mlua::Result<()> {
+fn custom_write(lua: &Lua, instance: &Instance, key: &str, value: Value) -> mlua::Result<(&'static crate::instance::PropertyDescriptor, Variant)> {
+    let runtime = runtime_handle(lua)?;
+    runtime.classes.ensure(lua, &runtime, instance)?;
+    if key == "Data" {
+        return Err(Error::runtime(format!("Data of {} can't be replaced; change fields of self.Data instead", instance.class_name())));
+    }
+    if let Some(member) = crate::custom::member(instance.class_name(), key) {
+        let kind = match member {
+            crate::custom::Member::Method(_) => "method",
+            crate::custom::Member::Event(_) => "event",
+        };
+        return Err(Error::runtime(format!("{key} is {} {kind} of {} and can't be assigned", if kind == "event" { "an" } else { "a" }, instance.class_name())));
+    }
+    let property = instance.class().find_property(key).ok_or_else(|| invalid_member(instance, key))?;
+    let inside = runtime.classes.inside_class(lua, instance);
+    if property.read_only && !inside {
+        return Err(Error::runtime(format!("{} is a read-only property of {}", property.name, instance.class_name())));
+    }
+    let value = if inside { value } else { runtime.classes.changing(instance, property.name, value)? };
+    property_value(instance, key, &value, inside)
+}
+
+fn new_index(lua: &Lua, instance: &Instance, key: Value, value: Value) -> mlua::Result<()> {
     let key = key_string(instance, &key)?;
-    let (property, variant) = property_value(instance, &key, &value)?;
+    let (property, variant) = if instance.class().meta.custom.is_some() {
+        custom_write(lua, instance, &key, value)?
+    } else {
+        property_value(instance, &key, &value, false)?
+    };
     instance.apply_coerced(property, variant).map_err(to_lua_error)
 }
 
@@ -253,7 +290,8 @@ fn bulk_update(lua: &Lua, updates: Table) -> mlua::Result<usize> {
         for pair in super::unproxy(&properties).pairs::<Value, Value>() {
             let (name, value) = pair?;
             let name = key_string(&instance, &name)?;
-            let change = property_value(&instance, &name, &value).map_err(|error| Error::runtime(format!("BulkUpdate: {}", super::scheduler::error_message(&error))))?;
+            let change = if instance.class().meta.custom.is_some() { custom_write(lua, &instance, &name, value) } else { property_value(&instance, &name, &value, false) }
+                .map_err(|error| Error::runtime(format!("BulkUpdate: {}", super::scheduler::error_message(&error))))?;
             if change.0.name == "Parent" {
                 parent = Some(change);
             } else {
@@ -374,9 +412,19 @@ fn base_instance_methods(lua: &Lua, wrap_yielding: &Function) -> mlua::Result<Ve
         ("Destroy", method(lua, |_, this: Instance| this.destroy().map_err(to_lua_error))?),
         (
             "Clone",
-            method(lua, |_, this: Instance| {
+            method(lua, |lua, this: Instance| {
+                if crate::custom::generation() > 0
+                    && let Some(internal) = std::iter::once(this.clone()).chain(this.descendants()).find(|instance| instance.class().meta.custom.is_some_and(|shape| shape.internal))
+                    && !runtime_handle(lua)?.classes.inside_unit(lua)
+                {
+                    return Err(Error::runtime(format!("{} can only be created by class code, so only a class's unit can Clone it", internal.class_name())));
+                }
                 let copy = this.clone_instance().map_err(to_lua_error)?;
                 crate::gc::note(&copy, copy.subtree_size(crate::gc::WEIGHT_LIMIT), crate::gc::Reason::Cloned);
+                if crate::custom::generation() > 0 {
+                    let runtime = runtime_handle(lua)?;
+                    runtime.classes.ensure_tree(lua, &runtime, &copy)?;
+                }
                 Ok(copy)
             })?,
         ),
@@ -708,8 +756,16 @@ pub fn create_instance_library(lua: &Lua) -> mlua::Result<Table> {
     let library = lua.create_table()?;
     library.set(
         "new",
-        lua.create_function(|_, (class_name, parent): (String, Option<Instance>)| {
-            let instance = Instance::new(&class_name).map_err(to_lua_error)?;
+        lua.create_function(|lua, (class_name, parent): (String, Option<Instance>)| {
+            let internal = class_registry().get(&class_name).filter(|class| class.meta.custom.is_some_and(|shape| shape.internal && shape.service.is_none()));
+            let instance = match internal {
+                Some(class) if runtime_handle(lua)?.classes.inside_unit(lua) => Instance::new_of(class),
+                _ => Instance::new(&class_name).map_err(to_lua_error)?,
+            };
+            if instance.class().meta.custom.is_some() {
+                let runtime = runtime_handle(lua)?;
+                runtime.classes.ensure(lua, &runtime, &instance)?;
+            }
             match parent {
                 Some(parent) => instance.set_parent(Some(&parent)).map_err(to_lua_error)?,
                 None => crate::gc::note(&instance, 1, crate::gc::Reason::Created),

@@ -922,10 +922,72 @@ pub fn for_class(class_name: &str) -> Icon {
 }
 
 fn inherited(class_name: &str) -> Icon {
+    if shade_core::custom::find(class_name).is_some() {
+        return Icon::Package;
+    }
     if let Some(icon) = shade_core::instance::class_registry().get(class_name).and_then(|class| class.ancestry().skip(1).find_map(|ancestor| known(ancestor.name))) {
         return icon;
     }
     if shade_core::extension::is_extension_class(class_name) { Icon::Extension } else { Icon::Generic }
+}
+
+#[derive(Default)]
+struct ClassTextures {
+    pending: Option<Vec<(String, Option<egui::ColorImage>)>>,
+    textures: std::collections::HashMap<String, egui::TextureHandle>,
+}
+
+static CLASS_TEXTURES: std::sync::LazyLock<std::sync::Mutex<ClassTextures>> = std::sync::LazyLock::new(Default::default);
+
+pub fn set_class_icons(images: Vec<(String, Option<egui::ColorImage>)>) {
+    if let Ok(mut textures) = CLASS_TEXTURES.lock() {
+        textures.pending = Some(images);
+    }
+}
+
+fn class_texture(ctx: &egui::Context, class_name: &str) -> Option<egui::TextureId> {
+    let mut textures = CLASS_TEXTURES.lock().ok()?;
+    if let Some(pending) = textures.pending.take() {
+        textures.textures.clear();
+        for (name, image) in pending {
+            if let Some(image) = image {
+                let handle = ctx.load_texture(format!("class-icon-{name}"), image, egui::TextureOptions::LINEAR);
+                textures.textures.insert(name, handle);
+            }
+        }
+    }
+    if textures.textures.is_empty() {
+        return None;
+    }
+    let class = shade_core::instance::class_registry().get(class_name);
+    let names: Vec<&str> = match class {
+        Some(class) => class.ancestry().map(|ancestor| ancestor.name).collect(),
+        None => vec![class_name],
+    };
+    names.into_iter().find_map(|name| textures.textures.get(name).map(egui::TextureHandle::id))
+}
+
+pub fn paint_class(painter: &egui::Painter, rect: Rect, class_name: &str, color: Color32) {
+    match class_texture(painter.ctx(), class_name) {
+        Some(texture) => {
+            painter.image(texture, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        }
+        None => paint(painter, rect, for_class(class_name), color),
+    }
+}
+
+pub fn class_icon(ui: &mut egui::Ui, class_name: &str, size: f32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let color = color_for(ui, for_class(class_name));
+    paint_class(ui.painter(), rect, class_name, color);
+    response
+}
+
+pub fn instance_icon(ui: &mut egui::Ui, instance: &Instance, size: f32) -> egui::Response {
+    if instance.class().meta.custom.is_some() || class_texture(ui.ctx(), instance.class_name()).is_some() {
+        return class_icon(ui, instance.class_name(), size);
+    }
+    icon(ui, for_instance(instance), size)
 }
 
 fn known(class_name: &str) -> Option<Icon> {

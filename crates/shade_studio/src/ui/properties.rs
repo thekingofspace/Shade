@@ -15,18 +15,20 @@ pub fn properties_panel(ui: &mut egui::Ui, state: &StudioState, actions: &mut Ve
         return;
     };
     ui.horizontal(|ui| {
-        super::icons::icon(ui, super::icons::for_instance(&instance), 16.0);
+        super::icons::instance_icon(ui, &instance, 16.0);
         ui.label(egui::RichText::new(instance.class_name()).strong());
     });
     egui::ScrollArea::vertical().id_salt("properties_scroll").auto_shrink([false, false]).show(ui, |ui| {
         let is_script = instance.is_a("BaseScript");
         let has_behaviour = instance.behaviour().is_some();
+        let denied = !shade_core::custom::behaviour_allowed(&instance);
         let properties: Vec<(&'static str, &'static PropertyDescriptor)> = instance
             .class()
             .all_properties()
             .into_iter()
             .filter(|property| instance.class().property_shown(&instance, property.name))
             .filter_map(|property| match property.name {
+                "Behaviour" | "Awake" | "DenyExternalEditing" if denied => None,
                 "Behaviour" | "Awake" if is_script => None,
                 "DenyExternalEditing" if is_script => Some(("Expose", property)),
                 "DenyExternalEditing" if !has_behaviour => None,

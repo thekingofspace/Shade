@@ -15,6 +15,7 @@ pub mod signal_api;
 pub mod datastore_api;
 pub mod datasection_api;
 pub mod build_api;
+pub(crate) mod class_api;
 pub mod behaviour;
 pub mod expose;
 pub mod expose_source;
@@ -121,6 +122,7 @@ pub struct RuntimeShared {
     pub(crate) resume_fail: Table,
     chunks: Mutex<HashMap<String, Chunk>>,
     asset_folder: std::sync::OnceLock<crate::vfs::Vfs>,
+    pub(crate) classes: class_api::ClassRuntime,
 }
 
 #[derive(Default)]
@@ -242,6 +244,7 @@ impl RuntimeShared {
             let _ = self.script_data.raw_set(mlua::LightUserData(key as *mut std::ffi::c_void), Value::Nil);
         }
         self.modules.lock().prune();
+        self.classes.prune();
     }
 }
 
@@ -538,6 +541,7 @@ impl ScriptRuntime {
         let (require, module_settle) = require::create_functions(&lua, &wrap_yielding)?;
         let signal_wait = wrap_yielding.call::<Function>(signal_api::create_wait_impl(&lua)?)?;
         let methods = instance_api::build_method_table(&lua, &wrap_yielding, &memory_methods)?;
+        let classes = class_api::ClassRuntime::new(&lua)?;
 
         let networking = game.cast::<DataModel>().and_then(|game| game.networking());
         if let Some(networking) = &networking {
@@ -590,6 +594,7 @@ impl ScriptRuntime {
             resume_fail,
             chunks: Mutex::new(HashMap::new()),
             asset_folder: std::sync::OnceLock::new(),
+            classes,
         });
         lua.set_app_data(shared.clone());
 
@@ -657,6 +662,7 @@ impl ScriptRuntime {
         if shared.behaviours {
             behaviour::watch(&shared.game, true);
         }
+        shared.classes.sync(&lua, &shared);
         Ok(Self { lua, shared })
     }
 
@@ -887,6 +893,7 @@ impl ScriptRuntime {
     }
 
     pub fn step(&self) {
+        self.shared.classes.sync(&self.lua, &self.shared);
         crate::memory::maintain();
         self.collect_garbage();
         if let Some(network) = &self.shared.network {
@@ -1024,6 +1031,7 @@ impl Drop for ScriptRuntime {
         self.shared.close_handlers.lock().clear();
         self.shared.update_signals.lock().clear();
         self.shared.pending_starts.lock().clear();
+        self.shared.classes.release();
         let attached: Vec<Attached> = self.shared.attached.lock().drain().map(|(_, entry)| entry).collect();
         drop(attached);
         crate::memory::runtime_ended();

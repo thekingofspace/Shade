@@ -13,6 +13,7 @@ MyGame/
   server.shadeserver       the Server tree (ServerScriptService)
   environment.shadeenv     encrypted environment values
   assets/                  textures, meshes, sounds, shaders, models
+  classes/                 Shade Script: .class and .enum files, units, icons
   scripts/                 scripts without a DefaultPath, created on demand
     Main/                  client scripts of the Main scene
     Shared/                modules in GameModuleService
@@ -27,7 +28,7 @@ MyGame/
   build/                   compiled games
 ```
 
-Studio creates `assets/`, `scenes/` and `extensions/` when it opens a project, if they are missing. `scripts/` and its subfolders only appear when a script without a `DefaultPath` gets its file, and Studio removes a script folder again once moving or deleting scripts leaves it empty. `server.shadeserver` appears on the first save. `environment.shadeenv` appears when you add the first environment value. `plugins/` is only read if you create it; see [Studio plugins](plugins.md). `build/` appears after the first compile.
+Studio creates `assets/`, `scenes/` and `extensions/` when it opens a project, if they are missing. `scripts/` and its subfolders only appear when a script without a `DefaultPath` gets its file, and Studio removes a script folder again once moving or deleting scripts leaves it empty. `server.shadeserver` appears on the first save. `environment.shadeenv` appears when you add the first environment value. `plugins/` is only read if you create it; see [Studio plugins](plugins.md). `classes/` appears when you create the first class or enum; see [Shade Script](shade-script.md). `build/` appears after the first compile.
 
 ## project.shade
 

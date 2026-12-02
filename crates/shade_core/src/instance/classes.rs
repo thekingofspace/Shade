@@ -306,6 +306,9 @@ pub static BASE_INSTANCE: ClassDescriptor = ClassDescriptor {
                 if behaviour.is_some() && instance.is_a("BaseScript") {
                     return Err(InstanceError::InvalidValue(String::from("scripts, modules and behaviours can't have a Behaviour of their own")));
                 }
+                if behaviour.is_some() && !crate::custom::behaviour_allowed(instance) {
+                    return Err(InstanceError::InvalidValue(format!("{} instances can't take a Behaviour (its class declares behaviour denied)", instance.class_name())));
+                }
                 instance.set_behaviour(behaviour.as_ref());
                 Ok(())
             }),

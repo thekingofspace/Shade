@@ -1,4 +1,5 @@
 mod animation_editor;
+mod class_sync;
 mod command_bar;
 mod compile;
 mod expose_panel;
@@ -130,6 +131,9 @@ pub fn run_with_extensions(linked: &[&str]) {
     .add_plugins(window_state::WindowStatePlugin { remember: remember_window, initial: initial_window });
     shade_extensions::install(&mut app);
     if let Some(directory) = &options.write_types {
+        for diagnostic in shade_core::custom::load_project(directory) {
+            eprintln!("{}", diagnostic.text());
+        }
         match shade_core::typedefs::write_to(directory) {
             Ok(()) => println!("Wrote {}", directory.join(shade_core::typedefs::TYPES_FILE).display()),
             Err(error) => {

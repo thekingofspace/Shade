@@ -1,0 +1,5 @@
+class SteamFriendList
+property readonly Count: number = 0
+method Refresh(): number
+method Names(): { string }
+event Refreshed(count: number)

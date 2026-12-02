@@ -289,6 +289,7 @@ Only `name` is required. The other methods have empty defaults.
 | `name` | Give the extension a unique name. An extension with a name that is already registered is skipped. |
 | `classes` | Register class descriptors. |
 | `enums` | Register enums. |
+| `icons` | Give Studio an SVG icon for each of your classes. See [Class icons](extensions.md#class-icons). |
 | `lua_methods` | Add Luau methods to one of your classes. Called once per class. |
 | `index` | Answer `instance.Key` lookups that Shade does not resolve itself. It is asked before child names are tried. |
 | `setup_runtime` | Set up each Luau runtime, for example to add globals. |
@@ -297,7 +298,7 @@ Only `name` is required. The other methods have empty defaults.
 | `transports` | Register network transports, such as Steam. See [Networking](extensions.md#networking). |
 | `configure_plugins` | Change Bevy's default plugins before the app is built, for example for VR. Not called on the headless server. |
 
-Extensions can also find out where they run, feed and tap audio, add camera views, capture frames and inject input; see [Extension hooks](extensions.md). `shade_core::shade_extension!(MyExtension)` registers the extension at link time, so linking the crate is enough. Add Luau types with `luau_types!`, as described in [Generated types](types.md#types-from-extensions). The bundled `crates/shade_tween` crate is a complete example. Extension code must follow the engine's rules: no blocking, no engine locks held while calling Lua, and Lua only resumed by the scheduler. See [Engine](engine.md#the-scheduler).
+Extensions can also find out where they run, feed and tap audio, add camera views, capture frames and inject input; see [Extension hooks](extensions.md). `shade_core::shade_extension!(MyExtension)` registers the extension at link time, so linking the crate is enough. Add Luau types with `luau_types!`, as described in [Generated types](types.md#types-from-extensions). The bundled `crates/shade_tween` crate is a complete example, and [Example: Steam extension](steam-extension.md) walks through a small one. An extension crate can also ship [Shade Script](shade-script.md#shade-script-in-extensions) (`.class` and `.enum` files with Luau units) in its `classes/` folder. Extension code must follow the engine's rules: no blocking, no engine locks held while calling Lua, and Lua only resumed by the scheduler. See [Engine](engine.md#the-scheduler).
 
 ## Cross-compiling for Windows
 

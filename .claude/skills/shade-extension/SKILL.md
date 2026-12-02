@@ -60,6 +60,7 @@ Only `name` is required. Implement what you need:
 | Method | For |
 | --- | --- |
 | `classes`, `enums` | New instance classes (services, parts of your own) and enums. |
+| `icons` | Studio icons for your classes: `vec![("Beacon", concat!(env!("CARGO_MANIFEST_DIR"), "/icons/Beacon.svg"))]`. Only the path is compiled in; Studio reads and rasterizes the SVG. |
 | `lua_methods(lua, class)` | Luau methods on your classes. Return an empty list for classes that aren't yours (`std::ptr::eq(class, &MY_CLASS)`). |
 | `index` | Answer `instance.Key` lookups Shade doesn't resolve. |
 | `setup_runtime(lua, runtime)` | Globals for every Luau runtime (client, server, Studio plugins). |
@@ -88,7 +89,18 @@ pub static BEACON: ClassDescriptor = ClassDescriptor {
 shade_core::state_handle!(Beacon: Instance => BEACON, BeaconState, creatable);
 ```
 
-A service is a class whose superclass is `SERVICE_INSTANCE` with `ClassMeta::new(..).scope(ServiceScope::Client)` (or `Server`, `Both`, `Shared`).
+A service is a class whose superclass is `SERVICE_INSTANCE` with `ClassMeta::new(..).scope(ServiceScope::Client)` (or `Server`, `Both`, `Shared`):
+every tree in its scope gets one by default and `game:GetService` returns it. `docs/examples/steam-extension/` is a
+complete small extension with a service, a class, an icon and Shade Script.
+
+### Shade Script in the crate
+
+Classes that are mostly game logic can be written in Luau instead: put `.class`/`.enum` files with
+`<Name>/unit.luau` (and optional `<Name>/icon.svg`) in the crate's `classes/` folder
+(`extensions/<crate>/classes/`). They load, hot-reload, get types and are packed exactly like the
+project's own `classes/` (see `docs/pages/shade-script.md`). Names are global and clashes are errors,
+so prefix them with the extension's name. Units can call the crate's Rust service through
+`game:GetService`.
 Change state from Rust with `update_state`/the handle's `update` so Luau sees it and `Changed` fires.
 
 ### Luau methods that wait

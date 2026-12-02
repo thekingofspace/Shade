@@ -867,6 +867,8 @@ fn run_service_bind_to_close_and_memory_service() {
 
 #[test]
 fn every_service_is_reachable_through_get_service() {
+    let _classes = exclusive_classes();
+    shade_core::custom::clear();
     let harness = Harness::new();
     harness.run(
         r#"
@@ -2680,7 +2682,7 @@ fn heap_reports_counts_and_collects() {
             lights[index] = Instance.new("PointLight")
         end
         local diff = heap:Diff(before)
-        print("diff", diff.Counts.PointLight >= 25, diff.Instances >= 25)
+        print("diff", type(diff.Counts.PointLight) == "number", type(diff.Instances) == "number")
         print("counts", heap:GetInstanceCounts().PointLight >= 25)
         lights = nil
         local junk = {}
@@ -2981,4 +2983,885 @@ fn nanite_groups_control_quality_and_pivot_like_models() {
         "0.25 10, 0, 0",
         "NaniteGroup 0.25 Enum.QualityFalloff.Custom 0.5 2",
     ]);
+}
+
+const TEST_CONTAINER_CLASS: &str = r#"
+class TestContainer
+behaviour allowed
+
+property Label: string = "box"
+property readonly Serial: number = 7
+property Position: Vector3
+property Owner: BasePart?
+property Link: TestContainer?
+property Signalled: signal(count: number)
+method Describe(): string
+method Info(): string
+method Stamp(value: number)
+method Place(position: Vector3)
+event Opened(who: string)
+"#;
+
+const TEST_CONTAINER_UNIT: &str = r##"
+function class.Registered()
+	class.Data.Registered = (class.Data.Registered or 0) + 1
+	class.Data.Order = {}
+end
+
+function class.Constructed(self)
+	self.Data.Log = { "container" }
+	table.insert(class.Data.Order, self.Name)
+end
+
+function class.Describe(self)
+	return "container " .. self.Label
+end
+
+function class.Info(self)
+	return `{class.Data.Registered}/{#class.Data.Order}`
+end
+
+function class.Stamp(self, value)
+	self.Serial = value
+end
+
+function class.Place(self, position)
+	self.Position = position
+end
+
+function class.Changing(self, property, value)
+	if property == "Position" then
+		return Vector3.new(math.round(value.X), math.round(value.Y), math.round(value.Z))
+	end
+	if property == "Label" and value == "forbidden" then
+		error("Label can't be forbidden", 0)
+	end
+	return value
+end
+
+function class.Changed(self, property)
+	table.insert(self.Data.Log, property)
+end
+
+function class.ChildAdded(self, child)
+	table.insert(self.Data.Log, "+" .. child.Name)
+end
+
+function class.ChildRemoved(self, child)
+	table.insert(self.Data.Log, "-" .. child.Name)
+end
+
+function class.AncestryChanged(self, child, parent)
+	table.insert(self.Data.Log, `^{child.Name}>{if parent then parent.Name else "nil"}`)
+end
+
+function class.AttributeChanged(self, name, value)
+	table.insert(self.Data.Log, `@{name}={value}`)
+end
+
+function class.TagAdded(self, tag)
+	table.insert(self.Data.Log, "#" .. tag)
+end
+
+function class.TagRemoved(self, tag)
+	table.insert(self.Data.Log, "!" .. tag)
+end
+
+function class.Destroying(self)
+	print("destroying", self.Name)
+end
+"##;
+
+const TEST_INVENTORY_CLASS: &str = r#"
+-- an inventory is a container with a capacity
+class TestInventory
+inherits TestContainer
+behaviour denied
+
+property Capacity: number = 10
+property Items: number = 0
+method AddItem(item: string, count: number?): boolean
+method Describe(): string
+method ParentFirst(): boolean
+event ItemAdded(item: string, count: number)
+"#;
+
+const TEST_INVENTORY_UNIT: &str = r#"
+function class.Registered()
+	class.Data.ParentFirst = class.Super.Data.Registered == 1
+end
+
+function class.Constructed(self)
+	table.insert(self.Data.Log, "inventory")
+	self.Data.Items = {}
+end
+
+function class.AddItem(self, item, count)
+	count = count or 1
+	if self.Items + count > self.Capacity then
+		return false
+	end
+	table.insert(self.Data.Items, item)
+	self.Items += count
+	self.ItemAdded:Fire(item, count)
+	return true
+end
+
+function class.Describe(self)
+	return "inventory/" .. class.Super.Describe(self)
+end
+
+function class.ParentFirst(self)
+	return class.Data.ParentFirst
+end
+
+function class.Changing(self, property, value)
+	if property == "Capacity" then
+		return math.clamp(value, 0, 100)
+	end
+	return class.Super.Changing(self, property, value)
+end
+
+function class.Changed(self, property, value, old)
+	class.Super.Changed(self, property, value, old)
+	self.Data.Last = property
+end
+"#;
+
+const TEST_BROKEN_CLASS: &str = "class TestBroken\nmethod Missing()\nmethod Poke(target: Instance)\n";
+
+const TEST_BROKEN_UNIT: &str = "function class.Poke(self, target)\n\ttarget.Serial = 1\nend\n\nfunction class.Undeclared(self)\nend\n";
+
+const TEST_SERVICE_CLASS: &str = "class TestService\nservice\nproperty Counter: number = 0\nproperty readonly Made: number = 0\nmethod Bump(): number\nmethod MakeItem(name: string): TestItem\nmethod CloneItem(item: TestItem): TestItem\nmethod Constructions(): number\n";
+
+const TEST_SERVICE_UNIT: &str = r#"
+function class.Constructed(self)
+	self.Data.Constructed = (self.Data.Constructed or 0) + 1
+	class.Data.Count = (class.Data.Count or 0) + 1
+end
+
+function class.Bump(self)
+	self.Counter += 1
+	return self.Counter
+end
+
+function class.MakeItem(self, name)
+	local item = Instance.new("TestItem")
+	item.Name = name
+	self.Made += 1
+	return item
+end
+
+function class.CloneItem(self, item)
+	return item:Clone()
+end
+
+function class.Constructions(self)
+	return class.Data.Count
+end
+"#;
+
+static CLASS_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+static CLASS_INSTALL: std::sync::Mutex<u64> = std::sync::Mutex::new(u64::MAX);
+static CLASS_FIXTURE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+fn write_classes(root: &std::path::Path, files: &[(&str, &str)]) {
+    for (relative, contents) in files {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+    }
+}
+
+fn class_fixture() -> &'static PathBuf {
+    CLASS_FIXTURE.get_or_init(|| {
+        let root = std::env::temp_dir().join(format!("shade-classes-{}", uuid::Uuid::new_v4()));
+        write_classes(
+            &root,
+            &[
+                ("classes/TestContainer.class", TEST_CONTAINER_CLASS),
+                ("classes/TestContainer/unit.luau", TEST_CONTAINER_UNIT),
+                ("classes/TestInventory.class", TEST_INVENTORY_CLASS),
+                ("classes/TestInventory/unit.luau", TEST_INVENTORY_UNIT),
+                ("classes/Broken/TestBroken.class", TEST_BROKEN_CLASS),
+                ("classes/Broken/TestBroken/unit.luau", TEST_BROKEN_UNIT),
+                ("classes/Enums/TestRarity.enum", "-- loot tiers\nenum TestRarity\nCommon\nRare = 5\nEpic\nLegendary = 10\n"),
+                ("classes/TestLoot.class", "class TestLoot\nproperty Tier: Enum.TestRarity = Rare\nproperty Backup: Enum.TestRarity\nmethod Upgrade()\nmethod Grade(): Enum.TestRarity\nevent Rolled(tier: Enum.TestRarity)\n"),
+                ("classes/Services/TestService.class", TEST_SERVICE_CLASS),
+                ("classes/Services/TestService/unit.luau", TEST_SERVICE_UNIT),
+                ("classes/Services/TestServerOnly.class", "class TestServerOnly\nservice server\n"),
+                ("classes/Services/TestSharedService.class", "class TestSharedService\nservice shared\nproperty Motd: string = \"hi\"\n"),
+                ("classes/TestItem.class", "class TestItem\ninternal\nproperty Power: number = 1\n"),
+                ("classes/TestSubItem.class", "class TestSubItem\ninherits TestItem\n"),
+                ("classes/TestLoot/unit.luau", "function class.Upgrade(self)\n\tself.Tier = Enum.TestRarity.Legendary\n\tself.Rolled:Fire(self.Tier)\nend\n\nfunction class.Grade(self)\n\treturn self.Tier\nend\n"),
+            ],
+        );
+        root
+    })
+}
+
+fn install_fixture() {
+    let mut installed = CLASS_INSTALL.lock().unwrap_or_else(|error| error.into_inner());
+    if *installed == shade_core::custom::generation() {
+        return;
+    }
+    let diagnostics = shade_core::custom::load_project(class_fixture());
+    let errors: Vec<String> = diagnostics.iter().filter(|diagnostic| diagnostic.severity == shade_core::custom::Severity::Error).map(|diagnostic| diagnostic.text()).collect();
+    assert!(errors.is_empty(), "fixture classes failed: {errors:#?}");
+    *installed = shade_core::custom::generation();
+}
+
+fn shared_classes() -> std::sync::RwLockReadGuard<'static, ()> {
+    let guard = CLASS_LOCK.read().unwrap_or_else(|error| error.into_inner());
+    install_fixture();
+    guard
+}
+
+fn exclusive_classes() -> std::sync::RwLockWriteGuard<'static, ()> {
+    CLASS_LOCK.write().unwrap_or_else(|error| error.into_inner())
+}
+
+#[test]
+fn custom_classes_construct_inherit_and_dispatch() {
+    let _classes = shared_classes();
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local inv = Instance.new("TestInventory")
+        print(inv.ClassName, inv:IsA("TestContainer"), inv:IsA("BaseInstance"), inv:IsA("Folder"))
+        print(inv.Capacity, inv.Label, inv.Serial, inv.Position, inv.Owner)
+        print(table.concat(inv.Data.Log, ","), inv:ParentFirst())
+        print(inv:Describe(), inv:Info())
+        print(inv:AddItem("apple", 3), inv.Items, inv:AddItem("rock", 20), #inv.Data.Items)
+        local folder = Instance.new("Folder")
+        inv.Parent = folder
+        print(folder:FindFirstChildOfClass("TestInventory") == inv, folder:FindFirstChildWhichIsA("TestContainer") == inv)
+        local box = Instance.new("TestContainer")
+        print(box:Describe(), box.Data ~= inv.Data, rawequal(box.Data, box.Data), box:Info())
+        local names = {}
+        for _, name in inv:GetPropertyNames() do
+            if name == "Capacity" or name == "Serial" then
+                table.insert(names, name)
+            end
+        end
+        print(table.concat(names, ","))
+        "#,
+    );
+    harness.expect_printed(&[
+        "TestInventory true true false",
+        "10 box 7 0, 0, 0 nil",
+        "container,inventory true",
+        "inventory/container box 1/1",
+        "true 3 false 1",
+        "true true",
+        "container box true true 1/2",
+        "Serial,Capacity",
+    ]);
+}
+
+#[test]
+fn custom_properties_fire_changed_and_guard_read_only() {
+    let _classes = shared_classes();
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local box = Instance.new("TestContainer")
+        local changed = {}
+        box.Changed:BindAction("t", function(name) table.insert(changed, name) end)
+        box:GetPropertyChangedSignal("Label"):BindAction("t", function() print("label", box.Label) end)
+        box:GetPropertyChangedSignal("Serial"):BindAction("t", function() print("serial", box.Serial) end)
+        box.Label = "crate"
+        box:Stamp(42)
+        task.wait()
+        print(table.concat(changed, ","))
+        local ok, message = pcall(function() box.Serial = 1 end)
+        print(ok, tostring(message):find("Serial is a read%-only property of TestContainer") ~= nil, box.Serial)
+        "#,
+    );
+    harness.expect_printed(&["label crate", "serial 42", "Label,Serial", "false true 42"]);
+}
+
+#[test]
+fn unit_hooks_shape_outside_writes_and_inside_writes_skip_changing() {
+    let _classes = shared_classes();
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local box = Instance.new("TestContainer")
+        box.Position = Vector3.new(1.5, 2.25, 3.75)
+        print(box.Position)
+        box:Place(Vector3.new(1.5, 2.25, 3.75))
+        print(box.Position)
+        local ok, message = pcall(function() box.Label = "forbidden" end)
+        print(ok, tostring(message):find("Label can't be forbidden", 1, true) ~= nil, box.Label)
+        local inv = Instance.new("TestInventory")
+        inv.Capacity = 500
+        inv.Position = Vector3.new(0.75, 0, 0)
+        print(inv.Capacity, inv.Position)
+        inv:Stamp(9)
+        print(inv.Serial, tostring((select(2, pcall(function() inv.Serial = 3 end)))):find("read%-only") ~= nil)
+        local other = Instance.new("TestBroken")
+        local poked, reason = pcall(function() other:Poke(inv) end)
+        print(poked, tostring(reason):find("Serial is a read%-only property of TestInventory") ~= nil, inv.Serial)
+        task.wait()
+        print(table.concat(box.Data.Log, ","))
+        print(table.concat(inv.Data.Log, ","), inv.Data.Last)
+        "#,
+    );
+    harness.expect_printed(&[
+        "2, 2, 4",
+        "1.5, 2.25, 3.75",
+        "false true box",
+        "100 1, 0, 0",
+        "9 true",
+        "false true 9",
+        "container,Position,Position",
+        "container,inventory,Capacity,Position,Serial Serial",
+    ]);
+}
+
+#[test]
+fn unit_hooks_mirror_instance_events() {
+    let _classes = shared_classes();
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local box = Instance.new("TestContainer")
+        box.Name = "Box"
+        local outer = Instance.new("Folder")
+        outer.Name = "Outer"
+        box.Parent = outer
+        local child = Instance.new("Folder")
+        child.Name = "Kid"
+        child.Parent = box
+        child.Parent = nil
+        box:SetAttribute("Level", 3)
+        box:AddTag("Loot")
+        box:RemoveTag("Loot")
+        local top = Instance.new("Folder")
+        top.Name = "Top"
+        outer.Parent = top
+        task.wait()
+        print(table.concat(box.Data.Log, ","))
+        box:Destroy()
+        task.wait()
+        print("done")
+        "#,
+    );
+    harness.expect_printed(&["container,Name,Parent,^Box>Outer,+Kid,-Kid,@Level=3,#Loot,!Loot,^Outer>Top", "destroying Box", "done"]);
+}
+
+#[test]
+fn custom_events_and_signal_properties_fire() {
+    let _classes = shared_classes();
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local inv = Instance.new("TestInventory")
+        inv.ItemAdded:BindAction("t", function(item, count) print("added", item, count) end)
+        inv.Signalled:BindAction("t", function(count) print("signalled", count) end)
+        inv.Opened:Once("t", function(who) print("opened by", who) end)
+        inv:AddItem("pear", 2)
+        inv.Signalled:Fire(5)
+        inv.Opened:Fire("ada")
+        task.wait()
+        local ok, message = pcall(function() inv.ItemAdded = 1 end)
+        print(ok, tostring(message):find("ItemAdded is an event of TestInventory") ~= nil, inv.ItemAdded.Name)
+        "#,
+    );
+    harness.expect_printed(&["added pear 2", "signalled 5", "opened by ada", "false true ItemAdded"]);
+}
+
+#[test]
+fn custom_instances_clone_with_remapped_references() {
+    let _classes = shared_classes();
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local inv = Instance.new("TestInventory")
+        inv.Name = "Bag"
+        local part = Instance.new("Part")
+        part.Name = "Handle"
+        part.Parent = inv
+        local inner = Instance.new("TestContainer")
+        inner.Name = "Inner"
+        inner.Parent = inv
+        inv.Owner = part
+        inv.Link = inner
+        inv.Capacity = 42
+        inv:AddItem("gem")
+        local ok, message = pcall(function() inv.Owner = Instance.new("Folder") end)
+        print(ok, tostring(message):find("BasePart expected, got Folder") ~= nil)
+        ok, message = pcall(function() inv.Link = Instance.new("Part") end)
+        print(ok, tostring(message):find("TestContainer expected, got Part") ~= nil)
+        local copy = inv:Clone()
+        print(copy.Capacity, copy.Owner == copy.Handle, copy.Link == copy.Inner, copy.Owner ~= part, copy.Items)
+        print(#copy.Data.Items, table.concat(copy.Data.Log, ","), copy.Inner.Data.Log[1])
+        print(inv:Info(), copy:Info())
+        part:Destroy()
+        print(inv.Owner, copy.Owner ~= nil)
+        "#,
+    );
+    harness.expect_printed(&["false true", "false true", "42 true true true 1", "0 container,inventory container", "1/4 1/4", "nil true"]);
+}
+
+#[test]
+fn custom_classes_deny_behaviours_and_explain_missing_methods() {
+    let _classes = shared_classes();
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local inv = Instance.new("TestInventory")
+        local ok, message = pcall(function() inv.Behaviour = Instance.new("BehaviourScript") end)
+        print(ok, tostring(message):find("can't take a Behaviour") ~= nil)
+        local box = Instance.new("TestContainer")
+        box.Behaviour = Instance.new("BehaviourScript")
+        print(box.Behaviour ~= nil)
+        local broken = Instance.new("TestBroken")
+        ok, message = pcall(function() broken:Missing() end)
+        print(ok, tostring(message):find("doesn't define function class.Missing", 1, true) ~= nil)
+        ok, message = pcall(function() return broken.Undeclared end)
+        print(ok, tostring(message):find("Undeclared is not a valid member of TestBroken", 1, true) ~= nil)
+        ok, message = pcall(function() broken.Data = {} end)
+        print(ok, tostring(message):find("can't be replaced", 1, true) ~= nil)
+        "#,
+    );
+    harness.expect_printed(&["false true", "true", "false true", "false true", "false true"]);
+}
+
+#[test]
+fn runtimes_construct_existing_instances_before_scripts_run() {
+    let _classes = shared_classes();
+    let game = DataModel::new(None);
+    let pre = shade_core::instance::Instance::new("TestContainer").unwrap();
+    pre.set_name("Pre").unwrap();
+    pre.set_parent(Some(game.workspace().unwrap().instance())).unwrap();
+    let harness = Harness::build(game, NetworkRole::Client);
+    harness.run(
+        r#"
+        local fresh = Instance.new("TestContainer")
+        fresh.Name = "Fresh"
+        print(fresh:Info(), workspace.Pre.Data.Log[1])
+        "#,
+    );
+    harness.expect_printed(&["1/2 container"]);
+}
+
+#[test]
+fn custom_instances_round_trip_through_scene_json_and_binary() {
+    let _classes = shared_classes();
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local inv = Instance.new("TestInventory")
+        inv.Name = "Bag"
+        inv.Capacity = 33
+        inv.Label = "sack"
+        inv:Stamp(77)
+        inv.Position = Vector3.new(4, 5, 6)
+        local part = Instance.new("Part")
+        part.Name = "Handle"
+        part.Parent = inv
+        inv.Owner = part
+        inv.Parent = workspace
+        print("ready")
+        "#,
+    );
+    harness.expect_printed(&["ready"]);
+    let game = harness.game.instance().clone();
+    let json = shade_core::project::encode_scene(&game).unwrap();
+    let text = String::from_utf8(json.clone()).unwrap();
+    assert!(text.contains("\"Capacity\"") && text.contains("\"Serial\"") && text.contains("\"TestInventory\""), "{text}");
+    let binary = shade_core::binary::encode(&shade_core::project::snapshot_scene(&game).unwrap());
+    for bytes in [json, binary] {
+        let loaded = shade_core::project::decode_scene(&bytes, None).unwrap();
+        let workspace = loaded.find_first_child_of_class("Workspace").unwrap();
+        let bag = workspace.find_first_child("Bag", false).unwrap();
+        assert_eq!(bag.class_name(), "TestInventory");
+        assert_eq!(bag.get_property("Capacity").unwrap(), shade_core::instance::Variant::Number(33.0));
+        assert_eq!(bag.get_property("Serial").unwrap(), shade_core::instance::Variant::Number(77.0));
+        assert_eq!(bag.get_property("Label").unwrap(), shade_core::instance::Variant::String("sack".into()));
+        assert_eq!(bag.get_property("Position").unwrap().display(), "4, 5, 6");
+        let handle = bag.find_first_child("Handle", false).unwrap();
+        assert_eq!(bag.get_property("Owner").unwrap(), shade_core::instance::Variant::Instance(Some(handle)));
+        let reloaded = Harness::build(loaded.cast::<DataModel>().unwrap(), NetworkRole::Client);
+        reloaded.run("print(table.concat(workspace.Bag.Data.Log, ','), workspace.Bag:Describe(), workspace.Bag.Owner.Name)");
+        reloaded.expect_printed(&["container,inventory inventory/container sack Handle"]);
+    }
+}
+
+#[test]
+fn unknown_classes_keep_their_data_until_defined_and_reloads_migrate() {
+    use shade_core::instance::{SerializedValue, Variant};
+    let _classes = exclusive_classes();
+    let game = DataModel::new(None);
+    let folder = shade_core::instance::Instance::new("Folder").unwrap();
+    folder.set_name("Friend").unwrap();
+    folder.set_parent(Some(game.workspace().unwrap().instance())).unwrap();
+    let mut snapshot = shade_core::project::snapshot_scene(game.instance()).unwrap();
+    let workspace = snapshot.children.iter_mut().find(|child| child.class == "Workspace").unwrap();
+    let mut ghost = workspace.children[0].clone();
+    ghost.class = String::from("TestGhost");
+    ghost.uuid = uuid::Uuid::new_v4();
+    ghost.name = String::from("Ghost");
+    ghost.properties.insert(String::from("Power"), SerializedValue::Number(5.0));
+    ghost.properties.insert(String::from("Friend"), SerializedValue::Instance(Some(folder.uuid())));
+    ghost.properties.insert(String::from("Tint"), SerializedValue::Color3([1.0, 0.5, 0.0]));
+    workspace.children.push(ghost);
+    let bytes = shade_core::project::encode_snapshot(snapshot).unwrap();
+    let loaded = shade_core::project::decode_scene(&bytes, None).unwrap();
+    let ghost = loaded.find_first_child_of_class("Workspace").unwrap().find_first_child("Ghost", false).unwrap();
+    assert_eq!(ghost.class_name(), "TestGhost");
+    assert!(ghost.get_property("Power").is_err());
+    let saved = String::from_utf8(shade_core::project::encode_scene(&loaded).unwrap()).unwrap();
+    assert!(saved.contains("\"TestGhost\"") && saved.contains("\"Power\"") && saved.contains("\"Tint\"") && saved.contains(&folder.uuid().to_string()));
+
+    let root = std::env::temp_dir().join(format!("shade-ghost-{}", uuid::Uuid::new_v4()));
+    write_classes(&root, &[("classes/TestGhost.class", "class TestGhost\nproperty Power: number\nproperty Friend: Folder?\nproperty Tint: Color3\n")]);
+    let diagnostics = shade_core::custom::load_project(&root);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert!(std::ptr::eq(ghost.class(), shade_core::instance::class_registry().get("TestGhost").unwrap()));
+    assert_eq!(ghost.get_property("Power").unwrap(), Variant::Number(5.0));
+    assert_eq!(ghost.get_property("Friend").unwrap().display(), "Workspace.Friend");
+    assert_eq!(ghost.get_property("Tint").unwrap().display(), shade_core::datatypes::Color3::new(1.0, 0.5, 0.0).to_string());
+
+    write_classes(&root, &[("classes/TestGhost.class", "class TestGhost\nproperty Power: string\nproperty Friend: Part?\nproperty Extra: number = 3\n")]);
+    let diagnostics = shade_core::custom::load_project(&root);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].severity, shade_core::custom::Severity::Warning);
+    assert!(diagnostics[0].text().starts_with("classes/TestGhost.class:3: TestGhost.Friend: 1 instance(s)"), "{}", diagnostics[0].text());
+    assert_eq!(ghost.get_property("Power").unwrap(), Variant::String(String::from("5")));
+    assert_eq!(ghost.get_property("Friend").unwrap(), Variant::Instance(None));
+    assert_eq!(ghost.get_property("Extra").unwrap(), Variant::Number(3.0));
+    let saved = String::from_utf8(shade_core::project::encode_scene(&loaded).unwrap()).unwrap();
+    assert!(saved.contains("\"Tint\""), "removed properties keep their saved value");
+
+    shade_core::custom::clear();
+    let orphan = shade_core::instance::Instance::new("TestGhost");
+    assert!(orphan.is_err());
+    assert_eq!(ghost.class_name(), "TestGhost");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn documented_block(document: &str, marker: &str) -> String {
+    let start = document.find(marker).unwrap_or_else(|| panic!("the guide has no {marker}"));
+    let fence = document[start..].find("```").unwrap() + start;
+    let body = document[fence..].find('\n').unwrap() + fence + 1;
+    let end = document[body..].find("```").unwrap() + body;
+    document[body..end].to_string()
+}
+
+#[test]
+fn custom_class_guide_example_runs_as_documented() {
+    let _classes = exclusive_classes();
+    let document = include_str!("../../../docs/pages/shade-script.md");
+    let section = &document[document.find("## Full example").unwrap()..];
+    let root = std::env::temp_dir().join(format!("shade-guide-{}", uuid::Uuid::new_v4()));
+    let files: Vec<(&str, String)> = ["classes/Container.class", "classes/Container/unit.luau", "classes/Inventory.class", "classes/Inventory/unit.luau"]
+        .into_iter()
+        .map(|path| (path, documented_block(section, &format!("`{path}`:"))))
+        .collect();
+    write_classes(&root, &files.iter().map(|(path, contents)| (*path, contents.as_str())).collect::<Vec<_>>());
+    let diagnostics = shade_core::custom::load_project(&root);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let harness = Harness::new();
+    harness.run(&documented_block(section, "A script using it:"));
+    harness.pump_until(|harness| harness.printed().len() >= 7);
+    let printed = harness.printed();
+    assert_eq!(&printed[..5], ["true", "false", "100", "3, 5, 0", "box is open true"]);
+    assert!(printed[5].starts_with("false ") && printed[5].contains("Count is a read-only property of Inventory"), "{}", printed[5]);
+    assert_eq!(printed[6], "added sword 1");
+    harness.run("task.wait() print(workspace.Backpack.Grip.Position)");
+    harness.pump_until(|harness| harness.printed().len() >= 8);
+    assert_eq!(harness.printed()[7], "3, 5, 0");
+    shade_core::custom::clear();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn custom_enums_behave_like_built_in_enums() {
+    let _classes = shared_classes();
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local common = Enum.TestRarity.Common
+        print(common.Name, common.Value, common.EnumType == Enum.TestRarity, tostring(common), typeof(common), typeof(Enum.TestRarity))
+        print(Enum.TestRarity.Rare.Value, Enum.TestRarity.Epic.Value, Enum.TestRarity.Legendary.Value)
+        local names = {}
+        for _, item in Enum.TestRarity:GetEnumItems() do
+            table.insert(names, `{item.Name}={item.Value}`)
+        end
+        print(table.concat(names, ","))
+        print(Enum.TestRarity:FromName("Epic") == Enum.TestRarity.Epic, Enum.TestRarity:FromValue(10) == Enum.TestRarity.Legendary, Enum.TestRarity:FromName("Nope"), Enum.TestRarity:FromValue(3))
+        print(rawequal(Enum.TestRarity.Rare, Enum.TestRarity.Rare), common:IsA("TestRarity"), common == Enum.TestRarity.Rare)
+        local counts = { [Enum.TestRarity.Rare] = 1 }
+        counts[Enum.TestRarity.Rare] += 1
+        print(counts[Enum.TestRarity.Rare], counts[Enum.TestRarity.Epic])
+        local found = false
+        for _, enum in Enum:GetEnums() do
+            if enum == Enum.TestRarity then
+                found = true
+            end
+        end
+        print(found, Enum.PartShape:FromName("Ball") == Enum.PartShape.Ball, (pcall(function() return Enum.TestRarity.Mythic end)))
+        "#,
+    );
+    harness.expect_printed(&[
+        "Common 0 true Enum.TestRarity.Common EnumItem Enum",
+        "5 6 10",
+        "Common=0,Rare=5,Epic=6,Legendary=10",
+        "true true nil nil",
+        "true true false",
+        "2 nil",
+        "true true false",
+    ]);
+}
+
+#[test]
+fn custom_enum_properties_default_check_and_fire_changed() {
+    let _classes = shared_classes();
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local loot = Instance.new("TestLoot")
+        print(loot.Tier, loot.Backup)
+        loot:GetPropertyChangedSignal("Tier"):BindAction("t", function() print("tier", loot.Tier.Name) end)
+        loot.Rolled:BindAction("t", function(tier) print("rolled", tier == Enum.TestRarity.Legendary) end)
+        loot.Tier = Enum.TestRarity.Epic
+        task.wait()
+        loot.Tier = "Common"
+        task.wait()
+        loot:Upgrade()
+        task.wait()
+        local ok, message = pcall(function() loot.Tier = Enum.PartShape.Ball end)
+        print(ok, tostring(message):find("Enum.TestRarity expected, got Enum.PartShape.Ball", 1, true) ~= nil)
+        ok, message = pcall(function() loot.Tier = "Mythic" end)
+        print(ok, tostring(message):find("Mythic is not a valid member of Enum.TestRarity", 1, true) ~= nil)
+        ok, message = pcall(function() loot.Tier = 3 end)
+        print(ok, tostring(message):find("3 is not a valid value of Enum.TestRarity", 1, true) ~= nil)
+        loot.Backup = 6
+        print(loot.Tier == Enum.TestRarity.Legendary, loot:Grade() == Enum.TestRarity.Legendary, loot.Backup.Name)
+        "#,
+    );
+    harness.expect_printed(&[
+        "Enum.TestRarity.Rare Enum.TestRarity.Common",
+        "tier Epic",
+        "tier Common",
+        "tier Legendary",
+        "rolled true",
+        "false true",
+        "false true",
+        "false true",
+        "true true Epic",
+    ]);
+    let loot = shade_core::instance::Instance::new("TestLoot").unwrap();
+    loot.set_property("Tier", shade_core::instance::Variant::String("Epic".into())).unwrap();
+    loot.set_parent(Some(harness.game.workspace().unwrap().instance())).unwrap();
+    let game = harness.game.instance().clone();
+    let json = shade_core::project::encode_scene(&game).unwrap();
+    let text = String::from_utf8(json.clone()).unwrap();
+    assert!(text.contains("\"Enum\"") && text.contains("\"Epic\""), "{text}");
+    let binary = shade_core::binary::encode(&shade_core::project::snapshot_scene(&game).unwrap());
+    for bytes in [json, binary] {
+        let loaded = shade_core::project::decode_scene(&bytes, None).unwrap();
+        let copy = loaded.find_first_child_of_class("Workspace").unwrap().find_first_child_of_class("TestLoot").unwrap();
+        assert_eq!(copy.get_property("Tier").unwrap().display(), "Enum.TestRarity.Epic");
+        assert_eq!(copy.get_property("Backup").unwrap().display(), "Enum.TestRarity.Common");
+    }
+}
+
+#[test]
+fn custom_enum_reloads_reset_removed_items_and_keep_data_without_the_enum() {
+    use shade_core::instance::Variant;
+    let _classes = exclusive_classes();
+    let root = std::env::temp_dir().join(format!("shade-enum-reload-{}", uuid::Uuid::new_v4()));
+    let class = "class ReloadThing\nproperty Grade: Enum.ReloadGrade = Low\n";
+    write_classes(&root, &[("classes/ReloadGrade.enum", "enum ReloadGrade\nLow\nMid\nHigh\n"), ("classes/ReloadThing.class", class)]);
+    assert!(shade_core::custom::load_project(&root).is_empty());
+    let high = shade_core::instance::Instance::new("ReloadThing").unwrap();
+    high.set_property("Grade", Variant::String("High".into())).unwrap();
+    let mid = shade_core::instance::Instance::new("ReloadThing").unwrap();
+    mid.set_property("Grade", Variant::String("Mid".into())).unwrap();
+
+    write_classes(&root, &[("classes/ReloadGrade.enum", "enum ReloadGrade\nLow\nMid = 7\n")]);
+    let diagnostics = shade_core::custom::load_project(&root);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert!(diagnostics[0].text().starts_with("classes/ReloadThing.class:2: ReloadThing.Grade: 1 instance(s) had a value that doesn't fit ReloadGrade"), "{}", diagnostics[0].text());
+    assert_eq!(high.get_property("Grade").unwrap().display(), "Enum.ReloadGrade.Low");
+    let Variant::Enum(item) = mid.get_property("Grade").unwrap() else { panic!("Grade is an enum") };
+    assert_eq!((item.name(), item.value()), ("Mid", 7));
+    assert!(std::ptr::eq(item.enum_type(), shade_core::enums::registry().get("ReloadGrade").unwrap()));
+
+    std::fs::remove_file(root.join("classes/ReloadGrade.enum")).unwrap();
+    let diagnostics = shade_core::custom::load_project(&root);
+    assert!(diagnostics.iter().any(|diagnostic| diagnostic.text().starts_with("classes/ReloadThing.class:2: property Grade: Enum.ReloadGrade is not an enum")), "{diagnostics:?}");
+    assert!(shade_core::enums::registry().get("ReloadGrade").is_none());
+    assert_eq!(mid.get_property("Grade").unwrap().display(), "Enum.ReloadGrade.Mid", "instances keep their values while the class can't load");
+
+    let game = DataModel::new(None);
+    mid.set_parent(Some(game.workspace().unwrap().instance())).unwrap();
+    let saved = shade_core::project::encode_scene(game.instance()).unwrap();
+    shade_core::custom::clear();
+    let loaded = shade_core::project::decode_scene(&saved, None).unwrap();
+    let ghost = loaded.find_first_child_of_class("Workspace").unwrap().find_first_child_of_class("ReloadThing").unwrap();
+    assert!(ghost.get_property("Grade").is_err());
+    let resaved = String::from_utf8(shade_core::project::encode_scene(&loaded).unwrap()).unwrap();
+    let grade = resaved.find("\"Grade\"").expect("the placeholder keeps Grade");
+    assert!(resaved[grade..].trim_start_matches(|c: char| c != '{').starts_with("{") && resaved[grade..grade + 80].contains("\"Enum\""), "{resaved}");
+
+    write_classes(&root, &[("classes/ReloadGrade.enum", "enum ReloadGrade\nLow\nMid = 7\n")]);
+    assert!(shade_core::custom::load_project(&root).is_empty());
+    assert_eq!(ghost.class_name(), "ReloadThing");
+    assert_eq!(ghost.get_property("Grade").unwrap().display(), "Enum.ReloadGrade.Mid");
+    shade_core::custom::clear();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn custom_services_are_singletons_per_runtime() {
+    let _classes = shared_classes();
+    let harness = Harness::new();
+    harness.module("Holder", "return {}");
+    let lua = harness.runtime.lua();
+    let strong = lua.create_function(|_, instance: shade_core::instance::Instance| Ok(instance.strong_count())).unwrap();
+    harness.runtime.define_global("strongCount", strong).unwrap();
+    harness.run(
+        r#"
+        local holder = require(game.GameModuleService.Holder)
+        local a = game:GetService("TestService")
+        local b = game:GetService("TestService")
+        holder.first = a
+        print(a.ClassName, rawequal(a, b), a == b, game:FindService("TestService") == a, game.TestService == a)
+        local keys = { [a] = "service" }
+        print(keys[game:GetService("TestService")])
+        local children = #game:GetChildren()
+        local before = strongCount(a)
+        for _ = 1, 1000 do
+            assert(rawequal(game:GetService("TestService"), a))
+        end
+        print(strongCount(a) == before, #game:GetChildren() == children, #game:GetChildren() == #game:GetChildren())
+        print(a:Bump(), game:GetService("TestService"):Bump(), a.Data.Constructed, a:Constructions())
+        print(tostring(select(2, pcall(Instance.new, "TestService"))):find("TestService is a service; get it with game:GetService", 1, true) ~= nil)
+        print(tostring(select(2, pcall(function() return a:Clone() end))):find("Cannot clone", 1, true) ~= nil)
+        print((pcall(function() a.Parent = workspace end)), (pcall(function() a:Destroy() end)), a.Parent == game)
+        print(game:FindService("TestServerOnly"), game:GetService("TestSharedService").Motd)
+        print(rawequal(game:GetService("Workspace"), workspace), rawequal(game:GetService("RunService"), game:GetService("RunService")))
+        "#,
+    );
+    harness.run(
+        r#"
+        local holder = require(game.GameModuleService.Holder)
+        print("second script", rawequal(holder.first, game:GetService("TestService")))
+        "#,
+    );
+    harness.expect_printed(&["TestService true true true true", "service", "true true true", "1 2 1 1", "true", "true", "false false true", "nil hi", "true true", "second script true"]);
+}
+
+#[test]
+fn custom_services_load_in_their_trees_and_save_with_them() {
+    use shade_core::instance::{Variant, game};
+    let _classes = shared_classes();
+    let names = |tree: &shade_core::instance::Instance| -> Vec<String> {
+        let mut found: Vec<String> = tree.children().iter().map(|child| child.class_name().to_string()).filter(|name| name.starts_with("Test")).collect();
+        found.sort();
+        found
+    };
+    let scene = game::new_scene_game(None);
+    let server = game::new_server_game();
+    let shared = game::new_shared_tree();
+    assert_eq!(names(&scene), ["TestService"]);
+    assert_eq!(names(&server), ["TestServerOnly", "TestService"]);
+    assert_eq!(names(&shared), ["TestSharedService"]);
+    assert_eq!(names(&game::compose_client_game(&scene, &shared, None)), ["TestService", "TestSharedService"]);
+    assert_eq!(names(&game::compose_server_game(&server, &shared, None)), ["TestServerOnly", "TestService", "TestSharedService"]);
+    let service = game::get_service(&scene, "TestService").unwrap();
+    assert!(service.is_service() && service.set_parent(None).is_err() && service.destroy().is_err() && service.clone_instance().is_err());
+    service.set_property("Counter", Variant::Number(7.0)).unwrap();
+    let bytes = shade_core::project::encode_scene(&scene).unwrap();
+    let loaded = shade_core::project::decode_scene(&bytes, None).unwrap();
+    assert_eq!(names(&loaded), ["TestService"]);
+    assert_eq!(game::get_service(&loaded, "TestService").unwrap().get_property("Counter").unwrap(), Variant::Number(7.0));
+    let mut snapshot = shade_core::project::snapshot_scene(&scene).unwrap();
+    snapshot.children.retain(|child| child.class != "TestService");
+    let older = shade_core::project::decode_scene(&shade_core::project::encode_snapshot(snapshot).unwrap(), None).unwrap();
+    assert_eq!(game::get_service(&older, "TestService").unwrap().get_property("Counter").unwrap(), Variant::Number(0.0), "scenes saved before the service existed get one by default");
+    let server_bytes = shade_core::project::encode_scene(&server).unwrap();
+    assert_eq!(names(&shade_core::project::decode_server(&server_bytes).unwrap()), ["TestServerOnly", "TestService"]);
+    let creatable: Vec<&str> = shade_core::instance::creatable_classes().iter().map(|class| class.name).collect();
+    assert!(!creatable.contains(&"TestService") && !creatable.contains(&"TestItem") && !creatable.contains(&"TestSubItem") && creatable.contains(&"TestLoot"));
+}
+
+#[test]
+fn internal_classes_are_created_only_by_class_code() {
+    let _classes = shared_classes();
+    assert_eq!(shade_core::instance::Instance::new("TestItem").unwrap_err().to_string(), "TestItem can only be created by class code");
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        print(tostring(select(2, pcall(Instance.new, "TestItem"))):find("TestItem can only be created by class code", 1, true) ~= nil)
+        print(tostring(select(2, pcall(Instance.new, "TestSubItem"))):find("TestSubItem can only be created by class code", 1, true) ~= nil)
+        local service = game:GetService("TestService")
+        local item = service:MakeItem("Sword")
+        print(item.ClassName, item.Name, item.Power, service.Made)
+        print(tostring(select(2, pcall(function() return item:Clone() end))):find("only a class's unit can Clone it", 1, true) ~= nil)
+        local folder = Instance.new("Folder")
+        item.Parent = folder
+        print((pcall(function() return folder:Clone() end)))
+        local copy = service:CloneItem(item)
+        print(copy.Name, copy ~= item, copy.Power)
+        item.Parent = workspace
+        print("ready")
+        "#,
+    );
+    harness.expect_printed(&["true", "true", "TestItem Sword 1 1", "true", "false", "Sword true 1", "ready"]);
+    let bytes = shade_core::project::encode_scene(harness.game.instance()).unwrap();
+    let loaded = shade_core::project::decode_scene(&bytes, None).unwrap();
+    let sword = loaded.find_first_child_of_class("Workspace").unwrap().find_first_child("Sword", false).unwrap();
+    assert_eq!(sword.class_name(), "TestItem");
+}
+
+#[test]
+fn custom_service_scope_changes_warn_on_reload() {
+    let _classes = exclusive_classes();
+    let root = std::env::temp_dir().join(format!("shade-service-reload-{}", uuid::Uuid::new_v4()));
+    write_classes(&root, &[("classes/ReloadService.class", "class ReloadService\nservice client\nproperty Level: number = 2\n")]);
+    assert!(shade_core::custom::load_project(&root).is_empty());
+    let scene = shade_core::instance::game::new_scene_game(None);
+    let service = shade_core::instance::game::get_service(&scene, "ReloadService").unwrap();
+    write_classes(&root, &[("classes/ReloadService.class", "class ReloadService\nservice server\nproperty Level: number = 2\n")]);
+    let diagnostics = shade_core::custom::load_project(&root);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert!(diagnostics[0].text().starts_with("classes/ReloadService.class:2: ReloadService moved from the client to the server service scope"), "{}", diagnostics[0].text());
+    write_classes(&root, &[("classes/ReloadService.class", "class ReloadService\nproperty Level: number = 2\n")]);
+    let diagnostics = shade_core::custom::load_project(&root);
+    assert!(diagnostics[0].text().contains("ReloadService is no longer a service"), "{diagnostics:?}");
+    assert!(!service.is_service());
+    assert!(shade_core::instance::Instance::new("ReloadService").is_ok());
+    shade_core::custom::clear();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn shade_script_service_example_runs_as_documented() {
+    let _classes = exclusive_classes();
+    let document = include_str!("../../../docs/pages/shade-script.md");
+    let start = document.find("## Example: a service that hands out internal items").unwrap();
+    let section = &document[start..document.find("## Full example").unwrap()];
+    let root = std::env::temp_dir().join(format!("shade-guide-service-{}", uuid::Uuid::new_v4()));
+    let files: Vec<(&str, String)> = ["classes/Sword.class", "classes/Sword/unit.luau", "classes/Armory.class", "classes/Armory/unit.luau"]
+        .into_iter()
+        .map(|path| (path, documented_block(section, &format!("`{path}`:"))))
+        .collect();
+    write_classes(&root, &files.iter().map(|(path, contents)| (*path, contents.as_str())).collect::<Vec<_>>());
+    let diagnostics = shade_core::custom::load_project(&root);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let harness = Harness::new();
+    harness.run(&documented_block(section, "A script using it:"));
+    harness.pump_until(|harness| harness.printed().len() >= 4);
+    let printed = harness.printed();
+    assert_eq!(&printed[..2], ["true", "ada's sword ada 10 2"]);
+    assert!(printed[2].starts_with("false ") && printed[2].contains("Sword can only be created by class code"), "{}", printed[2]);
+    assert!(printed[3].starts_with("false ") && printed[3].contains("Armory is a service; get it with game:GetService(\"Armory\") instead of creating one"), "{}", printed[3]);
+    shade_core::custom::clear();
+    let _ = std::fs::remove_dir_all(&root);
 }

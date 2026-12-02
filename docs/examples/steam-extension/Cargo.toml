@@ -1,0 +1,8 @@
+[package]
+name = "shade_steam"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+shade_core = { path = "../../../crates/shade_core" }
+steamworks = "0.13.1"

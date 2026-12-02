@@ -84,6 +84,7 @@ fn serve(key: Option<[u8; 32]>, options: Options, hosted: bool) -> Result<(), St
     let project = Project::open(&options.root).map_err(|error| format!("Could not open project: {error}"))?;
     shade_core::extension::set_host(shade_core::extension::HostInfo::new(shade_core::extension::HostKind::Server).with_project(&project));
     shade_extensions::install_headless();
+    shade_core::custom::load_project(project.root());
     if !shade_core::pack::is_mounted() {
         shade_core::typedefs::write_in_background(project.root().to_path_buf());
     }
@@ -94,7 +95,8 @@ fn serve(key: Option<[u8; 32]>, options: Options, hosted: bool) -> Result<(), St
     let environment = shade_core::environment::Environment::load(project.root()).ok();
     let hub = NetworkHub::host(&options.bind).map_err(|error| format!("Could not listen on {}: {error}", options.bind))?;
     attach_network_extensions(&hub);
-    let config = RuntimeConfig::new(project.root(), OutputSink::compact(), SceneDirector::default())
+    let output = OutputSink::compact();
+    let config = RuntimeConfig::new(project.root(), output.clone(), SceneDirector::default())
         .with_role(NetworkRole::Server)
         .with_network(Some(hub.clone()))
         .with_environment(environment);
@@ -119,6 +121,7 @@ fn serve(key: Option<[u8; 32]>, options: Options, hosted: bool) -> Result<(), St
             hub.shutdown();
             return Ok(());
         }
+        shade_core::custom::report_pending(&output);
         runtime.fire_frame_event(shade_core::scripting::run_api::FrameEvent::PreSimulation, delta);
         runtime.step();
         runtime.fire_frame_event(shade_core::scripting::run_api::FrameEvent::Heartbeat, delta);

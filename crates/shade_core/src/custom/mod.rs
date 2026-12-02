@@ -1,0 +1,1130 @@
+pub mod enums;
+pub mod literal;
+pub mod parse;
+mod shape;
+
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
+
+use parking_lot::{Mutex, RwLock};
+
+pub use enums::{ENUM_EXTENSION, EnumDecl, ItemDecl};
+pub use parse::{ClassDecl, ClassError, EventDecl, MethodDecl, Param, PropertyDecl, ServiceDecl, TypeDecl};
+pub use shape::{CATEGORY, CustomShape, CustomState, MAX_SLOTS, Slot, Stored, extra_values, intern, placeholder, store_raw, store_serialized, track};
+
+use crate::instance::{AssetFilter, ClassDescriptor, Instance, PropertyKind, ServiceScope, Variant, class_registry, is_builtin_class, set_custom_classes};
+use crate::output::{OutputLevel, OutputLocation, OutputSink};
+use crate::scripting::Chunk;
+
+pub const CLASSES_DIR: &str = "classes";
+pub const CLASS_EXTENSION: &str = "class";
+pub const UNIT_FILE: &str = "unit.luau";
+pub const ICON_FILE: &str = "icon.svg";
+const MAX_DEPTH: usize = 8;
+const MAX_CLASSES: usize = 2000;
+
+pub const INSTANCE_METHODS: &[&str] = &[
+    "FindFirstChild",
+    "FindFirstChildOfClass",
+    "FindFirstChildWhichIsA",
+    "FindFirstAncestor",
+    "FindFirstAncestorOfClass",
+    "FindFirstAncestorWhichIsA",
+    "GetChildren",
+    "GetDescendants",
+    "SetAttribute",
+    "GetAttribute",
+    "GetAttributes",
+    "GetAttributeChangedSignal",
+    "AddTag",
+    "RemoveTag",
+    "HasTag",
+    "GetTags",
+    "GetPropertyChangedSignal",
+    "GetPropertyNames",
+    "IsA",
+    "IsAncestorOf",
+    "IsDescendantOf",
+    "GetFullName",
+    "Destroy",
+    "Clone",
+    "ClearAllChildren",
+    "WaitForChild",
+    "Get",
+    "Set",
+    "SendUpdate",
+    "Expose",
+    "ExposedUpdate",
+    "Data",
+];
+
+const HOOK_SIGNATURES: &[(&str, &str)] = &[
+    ("Constructed", ") -> ()"),
+    ("Changing", ", property: string, value: any) -> any"),
+    ("Changed", ", property: string, value: any, old: any) -> ()"),
+    ("ChildAdded", ", child: Instance) -> ()"),
+    ("ChildRemoved", ", child: Instance) -> ()"),
+    ("AncestryChanged", ", child: Instance, parent: Instance?) -> ()"),
+    ("AttributeChanged", ", name: string, value: any) -> ()"),
+    ("Destroying", ") -> ()"),
+    ("TagAdded", ", tag: string) -> ()"),
+    ("TagRemoved", ", tag: string) -> ()"),
+];
+
+pub const CLASS_FIELDS: &[&str] = &[
+    "Registered",
+    "Constructed",
+    "Data",
+    "Name",
+    "Super",
+    "Changing",
+    "Changed",
+    "ChildAdded",
+    "ChildRemoved",
+    "AncestryChanged",
+    "AttributeChanged",
+    "Destroying",
+    "TagAdded",
+    "TagRemoved",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Diagnostic {
+    pub path: String,
+    pub line: u32,
+    pub message: String,
+    pub severity: Severity,
+}
+
+impl Diagnostic {
+    pub fn error(path: &str, line: u32, message: impl Into<String>) -> Self {
+        Self { path: path.to_string(), line, message: message.into(), severity: Severity::Error }
+    }
+
+    pub fn warning(path: &str, line: u32, message: impl Into<String>) -> Self {
+        Self { path: path.to_string(), line, message: message.into(), severity: Severity::Warning }
+    }
+
+    pub fn text(&self) -> String {
+        format!("{}:{}: {}", self.path, self.line.max(1), self.message)
+    }
+
+    pub fn report(&self, output: &OutputSink) {
+        let level = match self.severity {
+            Severity::Error => OutputLevel::Error,
+            Severity::Warning => OutputLevel::Warning,
+        };
+        output.write(level, self.text(), false, Some(OutputLocation::new(&self.path, self.line.max(1), Some(&self.path))));
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ClassSource {
+    pub name: String,
+    pub class_path: String,
+    pub declaration: Result<String, String>,
+    pub unit_path: String,
+    pub unit: Option<Result<Vec<u8>, String>>,
+    pub icon_path: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct EnumSource {
+    pub name: String,
+    pub path: String,
+    pub declaration: Result<String, String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Sources {
+    pub classes: Vec<ClassSource>,
+    pub enums: Vec<EnumSource>,
+}
+
+impl From<Vec<ClassSource>> for Sources {
+    fn from(classes: Vec<ClassSource>) -> Self {
+        Self { classes, enums: Vec::new() }
+    }
+}
+
+#[derive(Debug)]
+pub struct CustomEnum {
+    pub name: &'static str,
+    pub descriptor: &'static crate::enums::EnumDescriptor,
+    pub path: String,
+    pub line: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct PropertyInfo {
+    pub name: &'static str,
+    pub kind: PropertyKind,
+    pub read_only: bool,
+    pub type_text: String,
+    pub line: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct MethodInfo {
+    pub name: &'static str,
+    pub params: Vec<Param>,
+    pub returns: Option<String>,
+    pub line: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct EventInfo {
+    pub name: &'static str,
+    pub params: Vec<Param>,
+    pub line: u32,
+}
+
+pub struct CustomClass {
+    pub name: &'static str,
+    pub parent: Option<&'static str>,
+    pub descriptor: &'static ClassDescriptor,
+    pub behaviour: bool,
+    pub service: Option<ServiceScope>,
+    pub service_line: Option<u32>,
+    pub internal: bool,
+    pub line: u32,
+    pub properties: Vec<PropertyInfo>,
+    pub methods: Vec<MethodInfo>,
+    pub events: Vec<EventInfo>,
+    pub class_path: String,
+    pub unit_path: String,
+    pub unit: Option<Chunk>,
+    pub icon_path: Option<String>,
+}
+
+impl CustomClass {
+    pub fn method(&self, name: &str) -> Option<&MethodInfo> {
+        self.methods.iter().find(|method| method.name == name)
+    }
+
+    pub fn event(&self, name: &str) -> Option<&EventInfo> {
+        self.events.iter().find(|event| event.name == name)
+    }
+}
+
+impl std::fmt::Debug for CustomClass {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CustomClass({})", self.name)
+    }
+}
+
+#[derive(Default)]
+pub struct ClassSet {
+    pub classes: Vec<Arc<CustomClass>>,
+    pub enums: Vec<Arc<CustomEnum>>,
+    pub generation: u64,
+    by_name: HashMap<&'static str, usize>,
+}
+
+impl ClassSet {
+    fn new(classes: Vec<Arc<CustomClass>>, enums: Vec<Arc<CustomEnum>>, generation: u64) -> Self {
+        let by_name = classes.iter().enumerate().map(|(index, class)| (class.name, index)).collect();
+        Self { classes, enums, generation, by_name }
+    }
+
+    pub fn get_enum(&self, name: &str) -> Option<&Arc<CustomEnum>> {
+        self.enums.iter().find(|custom| custom.name == name)
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Arc<CustomClass>> {
+        self.by_name.get(name).and_then(|index| self.classes.get(*index))
+    }
+
+    pub fn chain(&self, name: &str) -> Vec<Arc<CustomClass>> {
+        let mut chain = Vec::new();
+        let mut current = self.get(name);
+        while let Some(class) = current {
+            if chain.len() > self.classes.len() {
+                break;
+            }
+            chain.push(class.clone());
+            current = class.parent.and_then(|parent| self.get(parent));
+        }
+        chain
+    }
+}
+
+pub struct Built {
+    pub classes: Vec<Arc<CustomClass>>,
+    pub enums: Vec<Arc<CustomEnum>>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+static CURRENT: LazyLock<RwLock<Arc<ClassSet>>> = LazyLock::new(|| RwLock::new(Arc::new(ClassSet::default())));
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+static INSTALLING: Mutex<()> = Mutex::new(());
+
+const MAX_PENDING: usize = 1000;
+
+static PENDING: Mutex<Vec<Diagnostic>> = Mutex::new(Vec::new());
+static REPORTED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+pub fn report(diagnostic: Diagnostic) {
+    let mut pending = PENDING.lock();
+    if pending.len() < MAX_PENDING {
+        pending.push(diagnostic);
+    }
+}
+
+pub fn report_once(key: String, diagnostic: Diagnostic) {
+    if REPORTED.lock().insert(key) {
+        report(diagnostic);
+    }
+}
+
+pub fn take_pending() -> Vec<Diagnostic> {
+    std::mem::take(&mut *PENDING.lock())
+}
+
+pub fn report_pending(output: &OutputSink) {
+    let pending = take_pending();
+    for diagnostic in pending {
+        diagnostic.report(output);
+    }
+}
+
+static HOOKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn note_hooks() {
+    HOOKED.store(true, Ordering::Release);
+}
+
+pub fn hooks_active() -> bool {
+    HOOKED.load(Ordering::Acquire)
+}
+
+pub fn current() -> Arc<ClassSet> {
+    CURRENT.read().clone()
+}
+
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::Acquire)
+}
+
+pub fn find(name: &str) -> Option<Arc<CustomClass>> {
+    current().get(name).cloned()
+}
+
+pub fn behaviour_allowed(instance: &Instance) -> bool {
+    instance.class().meta.custom.is_none_or(|shape| shape.behaviour)
+}
+
+pub enum Member {
+    Method(&'static str),
+    Event(&'static str),
+}
+
+pub fn member(class_name: &str, key: &str) -> Option<Member> {
+    let set = current();
+    let mut current = set.get(class_name);
+    let mut depth = 0;
+    while let Some(class) = current {
+        if let Some(method) = class.method(key) {
+            return Some(Member::Method(method.name));
+        }
+        if let Some(event) = class.event(key) {
+            return Some(Member::Event(event.name));
+        }
+        depth += 1;
+        if depth > set.classes.len() {
+            break;
+        }
+        current = class.parent.and_then(|parent| set.get(parent));
+    }
+    None
+}
+
+pub fn method_declaration(class_name: &str, key: &str) -> Option<(Arc<CustomClass>, u32)> {
+    current().chain(class_name).into_iter().find_map(|class| class.method(key).map(|method| method.line).map(|line| (class.clone(), line)))
+}
+
+fn class_file_name(file: &str) -> Option<&str> {
+    file.strip_suffix(&format!(".{CLASS_EXTENSION}")).filter(|stem| !stem.is_empty())
+}
+
+fn enum_file_name(file: &str) -> Option<&str> {
+    file.strip_suffix(&format!(".{ENUM_EXTENSION}")).filter(|stem| !stem.is_empty())
+}
+
+fn source_file_name(file: &str) -> bool {
+    class_file_name(file).is_some() || enum_file_name(file).is_some()
+}
+
+fn unit_path_for(class_path: &str) -> String {
+    let stem = class_path.strip_suffix(&format!(".{CLASS_EXTENSION}")).unwrap_or(class_path);
+    format!("{stem}/{UNIT_FILE}")
+}
+
+fn icon_path_for(class_path: &str) -> String {
+    let stem = class_path.strip_suffix(&format!(".{CLASS_EXTENSION}")).unwrap_or(class_path);
+    format!("{stem}/{ICON_FILE}")
+}
+
+fn class_roots(root: &Path) -> Vec<(std::path::PathBuf, String)> {
+    let mut roots = vec![(root.join(CLASSES_DIR), String::from(CLASSES_DIR))];
+    let mut crates: Vec<String> = std::fs::read_dir(root.join(crate::project::EXTENSIONS_DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().join(CLASSES_DIR).is_dir())
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| !name.starts_with('.'))
+        .collect();
+    crates.sort();
+    for name in crates {
+        let relative = format!("{}/{name}/{CLASSES_DIR}", crate::project::EXTENSIONS_DIR);
+        roots.push((root.join(&relative), relative));
+    }
+    roots
+}
+
+fn class_files_on_disk(root: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut stack: Vec<(std::path::PathBuf, String, usize)> = class_roots(root).into_iter().map(|(path, relative)| (path, relative, 0usize)).collect();
+    while let Some((directory, relative, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            let child = format!("{relative}/{name}");
+            if path.is_dir() {
+                if depth + 1 < MAX_DEPTH {
+                    stack.push((path, child, depth + 1));
+                }
+            } else if source_file_name(&name) {
+                files.push(child);
+            }
+            if files.len() >= MAX_CLASSES {
+                break;
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+fn in_class_root(file: &str) -> bool {
+    let parts: Vec<&str> = file.split('/').collect();
+    match parts.as_slice() {
+        [first, .., _] if *first == CLASSES_DIR => true,
+        [first, _, classes, .., _] if *first == crate::project::EXTENSIONS_DIR && *classes == CLASSES_DIR => true,
+        _ => false,
+    }
+}
+
+pub fn class_files(root: &Path) -> Vec<String> {
+    match crate::pack::files_under(root) {
+        Some(packed) => {
+            let mut files: Vec<String> = packed.into_iter().filter(|file| in_class_root(file) && file.rsplit('/').next().is_some_and(source_file_name)).collect();
+            files.sort();
+            files
+        }
+        None => class_files_on_disk(root),
+    }
+}
+
+pub fn read_sources(root: &Path) -> Sources {
+    let files = class_files(root);
+    let enums = files
+        .iter()
+        .filter_map(|path| path.rsplit('/').next().and_then(enum_file_name).map(|name| (name.to_string(), path.clone())))
+        .map(|(name, path)| EnumSource { declaration: crate::pack::read_to_string(&root.join(&path)).map_err(|error| error.to_string()), name, path })
+        .collect();
+    let classes = files
+        .into_iter()
+        .filter(|path| path.rsplit('/').next().and_then(class_file_name).is_some())
+        .map(|class_path| {
+            let name = class_path.rsplit('/').next().and_then(class_file_name).unwrap_or_default().to_string();
+            let declaration = crate::pack::read_to_string(&root.join(&class_path)).map_err(|error| error.to_string());
+            let unit_path = unit_path_for(&class_path);
+            let unit_file = root.join(&unit_path);
+            let unit = crate::pack::exists(&unit_file).then(|| crate::pack::read(&unit_file).map_err(|error| error.to_string()));
+            let icon = icon_path_for(&class_path);
+            let icon_path = (!crate::pack::is_packed(&root.join(&icon)) && root.join(&icon).is_file()).then_some(icon);
+            ClassSource { name, class_path, declaration, unit_path, unit, icon_path }
+        })
+        .collect();
+    Sources { classes, enums }
+}
+
+pub fn fingerprint(root: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for class_path in class_files_on_disk(root) {
+        class_path.hash(&mut hasher);
+        for path in [class_path.clone(), unit_path_for(&class_path), icon_path_for(&class_path)] {
+            if let Ok(metadata) = std::fs::metadata(root.join(&path)) {
+                metadata.len().hash(&mut hasher);
+                metadata.modified().ok().hash(&mut hasher);
+            } else {
+                0u8.hash(&mut hasher);
+            }
+        }
+    }
+    hasher.finish()
+}
+
+fn error_line(message: &str) -> (u32, String) {
+    let mut search = 0;
+    while let Some(found) = message[search..].find(':') {
+        let colon = search + found;
+        let rest = message[colon + 1..].trim_start();
+        let digits = rest.chars().take_while(char::is_ascii_digit).count();
+        if digits > 0 && rest[digits..].starts_with(':') {
+            let line = rest[..digits].parse().unwrap_or(1);
+            return (line, rest[digits + 1..].trim().to_string());
+        }
+        search = colon + 1;
+    }
+    (1, message.trim().to_string())
+}
+
+fn compile_unit(bytes: &[u8]) -> Result<Chunk, String> {
+    if let Some(bytecode) = bytes.strip_prefix(crate::scripting::BYTECODE_MAGIC) {
+        return Ok(Chunk::from(bytecode.to_vec()));
+    }
+    crate::scripting::luau_compiler().compile(bytes).map(Chunk::from).map_err(|error| crate::scripting::scheduler::error_message(&error))
+}
+
+fn value_kind(name: &str) -> Option<PropertyKind> {
+    Some(match name {
+        "number" => PropertyKind::Number,
+        "string" => PropertyKind::String,
+        "boolean" | "bool" => PropertyKind::Bool,
+        "Vector3" => PropertyKind::Vector3,
+        "Vector2" => PropertyKind::Vector2,
+        "CFrame" => PropertyKind::CFrame,
+        "Color3" => PropertyKind::Color3,
+        "UDim" => PropertyKind::UDim,
+        "UDim2" => PropertyKind::UDim2,
+        "Rect" => PropertyKind::Rect,
+        "ColorSequence" => PropertyKind::ColorSequence,
+        "NumberSequence" => PropertyKind::NumberSequence,
+        _ => return None,
+    })
+}
+
+fn asset_filter(name: &str) -> Option<AssetFilter> {
+    Some(match name {
+        "Image" => AssetFilter::Image,
+        "Mesh" => AssetFilter::Mesh,
+        "Shader" => AssetFilter::Shader,
+        "Animation" => AssetFilter::Animation,
+        "Audio" => AssetFilter::Audio,
+        "SoundGraph" => AssetFilter::SoundGraph,
+        "Font" => AssetFilter::Font,
+        "Any" => AssetFilter::Any,
+        _ => return None,
+    })
+}
+
+fn default_value(kind: PropertyKind) -> Variant {
+    match kind {
+        PropertyKind::Bool => Variant::Bool(false),
+        PropertyKind::Number => Variant::Number(0.0),
+        PropertyKind::String | PropertyKind::Asset(_) => Variant::String(String::new()),
+        PropertyKind::Vector3 => Variant::Vector3(crate::datatypes::Vector3::ZERO),
+        PropertyKind::CFrame => Variant::CFrame(crate::datatypes::CFrame::IDENTITY),
+        PropertyKind::Color3 => Variant::Color3(crate::datatypes::Color3::BLACK),
+        PropertyKind::Vector2 => Variant::Vector2(crate::datatypes::Vector2::ZERO),
+        PropertyKind::UDim => Variant::UDim(crate::datatypes::UDim::ZERO),
+        PropertyKind::UDim2 => Variant::UDim2(crate::datatypes::UDim2::ZERO),
+        PropertyKind::Rect => Variant::Rect(crate::datatypes::Rect::ZERO),
+        PropertyKind::ColorSequence => Variant::ColorSequence(crate::datatypes::ColorSequence::default()),
+        PropertyKind::NumberSequence => Variant::NumberSequence(crate::datatypes::NumberSequence::default()),
+        PropertyKind::Enum(descriptor) => descriptor.items.first().and_then(|item| descriptor.item_by_name(item.name)).map(Variant::Enum).unwrap_or(Variant::Nil),
+        PropertyKind::Instance(_) => Variant::Instance(None),
+        PropertyKind::Uuid => Variant::Nil,
+    }
+}
+
+fn luau_param_types(params: &[Param]) -> String {
+    let types: Vec<String> = params.iter().map(|param| if param.is_variadic() { format!("...{}", param.ty) } else { param.ty.clone() }).collect();
+    if types.is_empty() { String::from("()") } else { types.join(", ") }
+}
+
+fn luau_params(params: &[Param]) -> String {
+    params.iter().map(|param| format!("{}: {}", param.name, param.ty)).collect::<Vec<_>>().join(", ")
+}
+
+fn instance_members() -> HashSet<&'static str> {
+    let mut names: HashSet<&'static str> = crate::instance::classes::BASE_INSTANCE.properties.iter().map(|property| property.name).collect();
+    names.extend(crate::instance::InstanceSignals::NAMES);
+    names.extend(INSTANCE_METHODS.iter().copied());
+    names
+}
+
+struct Parsed {
+    decl: ClassDecl,
+    source: ClassSource,
+}
+
+type EnumLookup<'a> = &'a dyn Fn(&str) -> Option<&'static crate::enums::EnumDescriptor>;
+
+fn resolve_kind(ty: &TypeDecl, declared: &HashSet<String>, enums: EnumLookup) -> Result<PropertyKind, String> {
+    match ty {
+        TypeDecl::Enum(name) => enums(name).map(PropertyKind::Enum).ok_or_else(|| format!("Enum.{name} is not an enum; add classes/{name}.{ENUM_EXTENSION} or use a built-in enum")),
+        TypeDecl::Asset(None) => Ok(PropertyKind::Asset(AssetFilter::Any)),
+        TypeDecl::Asset(Some(filter)) => asset_filter(filter)
+            .map(PropertyKind::Asset)
+            .ok_or_else(|| format!("AssetRef<{filter}> is not an asset kind; use Image, Mesh, Shader, Animation, Audio, SoundGraph, Font or Any")),
+        TypeDecl::Named { name, optional } => {
+            if let Some(kind) = value_kind(name) {
+                if *optional {
+                    return Err(format!("{name} properties can't be nil; remove the `?` (only instance properties are optional)"));
+                }
+                return Ok(kind);
+            }
+            if name == "Instance" || name == "BaseInstance" {
+                return Ok(PropertyKind::Instance("BaseInstance"));
+            }
+            if declared.contains(name) || (is_builtin_class(name) && class_registry().get(name).is_some()) {
+                return Ok(PropertyKind::Instance(intern(name)));
+            }
+            Err(format!("unknown type \"{name}\"; expected a value type (number, string, boolean, Vector3, Vector2, CFrame, Color3, UDim, UDim2, Rect, ColorSequence, NumberSequence), Enum.Name, AssetRef or a class name"))
+        }
+    }
+}
+
+fn type_text(ty: &TypeDecl, kind: PropertyKind) -> String {
+    match (ty, kind) {
+        (_, PropertyKind::Instance(class)) => {
+            let class = if class == "BaseInstance" { "Instance" } else { class };
+            format!("{class}?")
+        }
+        (_, PropertyKind::Enum(descriptor)) => format!("Enum{}", descriptor.name),
+        (_, PropertyKind::Asset(_)) => String::from("AssetRef?"),
+        (_, PropertyKind::Bool) => String::from("boolean"),
+        (TypeDecl::Named { name, .. }, _) => name.clone(),
+        (other, _) => other.text(),
+    }
+}
+
+fn build_enums(sources: Vec<EnumSource>, diagnostics: &mut Vec<Diagnostic>) -> Vec<Arc<CustomEnum>> {
+    let mut built: Vec<Arc<CustomEnum>> = Vec::new();
+    for source in sources {
+        let text = match &source.declaration {
+            Ok(text) => text,
+            Err(error) => {
+                diagnostics.push(Diagnostic::error(&source.path, 1, format!("could not read the enum: {error}")));
+                continue;
+            }
+        };
+        let decl = match enums::parse(text) {
+            Ok(decl) => decl,
+            Err(errors) => {
+                diagnostics.extend(errors.into_iter().map(|error| Diagnostic::error(&source.path, error.line, error.message)));
+                continue;
+            }
+        };
+        if decl.name != source.name {
+            diagnostics.push(Diagnostic::error(&source.path, decl.line, format!("this file declares enum {}, but its name says {}; the enum name must match the file name", decl.name, source.name)));
+            continue;
+        }
+        if crate::enums::is_builtin_enum(&decl.name) {
+            diagnostics.push(Diagnostic::error(&source.path, decl.line, format!("Enum.{} is a built-in enum; pick another name", decl.name)));
+            continue;
+        }
+        if let Some(existing) = built.iter().find(|other| other.name == decl.name) {
+            diagnostics.push(Diagnostic::error(&source.path, decl.line, format!("enum {} is already declared in {}", decl.name, existing.path)));
+            continue;
+        }
+        let descriptor = enums::descriptor(&decl);
+        built.push(Arc::new(CustomEnum { name: descriptor.name, descriptor, path: source.path.clone(), line: decl.line }));
+    }
+    built
+}
+
+pub fn build(sources: impl Into<Sources>) -> Built {
+    let Sources { classes: sources, enums: enum_sources } = sources.into();
+    let mut diagnostics = Vec::new();
+    let custom_enums = build_enums(enum_sources, &mut diagnostics);
+    let enum_lookup = |name: &str| -> Option<&'static crate::enums::EnumDescriptor> {
+        custom_enums
+            .iter()
+            .find(|custom| custom.name == name)
+            .map(|custom| custom.descriptor)
+            .or_else(|| crate::enums::is_builtin_enum(name).then(|| crate::enums::registry().get(name)).flatten())
+    };
+    let mut parsed: Vec<Parsed> = Vec::new();
+    for source in sources {
+        let text = match &source.declaration {
+            Ok(text) => text,
+            Err(error) => {
+                diagnostics.push(Diagnostic::error(&source.class_path, 1, format!("could not read the class: {error}")));
+                continue;
+            }
+        };
+        match parse::parse(text) {
+            Ok(decl) => {
+                if decl.name != source.name {
+                    diagnostics.push(Diagnostic::error(&source.class_path, decl.line, format!("this file declares class {}, but its name says {}; the class name must match the file name", decl.name, source.name)));
+                    continue;
+                }
+                if let Some(existing) = parsed.iter().find(|other| other.decl.name == decl.name) {
+                    diagnostics.push(Diagnostic::error(&source.class_path, decl.line, format!("class {} is already declared in {}", decl.name, existing.source.class_path)));
+                    continue;
+                }
+                if is_builtin_class(&decl.name) {
+                    diagnostics.push(Diagnostic::error(&source.class_path, decl.line, format!("{} is a built-in class; pick another name", decl.name)));
+                    continue;
+                }
+                parsed.push(Parsed { decl, source });
+            }
+            Err(errors) => {
+                for error in errors {
+                    diagnostics.push(Diagnostic::error(&source.class_path, error.line, error.message));
+                }
+            }
+        }
+    }
+    let declared: HashSet<String> = parsed.iter().map(|entry| entry.decl.name.clone()).collect();
+    let index: HashMap<String, usize> = parsed.iter().enumerate().map(|(position, entry)| (entry.decl.name.clone(), position)).collect();
+    let mut failed: HashSet<usize> = HashSet::new();
+    for (position, entry) in parsed.iter().enumerate() {
+        let Some((parent, line)) = &entry.decl.inherits else {
+            continue;
+        };
+        if is_builtin_class(parent) || parent == "Instance" {
+            let hint = if parent == "Instance" { " (leave out `inherits` to extend Instance)" } else { "" };
+            diagnostics.push(Diagnostic::error(&entry.source.class_path, *line, format!("{} can only inherit another custom class; {parent} is built in{hint}", entry.decl.name)));
+            failed.insert(position);
+            continue;
+        }
+        if !index.contains_key(parent) {
+            diagnostics.push(Diagnostic::error(&entry.source.class_path, *line, format!("{} inherits {parent}, but there is no classes/{parent}.{CLASS_EXTENSION}", entry.decl.name)));
+            failed.insert(position);
+            continue;
+        }
+        let mut chain = vec![entry.decl.name.clone()];
+        let mut current = parent.clone();
+        while let Some(&next) = index.get(&current) {
+            if chain.contains(&current) {
+                chain.push(current);
+                diagnostics.push(Diagnostic::error(&entry.source.class_path, *line, format!("inheritance cycle: {}", chain.join(" -> "))));
+                failed.insert(position);
+                break;
+            }
+            chain.push(current.clone());
+            match &parsed[next].decl.inherits {
+                Some((grandparent, _)) => current = grandparent.clone(),
+                None => break,
+            }
+        }
+    }
+    let mut order: Vec<usize> = Vec::new();
+    let mut placed: HashSet<usize> = HashSet::new();
+    loop {
+        let before = order.len();
+        for (position, entry) in parsed.iter().enumerate() {
+            if placed.contains(&position) || failed.contains(&position) {
+                continue;
+            }
+            let ready = match &entry.decl.inherits {
+                None => true,
+                Some((parent, _)) => index.get(parent).is_some_and(|parent| placed.contains(parent)),
+            };
+            if ready {
+                placed.insert(position);
+                order.push(position);
+            }
+        }
+        if order.len() == before {
+            break;
+        }
+    }
+    let members = instance_members();
+    let mut built: HashMap<String, Arc<CustomClass>> = HashMap::new();
+    let mut classes: Vec<Arc<CustomClass>> = Vec::new();
+    for position in order {
+        let entry = &parsed[position];
+        let decl = &entry.decl;
+        let path = &entry.source.class_path;
+        let parent = match &decl.inherits {
+            Some((parent, line)) => match built.get(parent) {
+                Some(parent) => Some(parent.clone()),
+                None => {
+                    diagnostics.push(Diagnostic::error(path, *line, format!("{} can't load because its parent class {parent} has errors", decl.name)));
+                    continue;
+                }
+            },
+            None => None,
+        };
+        let mut inherited: HashMap<&str, (&str, &'static str)> = HashMap::new();
+        let mut ancestor = parent.clone();
+        while let Some(class) = ancestor {
+            for property in &class.properties {
+                inherited.entry(property.name).or_insert((class.name, "property"));
+            }
+            for method in &class.methods {
+                inherited.entry(method.name).or_insert((class.name, "method"));
+            }
+            for event in &class.events {
+                inherited.entry(event.name).or_insert((class.name, "event"));
+            }
+            ancestor = class.parent.and_then(|name| built.get(name).cloned());
+        }
+        let check_member = |name: &str, line: u32, what: &str| -> Result<(), Diagnostic> {
+            if members.contains(name) {
+                return Err(Diagnostic::error(path, line, format!("{name} is already a member of every Instance; pick another {what} name")));
+            }
+            if what == "method" && CLASS_FIELDS.contains(&name) {
+                return Err(Diagnostic::error(path, line, format!("{name} is reserved on the class table; pick another method name")));
+            }
+            if let Some((owner, kind)) = inherited.get(name)
+                && !(what == "method" && *kind == "method")
+            {
+                let article = if *kind == "event" { "an" } else { "a" };
+                return Err(Diagnostic::error(path, line, format!("{name} is already declared as {article} {kind} by {owner}")));
+            }
+            Ok(())
+        };
+        let mut errors = Vec::new();
+        let mut own = Vec::new();
+        let mut properties = Vec::new();
+        for property in &decl.properties {
+            if let Err(error) = check_member(&property.name, property.line, "property") {
+                errors.push(error);
+                continue;
+            }
+            let kind = match resolve_kind(&property.ty, &declared, &enum_lookup) {
+                Ok(kind) => kind,
+                Err(message) => {
+                    errors.push(Diagnostic::error(path, property.line, format!("property {}: {message}", property.name)));
+                    continue;
+                }
+            };
+            let default = match &property.default {
+                None => default_value(kind),
+                Some(text) if matches!(kind, PropertyKind::Enum(_)) && parse::is_identifier(text) && !matches!(text.as_str(), "true" | "false" | "nil") => {
+                    let PropertyKind::Enum(descriptor) = kind else {
+                        continue;
+                    };
+                    match descriptor.item_by_name(text) {
+                        Some(item) => Variant::Enum(item),
+                        None => {
+                            errors.push(Diagnostic::error(path, property.line, format!("property {} default: {text} is not a valid member of Enum.{}", property.name, descriptor.name)));
+                            continue;
+                        }
+                    }
+                }
+                Some(text) => match literal::parse_with(text, &enum_lookup) {
+                    Ok(Variant::Nil) if matches!(kind, PropertyKind::Instance(_)) => Variant::Instance(None),
+                    Ok(_) if matches!(kind, PropertyKind::Instance(_)) => {
+                        errors.push(Diagnostic::error(path, property.line, format!("property {}: instance properties can only default to nil", property.name)));
+                        continue;
+                    }
+                    Ok(value) => match value.coerce(kind) {
+                        Ok(value) => value,
+                        Err(message) => {
+                            errors.push(Diagnostic::error(path, property.line, format!("property {} default: {message}", property.name)));
+                            continue;
+                        }
+                    },
+                    Err(message) => {
+                        errors.push(Diagnostic::error(path, property.line, format!("property {} default: {message}", property.name)));
+                        continue;
+                    }
+                },
+            };
+            let name = intern(&property.name);
+            properties.push(PropertyInfo { name, kind, read_only: property.read_only, type_text: type_text(&property.ty, kind), line: property.line });
+            own.push(shape::OwnProperty { name, kind, default, read_only: property.read_only });
+        }
+        let mut methods = Vec::new();
+        for method in &decl.methods {
+            if let Err(error) = check_member(&method.name, method.line, "method") {
+                errors.push(error);
+            } else {
+                methods.push(MethodInfo { name: intern(&method.name), params: method.params.clone(), returns: method.returns.clone(), line: method.line });
+            }
+        }
+        let mut events = Vec::new();
+        for event in &decl.events {
+            if let Err(error) = check_member(&event.name, event.line, "event") {
+                errors.push(error);
+            } else {
+                events.push(EventInfo { name: intern(&event.name), params: event.params.clone(), line: event.line });
+            }
+        }
+        if !errors.is_empty() {
+            diagnostics.extend(errors);
+            continue;
+        }
+        let behaviour = match decl.behaviour {
+            Some((allowed, _)) => allowed,
+            None => parent.as_ref().is_none_or(|parent| parent.behaviour),
+        };
+        let name = intern(&decl.name);
+        let parent_descriptor = parent.as_ref().map(|parent| parent.descriptor).unwrap_or(&crate::instance::classes::BASE_INSTANCE);
+        let service = decl.service.map(|(scope, _)| match scope {
+            ServiceDecl::Both => ServiceScope::Both,
+            ServiceDecl::Client => ServiceScope::Client,
+            ServiceDecl::Server => ServiceScope::Server,
+            ServiceDecl::Shared => ServiceScope::Shared,
+        });
+        let internal = decl.internal.is_some() || parent.as_ref().is_some_and(|parent| parent.internal);
+        let descriptor = match shape::descriptor(name, parent_descriptor, own, shape::Flags { behaviour, placeholder: false, service, internal }) {
+            Ok(descriptor) => descriptor,
+            Err(message) => {
+                diagnostics.push(Diagnostic::error(path, decl.line, message));
+                continue;
+            }
+        };
+        let unit = match &entry.source.unit {
+            None => {
+                if !methods.is_empty() {
+                    let names = methods.iter().map(|method| method.name).collect::<Vec<_>>().join(", ");
+                    diagnostics.push(Diagnostic::warning(path, decl.line, format!("{} declares {names} but has no {}", decl.name, entry.source.unit_path)));
+                }
+                None
+            }
+            Some(Err(error)) => {
+                diagnostics.push(Diagnostic::error(&entry.source.unit_path, 1, format!("could not read the unit: {error}")));
+                None
+            }
+            Some(Ok(bytes)) => match compile_unit(bytes) {
+                Ok(chunk) => Some(chunk),
+                Err(message) => {
+                    let (line, message) = error_line(&message);
+                    diagnostics.push(Diagnostic::error(&entry.source.unit_path, line, message));
+                    None
+                }
+            },
+        };
+        let class = Arc::new(CustomClass {
+            name,
+            parent: parent.as_ref().map(|parent| parent.name),
+            descriptor,
+            behaviour,
+            service,
+            service_line: decl.service.map(|(_, line)| line),
+            internal,
+            line: decl.line,
+            properties,
+            methods,
+            events,
+            class_path: entry.source.class_path.clone(),
+            unit_path: entry.source.unit_path.clone(),
+            unit,
+            icon_path: entry.source.icon_path.clone(),
+        });
+        built.insert(decl.name.clone(), class.clone());
+        classes.push(class);
+    }
+    diagnostics.sort_by(|a, b| (a.path.as_str(), a.line).cmp(&(b.path.as_str(), b.line)));
+    Built { classes, enums: custom_enums, diagnostics }
+}
+
+pub fn install(built: Built) -> Vec<Diagnostic> {
+    let _installing = INSTALLING.lock();
+    let mut diagnostics = built.diagnostics;
+    crate::enums::set_custom_enums(built.enums.iter().map(|custom| custom.descriptor).collect());
+    let descriptors: Vec<&'static ClassDescriptor> = built.classes.iter().map(|class| class.descriptor).collect();
+    if let Err(error) = set_custom_classes(descriptors) {
+        diagnostics.push(Diagnostic::error(CLASSES_DIR, 1, format!("could not register the custom classes: {error}")));
+        return diagnostics;
+    }
+    let by_name: HashMap<&str, &Arc<CustomClass>> = built.classes.iter().map(|class| (class.name, class)).collect();
+    let mut mismatches: HashMap<(&'static str, &'static str), (PropertyKind, usize)> = HashMap::new();
+    for instance in shape::live_instances() {
+        let Some(shape) = instance.class().meta.custom else {
+            continue;
+        };
+        let Some(class) = by_name.get(shape.name) else {
+            continue;
+        };
+        if std::ptr::eq(instance.class(), class.descriptor) {
+            continue;
+        }
+        for mismatch in shape::migrate(&instance, class.descriptor) {
+            mismatches.entry((mismatch.class, mismatch.property)).or_insert((mismatch.kind, 0)).1 += 1;
+        }
+    }
+    for ((class_name, property), (kind, count)) in mismatches {
+        let (path, line) = by_name
+            .get(class_name)
+            .map(|class| (class.class_path.clone(), class.properties.iter().find(|info| info.name == property).map(|info| info.line).unwrap_or(class.line)))
+            .unwrap_or_else(|| (String::from(CLASSES_DIR), 1));
+        diagnostics.push(Diagnostic::warning(&path, line, format!("{class_name}.{property}: {count} instance(s) had a value that doesn't fit {} and now use the default", kind.type_name())));
+    }
+    let previous = current();
+    for class in &built.classes {
+        let Some(old) = previous.get(class.name) else {
+            continue;
+        };
+        let message = match (old.service, class.service) {
+            (Some(_), None) => format!("{} is no longer a service; existing {} instances stay where they are as ordinary instances", class.name, class.name),
+            (Some(before), Some(after)) if before != after => format!(
+                "{} moved from the {} to the {} service scope; trees outside the new scope drop it the next time they load, so copy anything you need first",
+                class.name,
+                scope_name(before),
+                scope_name(after)
+            ),
+            _ => continue,
+        };
+        let line = class.service_line.unwrap_or(class.line);
+        diagnostics.push(Diagnostic::warning(&class.class_path, line, message));
+    }
+    let generation = GENERATION.load(Ordering::Acquire) + 1;
+    *CURRENT.write() = Arc::new(ClassSet::new(built.classes, built.enums, generation));
+    GENERATION.store(generation, Ordering::Release);
+    for diagnostic in &diagnostics {
+        report(diagnostic.clone());
+    }
+    diagnostics
+}
+
+pub fn scope_name(scope: ServiceScope) -> &'static str {
+    match scope {
+        ServiceScope::Client => "client",
+        ServiceScope::Server => "server",
+        ServiceScope::Both => "both",
+        ServiceScope::Shared => "shared",
+        ServiceScope::Studio => "studio",
+    }
+}
+
+pub fn report_restore_failure(instance: &Instance, property: &str, message: &str) {
+    let (path, line) = find(instance.class_name())
+        .map(|class| {
+            let line = current().chain(class.name).iter().find_map(|ancestor| ancestor.properties.iter().find(|info| info.name == property).map(|info| info.line)).unwrap_or(class.line);
+            (class.class_path.clone(), line)
+        })
+        .unwrap_or_else(|| (String::from(CLASSES_DIR), 1));
+    report(Diagnostic::warning(&path, line, format!("{}.{property}: {message}; it now uses the default", instance.full_name())));
+}
+
+pub fn load_project(root: &Path) -> Vec<Diagnostic> {
+    install(build(read_sources(root)))
+}
+
+pub fn clear() {
+    install(Built { classes: Vec::new(), enums: Vec::new(), diagnostics: Vec::new() });
+}
+
+pub fn member_lines(class_name: &str) -> Vec<String> {
+    let Some(class) = find(class_name) else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    if class.parent.is_none() {
+        lines.push(String::from("Data: { [any]: any }"));
+    }
+    for event in &class.events {
+        lines.push(format!("{}: GameBindableInput<{}>", event.name, luau_param_types(&event.params)));
+    }
+    for method in &class.methods {
+        let params = luau_params(&method.params);
+        let separator = if params.is_empty() { "" } else { ", " };
+        lines.push(format!("function {}(self{separator}{params}): {}", method.name, method.returns.as_deref().unwrap_or("()")));
+    }
+    lines
+}
+
+pub fn class_types() -> String {
+    let set = current();
+    let mut out = String::new();
+    for class in &set.classes {
+        let _ = writeln!(out, "\nexport type {}Class = {{", class.name);
+        let _ = writeln!(out, "\tName: string,");
+        let _ = writeln!(out, "\tData: {{ [any]: any }},");
+        match class.parent {
+            Some(parent) => {
+                let _ = writeln!(out, "\tSuper: {parent}Class,");
+            }
+            None => {
+                let _ = writeln!(out, "\tSuper: nil,");
+            }
+        }
+        let _ = writeln!(out, "\tRegistered: (() -> ())?,");
+        for (hook, signature) in HOOK_SIGNATURES {
+            let _ = writeln!(out, "\t{hook}: ((self: {}{signature})?,", class.name);
+        }
+        let mut seen = HashSet::new();
+        for ancestor in set.chain(class.name) {
+            for method in &ancestor.methods {
+                if !seen.insert(method.name) {
+                    continue;
+                }
+                let params = luau_params(&method.params);
+                let separator = if params.is_empty() { "" } else { ", " };
+                let _ = writeln!(out, "\t{}: (self: {}{separator}{params}) -> {},", method.name, class.name, method.returns.as_deref().unwrap_or("()"));
+            }
+        }
+        out.push_str("}\n");
+    }
+    if !set.classes.is_empty() {
+        out.push_str("\ndeclare class: any\n");
+    }
+    out
+}
+
+pub fn unit_template(name: &str) -> String {
+    format!(
+        "function class.Registered()\nend\n\nfunction class.Constructed(self: {name})\n\tself.Data.Created = os.clock()\nend\n\nfunction class.Describe(self: {name}): string\n\treturn `{{self.Name}} is a {name}`\nend\n"
+    )
+}
+
+pub fn class_template(name: &str) -> String {
+    format!("class {name}\nbehaviour allowed\n\nproperty Enabled: boolean = true\nmethod Describe(): string\nevent Triggered()\n")
+}
+
+pub fn create_files(root: &Path, name: &str) -> Result<String, String> {
+    if !parse::is_identifier(name) {
+        return Err(format!("\"{name}\" is not a valid class name; use letters, digits and _, starting with a letter"));
+    }
+    if is_builtin_class(name) {
+        return Err(format!("{name} is a built-in class"));
+    }
+    let class_path = format!("{CLASSES_DIR}/{name}.{CLASS_EXTENSION}");
+    if root.join(&class_path).exists() || class_files_on_disk(root).iter().any(|path| path.rsplit('/').next() == Some(&format!("{name}.{CLASS_EXTENSION}"))) {
+        return Err(format!("{name} already exists"));
+    }
+    let unit_path = unit_path_for(&class_path);
+    std::fs::create_dir_all(root.join(CLASSES_DIR).join(name)).map_err(|error| error.to_string())?;
+    std::fs::write(root.join(&class_path), class_template(name)).map_err(|error| error.to_string())?;
+    if !root.join(&unit_path).exists() {
+        std::fs::write(root.join(&unit_path), unit_template(name)).map_err(|error| error.to_string())?;
+    }
+    Ok(class_path)
+}
+
+pub fn create_enum_file(root: &Path, name: &str) -> Result<String, String> {
+    if !parse::is_identifier(name) {
+        return Err(format!("\"{name}\" is not a valid enum name; use letters, digits and _, starting with a letter"));
+    }
+    if crate::enums::is_builtin_enum(name) {
+        return Err(format!("Enum.{name} is a built-in enum"));
+    }
+    let file = format!("{name}.{ENUM_EXTENSION}");
+    if class_files_on_disk(root).iter().any(|path| path.rsplit('/').next() == Some(file.as_str())) {
+        return Err(format!("{name} already exists"));
+    }
+    let path = format!("{CLASSES_DIR}/{file}");
+    std::fs::create_dir_all(root.join(CLASSES_DIR)).map_err(|error| error.to_string())?;
+    std::fs::write(root.join(&path), enums::template(name)).map_err(|error| error.to_string())?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests;

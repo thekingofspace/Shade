@@ -513,7 +513,20 @@ fn pack_files(project: &Project, server: bool) -> Result<std::collections::BTree
     for base in own {
         collect_scripts(&project.resolve(base), base, &skip, &loading, &mut files)?;
     }
+    collect_tree(&project.root().join(shade_core::custom::CLASSES_DIR), shade_core::custom::CLASSES_DIR, &|path| path.is_file() && !is_class_file(path), &mut files)?;
+    for crate_dir in project.extension_crates() {
+        let Some(name) = crate_dir.file_name().map(|name| name.to_string_lossy().to_string()) else {
+            continue;
+        };
+        let prefix = format!("{}/{name}/{}", shade_core::project::EXTENSIONS_DIR, shade_core::custom::CLASSES_DIR);
+        collect_tree(&crate_dir.join(shade_core::custom::CLASSES_DIR), &prefix, &|path| path.is_file() && !is_class_file(path), &mut files)?;
+    }
     Ok(files)
+}
+
+fn is_class_file(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == shade_core::custom::CLASS_EXTENSION || extension == shade_core::custom::ENUM_EXTENSION)
+        || path.file_name().is_some_and(|name| name == shade_core::custom::UNIT_FILE)
 }
 
 fn compile(project: &Project, engine_root: &Path, log: &OutputSink) -> Result<Vec<PathBuf>, String> {
@@ -689,6 +702,20 @@ mod tests {
         apply_source_paths(&moves);
         assert!(execute_moves(&project, &moves, &template_map(&moves)).is_empty());
         std::fs::write(project.resolve("src/notes.txt"), "not a script").unwrap();
+        shade_core::custom::create_files(project.root(), "Crate").unwrap();
+        std::fs::create_dir_all(project.resolve("classes/Loot")).unwrap();
+        std::fs::write(project.resolve("classes/Loot/Gem.class"), "class Gem\n").unwrap();
+        shade_core::custom::create_enum_file(project.root(), "Grade").unwrap();
+        let extension = project.resolve("extensions/radar");
+        std::fs::create_dir_all(extension.join("src")).unwrap();
+        std::fs::write(extension.join("Cargo.toml"), "[package]\nname = \"radar\"\n").unwrap();
+        std::fs::create_dir_all(extension.join("classes/Blip")).unwrap();
+        std::fs::write(extension.join("classes/Blip.class"), "class Blip\nmethod Ping()\n").unwrap();
+        std::fs::write(extension.join("classes/Blip/unit.luau"), "function class.Ping(self) end").unwrap();
+        std::fs::write(extension.join("classes/Blip/icon.svg"), "<svg/>").unwrap();
+        std::fs::write(extension.join("src/lib.rs"), "").unwrap();
+        std::fs::write(project.resolve("classes/Crate/icon.svg"), "<svg/>").unwrap();
+        std::fs::write(project.resolve("classes/Crate/notes.md"), "notes").unwrap();
         project.write_scene(project.start_scene(), &scene).unwrap();
         project.write_shared(&shared).unwrap();
         project.write_server(&server).unwrap();
@@ -698,6 +725,14 @@ mod tests {
             assert!(client_files.iter().any(|file| file == expected), "client pack is missing {expected}: {client_files:?}");
         }
         assert!(!client_files.iter().any(|file| file.starts_with("src/server/") || file.starts_with("scripts/secret/") || file == "src/notes.txt" || file == "server.shadeserver"), "{client_files:?}");
+        for server in [false, true] {
+            let packed = pack_files(&project, server).unwrap();
+            let classes: Vec<&String> = packed.keys().filter(|file| file.starts_with("classes/")).collect();
+            assert_eq!(classes, ["classes/Crate.class", "classes/Crate/unit.luau", "classes/Grade.enum", "classes/Loot/Gem.class"], "server: {server}");
+            let shipped: Vec<&String> = packed.keys().filter(|file| file.starts_with("extensions/")).collect();
+            assert_eq!(shipped, ["extensions/radar/classes/Blip.class", "extensions/radar/classes/Blip/unit.luau"], "server: {server}");
+            assert!(packed["classes/Crate/unit.luau"].starts_with(shade_core::scripting::BYTECODE_MAGIC));
+        }
         let server_files: Vec<String> = pack_files(&project, true).unwrap().into_keys().collect();
         for expected in ["src/server/Boot.script.luau", "scripts/secret/Key.script.luau", "src/shared/Util.luau", "server.shadeserver", "shared.shadeshared"] {
             assert!(server_files.iter().any(|file| file == expected), "server pack is missing {expected}: {server_files:?}");

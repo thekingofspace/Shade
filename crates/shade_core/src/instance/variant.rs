@@ -158,6 +158,11 @@ impl Variant {
             (PropertyKind::Enum(descriptor), Variant::Enum(item)) if std::ptr::eq(item.enum_type(), descriptor) => {
                 Ok(Variant::Enum(item))
             }
+            (PropertyKind::Enum(descriptor), Variant::Enum(item)) if item.enum_type().name == descriptor.name => descriptor
+                .item_by_name(item.name())
+                .map(Variant::Enum)
+                .ok_or_else(|| format!("{} is not a valid member of Enum.{}", item.name(), descriptor.name)),
+            (PropertyKind::Enum(descriptor), Variant::Enum(item)) => Err(format!("Enum.{} expected, got {}", descriptor.name, item.full_name())),
             (PropertyKind::Enum(descriptor), Variant::String(name)) => descriptor
                 .item_by_name(&name)
                 .map(Variant::Enum)

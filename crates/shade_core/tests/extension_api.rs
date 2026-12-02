@@ -103,3 +103,63 @@ fn extension_crates_can_define_stateful_classes() {
     let host = HostInfo::new(HostKind::Server);
     assert!(host.runs_server() && !host.runs_client());
 }
+
+pub static TEST_RADAR_SERVICE: ClassDescriptor = ClassDescriptor {
+    name: "TestRadarService",
+    superclass: Some(&shade_core::instance::classes::SERVICE_INSTANCE),
+    is_abstract: false,
+    meta: ClassMeta::new("*").scope(shade_core::instance::ServiceScope::Both),
+    properties: &[],
+    new_state: shade_core::instance::classes::no_state_box,
+};
+
+struct RadarExtension;
+
+impl ShadeExtension for RadarExtension {
+    fn name(&self) -> &'static str {
+        "test_radar"
+    }
+
+    fn classes(&self) -> Vec<&'static ClassDescriptor> {
+        vec![&TEST_RADAR_SERVICE]
+    }
+
+    fn icons(&self) -> Vec<(&'static str, &'static str)> {
+        vec![("TestRadarService", concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/logo.svg"))]
+    }
+}
+
+#[test]
+fn extensions_add_services_icons_and_shade_script() {
+    register_extension(Arc::new(RadarExtension)).unwrap();
+    let icons = shade_core::extension::class_icons();
+    let (_, path) = icons.iter().find(|(class, _)| *class == "TestRadarService").expect("the icon is declared");
+    assert!(std::path::Path::new(path).is_file());
+    let root = std::env::temp_dir().join(format!("shade-extension-script-{}", uuid::Uuid::new_v4()));
+    let classes = root.join("extensions/radar/classes");
+    std::fs::create_dir_all(classes.join("Blip")).unwrap();
+    std::fs::write(classes.join("Blip.class"), "class Blip\nproperty Range: number = 5\nmethod Locate(): string\n").unwrap();
+    std::fs::write(classes.join("Blip/unit.luau"), "function class.Locate(self)\n\treturn `{game:GetService(\"TestRadarService\").ClassName} {self.Range}`\nend\n").unwrap();
+    let diagnostics = shade_core::custom::load_project(&root);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let blip = shade_core::custom::find("Blip").unwrap();
+    assert_eq!(blip.class_path, "extensions/radar/classes/Blip.class");
+    assert_eq!(blip.unit_path, "extensions/radar/classes/Blip/unit.luau");
+    let game = shade_core::instance::DataModel::new(None);
+    assert!(shade_core::instance::game::get_service(game.instance(), "TestRadarService").is_some());
+    let output = shade_core::output::OutputSink::new();
+    let runtime = shade_core::scripting::ScriptRuntime::new(
+        game.instance().clone(),
+        shade_core::scripting::RuntimeConfig::new(root.clone(), output.clone(), shade_core::scene::SceneDirector::default()),
+    )
+    .unwrap();
+    runtime.execute("Test", "print(Instance.new(\"Blip\"):Locate())").unwrap();
+    for _ in 0..50 {
+        runtime.step();
+    }
+    let printed: Vec<String> = output.snapshot().into_iter().map(|entry| entry.message).collect();
+    assert_eq!(printed, ["TestRadarService 5"]);
+    let types = shade_core::typedefs::generate();
+    assert!(types.contains("declare extern type Blip extends BaseInstance with") && types.contains("\tTestRadarService: TestRadarService,"));
+    let _ = std::fs::remove_dir_all(&root);
+}

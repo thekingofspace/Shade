@@ -32,7 +32,7 @@ use uuid::Uuid;
 
 pub use class::{
     ChildResolver, ClassDescriptor, ClassExt, ClassMeta, ClassRegistry, ClassState, InstanceModel, MethodTable,
-    PropertyDescriptor, ServiceScope, class_registry, creatable_classes, register_classes, service_classes,
+    PropertyDescriptor, ServiceScope, class_registry, creatable_classes, is_builtin_class, register_classes, service_classes, set_custom_classes,
 };
 pub use handles::{
     BaseScript, Camera, ClassHandle, DataModel, FileAsset, FileDirectory, FileStorage, Folder, GameModuleService,
@@ -79,6 +79,8 @@ pub enum InstanceError {
     CircularParent(String),
     CannotDestroy(String),
     CannotClone(String),
+    Service(String),
+    Internal(String),
 }
 
 impl InstanceError {
@@ -99,6 +101,8 @@ impl fmt::Display for InstanceError {
             Self::CircularParent(message) => write!(f, "{message}"),
             Self::CannotDestroy(message) => write!(f, "{message}"),
             Self::CannotClone(message) => write!(f, "{message}"),
+            Self::Service(name) => write!(f, "{name} is a service; get it with game:GetService(\"{name}\") instead of creating one"),
+            Self::Internal(name) => write!(f, "{name} can only be created by class code"),
         }
     }
 }
@@ -182,6 +186,18 @@ impl InstanceSignals {
         self.custom.lock().entry(name.to_string()).or_insert_with(|| GameBindableInput::new("ScriptSignal")).clone()
     }
 
+    pub fn event(&self, name: &'static str) -> GameBindableInput {
+        self.custom.lock().entry(name.to_string()).or_insert_with(|| GameBindableInput::new(name)).clone()
+    }
+
+    pub fn class_hook(&self) -> GameBindableInput {
+        self.custom.lock().entry(CLASS_HOOK.to_string()).or_insert_with(|| GameBindableInput::new("ClassHook")).clone()
+    }
+
+    fn bound_class_hook(&self) -> Option<GameBindableInput> {
+        self.custom.lock().get(CLASS_HOOK).filter(|signal| signal.has_bindings()).cloned()
+    }
+
     pub fn existing(&self, name: &str) -> Option<GameBindableInput> {
         self.custom.lock().get(name).cloned()
     }
@@ -208,6 +224,8 @@ impl InstanceSignals {
         }
     }
 }
+
+const CLASS_HOOK: &str = "\u{1}ClassHook";
 
 pub const MAX_ATTRIBUTE_NAME: usize = 100;
 
@@ -273,7 +291,7 @@ pub fn structure_revision() -> u64 {
 type Extra = Box<dyn std::any::Any + Send + Sync>;
 
 struct InstanceInner {
-    class: &'static ClassDescriptor,
+    class: std::sync::atomic::AtomicPtr<ClassDescriptor>,
     uuid: Uuid,
     data: RwLock<InstanceData>,
     signals: InstanceSignals,
@@ -314,7 +332,7 @@ impl Drop for DataWrite<'_> {
         self.guard.take();
         let inner = &self.instance.0;
         inner.revision.fetch_add(1, std::sync::atomic::Ordering::Release);
-        if inner.class.inherits(&parts::BASE_PART) {
+        if inner.class().inherits(&parts::BASE_PART) {
             crate::raycast::part_written(self.instance.ptr_id());
         }
         let watch = inner.watch.load(std::sync::atomic::Ordering::Acquire);
@@ -324,10 +342,16 @@ impl Drop for DataWrite<'_> {
     }
 }
 
+impl InstanceInner {
+    fn class(&self) -> &'static ClassDescriptor {
+        unsafe { &*self.class.load(std::sync::atomic::Ordering::Acquire) }
+    }
+}
+
 impl Drop for InstanceInner {
     fn drop(&mut self) {
         LIVE_INSTANCES.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-        self.class.meta.count_live(false);
+        self.class().meta.count_live(false);
     }
 }
 
@@ -415,6 +439,12 @@ impl Instance {
         let class = class_registry()
             .get(class_name)
             .ok_or_else(|| InstanceError::UnknownClass(class_name.to_string()))?;
+        if class.meta.custom.is_some() && class.is_service() {
+            return Err(InstanceError::Service(class_name.to_string()));
+        }
+        if class.meta.custom.is_some_and(|shape| shape.internal) {
+            return Err(InstanceError::Internal(class_name.to_string()));
+        }
         if !class.creatable() {
             return Err(InstanceError::NotCreatable(class_name.to_string()));
         }
@@ -438,8 +468,8 @@ impl Instance {
     ) -> Instance {
         LIVE_INSTANCES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         class.meta.count_live(true);
-        Instance(Arc::new(InstanceInner {
-            class,
+        let instance = Instance(Arc::new(InstanceInner {
+            class: std::sync::atomic::AtomicPtr::new(std::ptr::from_ref(class).cast_mut()),
             uuid,
             data: RwLock::new(InstanceData {
                 name,
@@ -461,7 +491,20 @@ impl Instance {
             watch: std::sync::atomic::AtomicU8::new(0),
             queued: std::sync::atomic::AtomicU8::new(0),
             extras: Mutex::new(Vec::new()),
-        }))
+        }));
+        if class.meta.custom.is_some() {
+            crate::custom::track(&instance);
+        }
+        instance
+    }
+
+    pub(crate) fn retarget_class(&self, class: &'static ClassDescriptor) {
+        let previous = self.0.class.swap(std::ptr::from_ref(class).cast_mut(), std::sync::atomic::Ordering::AcqRel);
+        if !std::ptr::eq(previous, class) {
+            unsafe { &*previous }.meta.count_live(false);
+            class.meta.count_live(true);
+            self.0.revision.fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
     }
 
     pub fn with_extra<T: Default + Send + Sync + 'static, R>(&self, action: impl FnOnce(&mut T) -> R) -> R {
@@ -533,6 +576,9 @@ impl Instance {
             let named = self.0.signals.attributes.lock().get(name).cloned();
             if let Some(signal) = named {
                 signal.fire(Vec::new());
+            }
+            if let Some(hook) = self.class_hook() {
+                self.fire_hook(&hook, "AttributeChanged", vec![Variant::String(name.to_string()), self.attribute(name).unwrap_or(Variant::Nil)]);
             }
         }
         Ok(())
@@ -640,6 +686,9 @@ impl Instance {
         };
         if added {
             collection::tagged(self, tag, true);
+            if let Some(hook) = self.class_hook() {
+                self.fire_hook(&hook, "TagAdded", vec![Variant::String(tag.to_string())]);
+            }
         }
         Ok(added)
     }
@@ -653,6 +702,9 @@ impl Instance {
         };
         if removed {
             collection::tagged(self, tag, false);
+            if let Some(hook) = self.class_hook() {
+                self.fire_hook(&hook, "TagRemoved", vec![Variant::String(tag.to_string())]);
+            }
         }
         removed
     }
@@ -670,23 +722,23 @@ impl Instance {
     }
 
     pub fn class(&self) -> &'static ClassDescriptor {
-        self.0.class
+        self.0.class()
     }
 
     pub fn class_name(&self) -> &'static str {
-        self.0.class.name
+        self.0.class().name
     }
 
     pub fn is_a(&self, class_name: &str) -> bool {
-        self.0.class.is_a(class_name)
+        self.0.class().is_a(class_name)
     }
 
     pub fn is_service(&self) -> bool {
-        self.0.class.is_service()
+        self.0.class().is_service()
     }
 
     pub fn is_data_model(&self) -> bool {
-        std::ptr::eq(self.0.class, &classes::DATA_MODEL)
+        std::ptr::eq(self.0.class(), &classes::DATA_MODEL)
     }
 
     pub fn uuid(&self) -> Uuid {
@@ -966,14 +1018,52 @@ impl Instance {
             crate::gc::note(self, self.subtree_size(crate::memory::DETACH_COUNT_LIMIT), crate::gc::Reason::Detached);
         }
         let payload = || vec![Variant::Instance(Some(self.clone()))];
-        if let Some(old) = old_parent {
+        if let Some(old) = &old_parent {
             old.signals().child_removed.fire(payload());
         }
         if let Some(parent) = parent {
             parent.signals().child_added.fire(payload());
         }
         self.fire_changed("Parent");
+        if crate::custom::hooks_active() {
+            self.fire_move_hooks(old_parent.as_ref(), parent);
+        }
         Ok(())
+    }
+
+    fn class_hook(&self) -> Option<GameBindableInput> {
+        self.class().meta.custom?;
+        self.signals().bound_class_hook()
+    }
+
+    fn fire_hook(&self, hook: &GameBindableInput, name: &'static str, args: Vec<Variant>) {
+        let mut values = Vec::with_capacity(args.len() + 2);
+        values.push(Variant::Instance(Some(self.clone())));
+        values.push(Variant::String(name.to_string()));
+        values.extend(args);
+        hook.fire(values);
+    }
+
+    fn fire_move_hooks(&self, old_parent: Option<&Instance>, parent: Option<&Instance>) {
+        let new_parent = Variant::Instance(parent.cloned());
+        if let Some(hook) = self.class_hook() {
+            self.fire_hook(&hook, "Changed", vec![Variant::String(String::from("Parent")), new_parent.clone(), Variant::Instance(old_parent.cloned())]);
+        }
+        if let Some(old) = old_parent
+            && let Some(hook) = old.class_hook()
+        {
+            old.fire_hook(&hook, "ChildRemoved", vec![Variant::Instance(Some(self.clone()))]);
+        }
+        if let Some(parent) = parent
+            && let Some(hook) = parent.class_hook()
+        {
+            parent.fire_hook(&hook, "ChildAdded", vec![Variant::Instance(Some(self.clone()))]);
+        }
+        for instance in std::iter::once(self.clone()).chain(self.descendants()) {
+            if let Some(hook) = instance.class_hook() {
+                instance.fire_hook(&hook, "AncestryChanged", vec![Variant::Instance(Some(self.clone())), new_parent.clone()]);
+            }
+        }
     }
 
     pub fn destroy(&self) -> Result<(), InstanceError> {
@@ -996,6 +1086,9 @@ impl Instance {
             data.destroyed = true;
         }
         self.signals().destroying.fire(vec![]);
+        if let Some(hook) = self.class_hook() {
+            self.fire_hook(&hook, "Destroying", Vec::new());
+        }
         let mut destroyed = 1;
         for child in self.children() {
             destroyed += child.destroy_internal();
@@ -1110,6 +1203,8 @@ impl Instance {
     }
 
     fn apply_checked(&self, property: &'static PropertyDescriptor, setter: fn(&Instance, Variant) -> Result<(), InstanceError>, value: Variant) -> Result<(), InstanceError> {
+        let hook = if property.name == "Parent" { None } else { self.class_hook() };
+        let old = hook.as_ref().map(|_| (property.get)(self));
         setter(self, value)?;
         if property.name == "Name"
             && let Some(parent) = self.parent()
@@ -1118,6 +1213,9 @@ impl Instance {
         }
         if property.name != "Parent" {
             self.fire_changed(property.name);
+        }
+        if let (Some(hook), Some(old)) = (hook, old) {
+            self.fire_hook(&hook, "Changed", vec![Variant::String(property.name.to_string()), (property.get)(self), old]);
         }
         Ok(())
     }

@@ -1,6 +1,7 @@
 pub mod animation;
 pub mod assets;
 pub mod binary;
+pub mod custom;
 pub mod datatypes;
 pub mod enums;
 pub mod environment;

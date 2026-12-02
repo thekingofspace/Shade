@@ -77,6 +77,14 @@ pub fn menu_bar(ui: &mut egui::Ui, state: &StudioState, settings: &StudioSetting
         });
         ui.menu_button("Insert", |ui| insert_menu(ui, state.selection.clone(), actions));
         ui.menu_button("Project", |ui| {
+            if ui.button("New Class…").on_hover_text("Add a custom instance class: a .class declaration and its Luau unit in classes/").clicked() {
+                actions.push(Action::NewClass);
+                ui.close();
+            }
+            if ui.button("New Enum…").on_hover_text("Add a custom enum (classes/<Name>.enum) usable as Enum.<Name> and as a class property type").clicked() {
+                actions.push(Action::NewEnum);
+                ui.close();
+            }
             if ui.button("New Extension…").clicked() {
                 actions.push(Action::NewExtension);
                 ui.close();

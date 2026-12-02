@@ -100,6 +100,10 @@ pub fn render_mode(instance: &Instance) -> RenderMode {
 
 pub struct ShadeCorePlugin;
 
+fn report_class_diagnostics(output: Res<OutputSink>) {
+    crate::custom::report_pending(&output);
+}
+
 impl Plugin for ShadeCorePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ActiveGame>()
@@ -127,6 +131,7 @@ impl Plugin for ShadeCorePlugin {
             .add_plugins((crate::physics::ShadePhysicsPlugin, environment::EnvironmentPlugin, shad::ShadPlugin, medium::MediumPlugin, voxels::VoxelPlugin, blades::BladePlugin, shadow_dither::ShadowDitherPlugin, highlight::HighlightPlugin, water::WaterPlugin, queries::AreaQueryPlugin, ray_queries::RayQueryPlugin, popups::PopupPlugin))
             .insert_resource(ClearColor(Color::srgb(0.09, 0.09, 0.10)))
             .add_systems(Startup, spawn_render_world)
+            .add_systems(Update, report_class_diagnostics)
             .add_systems(
                 Update,
                 (

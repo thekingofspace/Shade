@@ -47,6 +47,7 @@ fn launch(key: Option<[u8; 32]>, root: PathBuf, hosted: bool) -> Result<AppExit,
     }
     let project = Project::open(&root).map_err(|error| format!("Could not open project at {}: {error}", root.display()))?;
     shade_core::extension::set_host(shade_core::extension::HostInfo::new(shade_core::extension::HostKind::Player).with_project(&project));
+    shade_core::custom::load_project(project.root());
     let title = project.settings().window_title(project.name());
     shade_core::render::display::set_window_defaults(title.clone(), project.settings().icon.clone());
     let root = project.root().to_path_buf();

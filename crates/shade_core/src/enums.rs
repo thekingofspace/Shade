@@ -56,6 +56,10 @@ impl EnumItem {
         self.enum_type.items[self.index].value
     }
 
+    pub fn descriptor(&self) -> &'static EnumItemDescriptor {
+        &self.enum_type.items[self.index]
+    }
+
     pub fn full_name(&self) -> String {
         format!("Enum.{}.{}", self.enum_type.name, self.name())
     }
@@ -63,7 +67,10 @@ impl EnumItem {
 
 impl PartialEq for EnumItem {
     fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self.enum_type, other.enum_type) && self.index == other.index
+        if std::ptr::eq(self.enum_type, other.enum_type) {
+            return self.index == other.index;
+        }
+        self.enum_type.name == other.enum_type.name && self.name() == other.name()
     }
 }
 
@@ -72,7 +79,7 @@ impl Eq for EnumItem {}
 impl Hash for EnumItem {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.enum_type.name.hash(state);
-        self.index.hash(state);
+        self.name().hash(state);
     }
 }
 
@@ -1027,11 +1034,20 @@ impl EnumRegistry {
     }
 }
 
-static REGISTRY: LazyLock<RwLock<Arc<EnumRegistry>>> =
-    LazyLock::new(|| RwLock::new(Arc::new(EnumRegistry::new(vec![&CAMERA_TYPE, &LIGHTING_TECHNOLOGY, &STREAM_MODE, &PART_SHAPE, &VOXEL_SHAPE, &BLADE_STYLE, &IMAGE_COMBINE_TYPE, &NORMAL_ID, &KEY_CODE, &USER_INPUT_TYPE, &USER_INPUT_STATE, &MOUSE_BEHAVIOR, &HIGHLIGHT_DEPTH_MODE, &TEXTURE_MAPPING, &SOUND_DAMPENING_MODE, &EASING_STYLE, &EASING_DIRECTION, &ANTI_ALIASING_MODE, &WINDOW_MODE, &UPSCALE_FILTER, &Z_INDEX_BEHAVIOR, &APPLY_STROKE_MODE, &LINE_JOIN_MODE, &STROKE_SIZING_MODE, &BORDER_STROKE_POSITION, &BORDER_MODE, &FILL_DIRECTION, &HORIZONTAL_ALIGNMENT, &VERTICAL_ALIGNMENT, &SORT_ORDER, &UI_FLEX_ALIGNMENT, &ITEM_LINE_ALIGNMENT, &START_CORNER, &TEXT_X_ALIGNMENT, &TEXT_Y_ALIGNMENT, &TEXT_TRUNCATE, &FONT_WEIGHT, &FONT_STYLE, &SCALE_TYPE, &RESAMPLER_MODE, &SCROLLING_DIRECTION, &SCROLL_BAR_INSET, &VERTICAL_SCROLL_BAR_POSITION, &AUTOMATIC_SIZE, &SIZE_CONSTRAINT, &ASPECT_TYPE, &DOMINANT_AXIS, &SURFACE_GUI_SIZING_MODE, &QUALITY_FALLOFF]))));
+struct Registries {
+    base: Vec<&'static EnumDescriptor>,
+    custom: Vec<&'static EnumDescriptor>,
+    current: Arc<EnumRegistry>,
+}
+
+static REGISTRY: LazyLock<RwLock<Registries>> = LazyLock::new(|| {
+    let base: Vec<&'static EnumDescriptor> = vec![&CAMERA_TYPE, &LIGHTING_TECHNOLOGY, &STREAM_MODE, &PART_SHAPE, &VOXEL_SHAPE, &BLADE_STYLE, &IMAGE_COMBINE_TYPE, &NORMAL_ID, &KEY_CODE, &USER_INPUT_TYPE, &USER_INPUT_STATE, &MOUSE_BEHAVIOR, &HIGHLIGHT_DEPTH_MODE, &TEXTURE_MAPPING, &SOUND_DAMPENING_MODE, &EASING_STYLE, &EASING_DIRECTION, &ANTI_ALIASING_MODE, &WINDOW_MODE, &UPSCALE_FILTER, &Z_INDEX_BEHAVIOR, &APPLY_STROKE_MODE, &LINE_JOIN_MODE, &STROKE_SIZING_MODE, &BORDER_STROKE_POSITION, &BORDER_MODE, &FILL_DIRECTION, &HORIZONTAL_ALIGNMENT, &VERTICAL_ALIGNMENT, &SORT_ORDER, &UI_FLEX_ALIGNMENT, &ITEM_LINE_ALIGNMENT, &START_CORNER, &TEXT_X_ALIGNMENT, &TEXT_Y_ALIGNMENT, &TEXT_TRUNCATE, &FONT_WEIGHT, &FONT_STYLE, &SCALE_TYPE, &RESAMPLER_MODE, &SCROLLING_DIRECTION, &SCROLL_BAR_INSET, &VERTICAL_SCROLL_BAR_POSITION, &AUTOMATIC_SIZE, &SIZE_CONSTRAINT, &ASPECT_TYPE, &DOMINANT_AXIS, &SURFACE_GUI_SIZING_MODE, &QUALITY_FALLOFF];
+    let current = Arc::new(EnumRegistry::new(base.clone()));
+    RwLock::new(Registries { base, custom: Vec::new(), current })
+});
 
 pub fn registry() -> Arc<EnumRegistry> {
-    REGISTRY.read().clone()
+    REGISTRY.read().current.clone()
 }
 
 pub fn register_enums(descriptors: &[&'static EnumDescriptor]) {
@@ -1039,9 +1055,20 @@ pub fn register_enums(descriptors: &[&'static EnumDescriptor]) {
         return;
     }
     let mut registry = REGISTRY.write();
-    let mut all = registry.ordered.clone();
-    all.extend_from_slice(descriptors);
-    *registry = Arc::new(EnumRegistry::new(all));
+    registry.base.extend_from_slice(descriptors);
+    let all: Vec<&'static EnumDescriptor> = registry.base.iter().chain(registry.custom.iter()).copied().collect();
+    registry.current = Arc::new(EnumRegistry::new(all));
+}
+
+pub fn set_custom_enums(custom: Vec<&'static EnumDescriptor>) {
+    let mut registry = REGISTRY.write();
+    let all: Vec<&'static EnumDescriptor> = registry.base.iter().chain(custom.iter()).copied().collect();
+    registry.current = Arc::new(EnumRegistry::new(all));
+    registry.custom = custom;
+}
+
+pub fn is_builtin_enum(name: &str) -> bool {
+    REGISTRY.read().base.iter().any(|descriptor| descriptor.name == name)
 }
 
 #[cfg(test)]

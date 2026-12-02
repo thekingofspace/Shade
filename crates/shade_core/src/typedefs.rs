@@ -120,18 +120,24 @@ pub fn generate() -> String {
             None => format!("declare extern type {} with", class.name),
         };
         let _ = writeln!(out, "\n{header}");
+        let custom = class.meta.custom.is_some();
         for property in class.properties {
-            let _ = writeln!(out, "\t{}: {}", property.name, luau_type(property.kind));
+            let access = if custom && property.read_only { "read " } else { "" };
+            let _ = writeln!(out, "\t{access}{}: {}", property.name, luau_type(property.kind));
         }
         let mut members = class_member_lines(class);
         if class.name == "DataModel" {
             members.extend(data_model_extras());
+        }
+        if custom {
+            members.extend(crate::custom::member_lines(class.name));
         }
         for member in members {
             let _ = writeln!(out, "\t{member}");
         }
         out.push_str("end\n");
     }
+    out.push_str(&crate::custom::class_types());
     push_fragments(&mut out, TypeSection::Globals);
     out.push_str("\ndeclare Enum: {\n");
     for descriptor in registry().all() {

@@ -28,6 +28,10 @@
         "title": "Engine overview"
       },
       {
+        "path": "shade-script",
+        "title": "Shade Script"
+      },
+      {
         "path": "server",
         "title": "Server-side code"
       },
@@ -70,6 +74,10 @@
       {
         "path": "extensions",
         "title": "Extension hooks"
+      },
+      {
+        "path": "steam-extension",
+        "title": "Example: Steam extension"
       }
     ]
   },

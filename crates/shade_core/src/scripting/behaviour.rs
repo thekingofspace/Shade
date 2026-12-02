@@ -73,7 +73,7 @@ pub fn queued() -> usize {
 }
 
 pub fn wants(instance: &Instance, root: &Instance) -> Option<Instance> {
-    if instance.is_destroyed() || !instance.awake() || instance.is_a("BaseScript") || instance.root() != *root {
+    if instance.is_destroyed() || !instance.awake() || instance.is_a("BaseScript") || !crate::custom::behaviour_allowed(instance) || instance.root() != *root {
         return None;
     }
     let behaviour = instance.behaviour()?;
