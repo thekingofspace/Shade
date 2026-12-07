@@ -6760,11 +6760,11 @@ dependencies = [
 
 [[package]]
 name = "shade_class"
-version = "0.2.2"
+version = "0.2.3"
 
 [[package]]
 name = "shade_core"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "ab_glyph",
  "avian3d",
@@ -6801,7 +6801,7 @@ dependencies = [
 
 [[package]]
 name = "shade_extensions"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "bevy",
  "serde",
@@ -6812,7 +6812,7 @@ dependencies = [
 
 [[package]]
 name = "shade_installer"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "eframe",
  "open",
@@ -6822,7 +6822,7 @@ dependencies = [
 
 [[package]]
 name = "shade_net"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "parking_lot 0.13.0",
  "tokio",
@@ -6830,7 +6830,7 @@ dependencies = [
 
 [[package]]
 name = "shade_net_ffi"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "parking_lot 0.13.0",
  "serde_json",
@@ -6840,7 +6840,7 @@ dependencies = [
 
 [[package]]
 name = "shade_player"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "bevy",
  "shade_core",
@@ -6849,7 +6849,7 @@ dependencies = [
 
 [[package]]
 name = "shade_server"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "bevy",
  "shade_core",
@@ -6859,7 +6859,7 @@ dependencies = [
 
 [[package]]
 name = "shade_studio"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "bevy",
  "bevy_egui",
@@ -6888,7 +6888,7 @@ dependencies = [
 
 [[package]]
 name = "shade_tween"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "bevy",
  "mlua",
@@ -6898,7 +6898,7 @@ dependencies = [
 
 [[package]]
 name = "shade_update"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "crc32fast",
  "flate2",
