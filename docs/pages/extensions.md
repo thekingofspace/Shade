@@ -1,6 +1,6 @@
 # Extension hooks
 
-Rust extensions can reach into every part of the engine: where they run, the network connection, the sound that plays, the picture on screen and the input. This page lists the hooks, with sketches for voice chat, VR and Steam networking. Start with [Project extensions](building.md#project-extensions) to make a crate.
+Rust extensions can reach into every part of the engine: where they run, the network connection, the sound that plays, the picture on screen and the input. This page lists the hooks, with sketches for voice chat, VR and Steam networking, then how Studio [reloads extensions](#reloading-extensions-in-studio) and how a crate ships [runtime files](#runtime-files) (DLLs, `.so` libraries) and [assets](#assets). Start with [Project extensions](building.md#project-extensions) to make a crate, or install a ready-made one from the [package index](packages.md).
 
 All hooks are plain Rust functions and types in `shade_core`. The [engine rules](engine.md#the-scheduler) still apply: never block the main thread, never hold an engine lock while calling Luau, and only resume Luau through the scheduler.
 
@@ -41,6 +41,7 @@ Besides `classes`, `enums`, `lua_methods`, `index`, `setup_runtime`, `setup_netw
 | Method | Use it to |
 | --- | --- |
 | `transports` | Return [network transports](#networking) to register, such as a Steam transport. |
+| `connection_opened(connection)` | A [ConnectionService](#connectionservice-from-rust) connection became usable: a server endpoint started or a client was admitted. Open channels or observe players here. |
 | `configure_plugins` | Change Bevy's default plugins before the app is built, for example to let an XR plugin create the render device. Called in Studio and the player. |
 | `scene_started(scene, game)` | A scene's game tree has started running (in the player, and in Studio when Play starts or switches scene). Set up per-scene state here. |
 | `scene_ended(scene, game)` | The running scene is being left. Its instances are destroyed and its scripts stop, so drop anything the extension made for it. The next visit starts completely fresh. |
@@ -68,7 +69,7 @@ Shade connects clients and servers with TCP by default. A **transport** carries 
 - `127.0.0.1:7777` or `tcp://127.0.0.1:7777` uses TCP.
 - `steam://<anything>` uses the transport whose `scheme()` is `"steam"`. The part after `://` is passed to it unchanged.
 
-This works for `NetworkingService:Connect` in Luau, the server address the game connects to on start, and the server's `--bind`.
+This works for `NetworkingService:Connect` and `ConnectionService:Connect` in Luau, the server address the game connects to on start, and the server's `--bind`.
 
 ```rust
 use shade_core::net::{ConnectFuture, NetworkHub, NetworkTransport, TransportStream};
@@ -110,9 +111,138 @@ fn transports(&self) -> Vec<std::sync::Arc<dyn NetworkTransport>> {
 
 `shade_core::net::register_transport` registers one at any other time. Registering a scheme again replaces the old transport.
 
+This works for `NetworkingService` and for [ConnectionService](connections.md): `ConnectionService:Connect("steam://...")` on a client opens your transport, and the stream carries the ConnectionService protocol instead of the old one. On the server, streams you pass to `hub.accept_stream` are sorted by their first bytes: ConnectionService clients go to the endpoint the server's scripts started with `ConnectionService:Connect()`, everything else to NetworkingService.
+
+To let `ConnectionService:Host("steam://lobby-2")` open extra endpoints on your transport, implement `listen_connections` too. It gets a `ConnectionAcceptor` for the new endpoint; pass each incoming player's stream to `acceptor.accept(stream)`, and stop when `acceptor.closed().await` returns (the script closed the endpoint or the server stopped):
+
+```rust
+use shade_core::net::{ConnectionAcceptor, NetworkTransport};
+
+impl NetworkTransport for SteamTransport {
+    fn listen_connections(&self, address: &str, acceptor: ConnectionAcceptor) -> std::io::Result<()> {
+        let lobby = create_steam_lobby(address)?;
+        shade_core::tasks::spawn(async move {
+            loop {
+                tokio::select! {
+                    player = lobby.next_player() => {
+                        let (engine, steam) = TransportStream::pair(256 * 1024);
+                        bridge_to_steam(player, steam);
+                        if acceptor.accept(engine).is_err() { break; }
+                    }
+                    _ = acceptor.closed() => break,
+                }
+            }
+        });
+        Ok(())
+    }
+}
+```
+
+### ConnectionService from Rust
+
+`shade_core::connection` is the Rust side of [ConnectionService](connections.md). Luau's connections, channels and players are the same objects, so an extension can do everything a script can: observe joins and leaves, open channels and send and receive values, for example to carry voice chat over a channel next to the game's own.
+
+Get hold of connections:
+
+- `ShadeExtension::connection_opened(&self, connection: &Connection)` is called for every connection when it becomes usable: a server endpoint when a script calls `Connect()` or `Host()`, a client connection when the server admits it. `shade_core::connection::on_connection(|connection| ...)` registers the same hook from anywhere, and `shade_core::connection::connections()` lists the open ones.
+- Or make your own: `shade_core::connection::host(address, ServerConfig::default())` opens an endpoint and `shade_core::connection::connect(address, ClientConfig::default()).await` connects to one, without Luau. Connections you make yourself admit every player unless an observer kicks it, and close when the last `Connection` handle is dropped.
+
+| `Connection` method | Description |
+| --- | --- |
+| `side()` | `Side::Server` or `Side::Client`. |
+| `address()`, `port()`, `is_main()`, `is_open()` | What the Luau properties report. |
+| `observe(fn(&Connection, &ConnectionEvent))` | Called on a network thread for `Joining`, `Joined`, `Left`, `ChannelJoined`, `ChannelLeft`, `Connected`, `Disconnected` and `Closed`. Returns an id for `unobserve`. |
+| `clients()`, `join_record(client)`, `client_ping(client)` | Admitted players, their join data and address, their round-trip time. |
+| `kick(client, reason)` | Kicks (or refuses, during `Joining`) a player. |
+| `open_server_channel(ChannelOptions)` | Server: opens a channel. |
+| `open_client_channel(ChannelOptions).await` | Client: joins a server channel. |
+| `channel(id)`, `channel_named(name)`, `channels()` | Open channels, including those Luau opened. |
+| `client_id()`, `ping()` | Client: this client's id and round-trip time. |
+| `close(reason)` | Closes the connection. |
+
+| `Channel` method | Description |
+| --- | --- |
+| `on_message(fn(&Message))` | Called on a network thread for every message, before Luau sees it. `message.client` is the sender on the server; `message.values()` decodes the tuple; `message.bytes()` returns the first value when it is a buffer or string. |
+| `send(&[Value])` | Client: sends values. |
+| `send_to(client, &[Value])`, `broadcast(&[Value])`, `broadcast_except(client, &[Value])` | Server: sends values. |
+| `send_raw(target, payload)` | Sends a payload you encoded with `shade_core::connection::encode_tuple` (encode once, send many times). |
+| `members()`, `has_member(client)`, `remove(client, reason)` | Server: the players in the channel. |
+| `set_lua_delivery(false)` | Stops queuing this channel's messages for Luau. Channels opened from Rust start with it off; `GetChannel` from Luau turns it back on. |
+| `close(reason)` | Server: closes the channel; client: leaves it. |
+
+Values are `shade_core::connection::Value` (`shade_net::Value`): `Nil`, `Bool`, `Number`, `String`, `Buffer`, the data types, `EnumItem`, `Table` and `Packet`. `Packet::encode(&value)` and `packet.decode()` are the Rust side of `CreatePacket` and `Deserialize`; `packet.as_bytes()` and `Packet::from_bytes(bytes)` move them through any byte pipe.
+
+Callbacks (`observe`, `on_message`, `on_connection`) run on network threads: keep them short, never block, and never call into Luau from them.
+
+A sketch of a voice extension that relays Opus frames over an unreliable channel:
+
+```rust
+use std::sync::Arc;
+use shade_core::connection::{self, Channel, ChannelDirection, ChannelOptions, Connection, Reliability, Side, Value};
+use shade_core::ShadeExtension;
+
+pub struct VoiceChat;
+
+impl ShadeExtension for VoiceChat {
+    fn name(&self) -> &'static str {
+        "voice_chat"
+    }
+
+    fn connection_opened(&self, connection: &Connection) {
+        match connection.side() {
+            Side::Server if connection.is_main() => {
+                let voice = connection
+                    .open_server_channel(
+                        ChannelOptions::new("Voice")
+                            .direction(ChannelDirection::Both)
+                            .reliability(Reliability::Unreliable)
+                            .max_message(4000),
+                    )
+                    .expect("voice channel");
+                let relay = voice.clone();
+                voice.on_message(move |message| {
+                    if let (Some(speaker), Some(frame)) = (message.client, message.bytes()) {
+                        let _ = relay.broadcast_except(speaker, &[Value::Number(speaker as f64), Value::Buffer(frame)]);
+                    }
+                });
+            }
+            Side::Client => {
+                let connection = connection.clone();
+                shade_core::tasks::spawn(async move {
+                    let Ok(voice) = connection.open_client_channel(ChannelOptions::new("Voice")).await else {
+                        return;
+                    };
+                    voice.on_message(|message| {
+                        if let Ok(values) = message.values() {
+                            play_opus_frame(&values);
+                        }
+                    });
+                    start_microphone(move |opus_frame: Vec<u8>| {
+                        let _ = voice.send(&[Value::Buffer(opus_frame)]);
+                    });
+                });
+            }
+            Side::Server => {}
+        }
+    }
+}
+```
+
+`connection.observe` sees players leave, so a voice server can drop a speaker's state:
+
+```rust
+connection.observe(|_, event| {
+    if let connection::ConnectionEvent::Left { client, .. } = event {
+        forget_speaker(*client);
+    }
+});
+```
+
+Everything here also works from other programs: the protocol is specified in [Connection protocol](connection-protocol.md), `crates/shade_net` implements it in Rust without the engine, and `crates/shade_net_ffi` exposes it to C, C++, C# and Python.
+
 ### Raw channels
 
-For extension traffic such as voice packets, use raw channels on the hub you get in `setup_network`. They share the game's connection and never reach Luau.
+For extension traffic on the deprecated NetworkingService connection, use raw channels on the hub you get in `setup_network`. They share the game's connection and never reach Luau. New extensions should use [ConnectionService channels](#connectionservice-from-rust) instead.
 
 ```rust
 hub.on_raw("voice", |peer, bytes| {});
@@ -228,3 +358,99 @@ Give each view its own `RenderTarget` (an image, or an XR swapchain texture) so 
 - `shade_core::scripting::async_function(lua, |args| async move { ... })` makes a Luau function that yields only its caller until the future finishes, then returns the result or raises the error. Use it for methods that touch the disk, the network or a store SDK.
 - Every property macro (`number_property!`, `bool_property!`, `text_property!`, `vector3_property!`, `state_handle!`, `tracked_fields!`, …) is exported from `shade_core`, so an extension can define classes with properties exactly like the engine does.
 - `shade_core` re-exports `bevy`, `mlua`, `tokio` and `crossbeam_channel`. Use those so your types match the engine's.
+
+## Reloading extensions in Studio
+
+The Studio you download doesn't contain project extensions. **Project > Reload Extensions** (Ctrl+Shift+R, the **Reload** button in the Extensions group of the Plugins tab, or the IPC action [`reload_extensions`](ipc.md#reload-extensions)) builds a Studio that links every crate in `extensions/` and restarts into it without losing your work:
+
+1. Studio hashes every file of every crate (except `target/`, `classes/`, `assets/` and hidden files) and compares the hash with the one built into the running Studio. If nothing changed, the Output says so and nothing is built. **Project > Rebuild and Reload Extensions** (IPC `{"force": true}`) builds anyway.
+2. It writes a small crate to `.shade/studio/` (`Cargo.toml`, `build.rs`, and a `src/main.rs` that carries the hash) and runs an incremental `cargo build` in the background, into the engine's `target/shade-build/`. The status bar shows the progress. Compile errors from your crates go to the Output with a clickable `file:line` (warnings too, but only for files in `extensions/`). A failed build leaves Studio as it is: fix the error and reload again. The first build compiles Studio itself and takes a few minutes; after that, a one-line change to an extension takes about 20 seconds to build and a few more to restart. The crate builds with `debug = "line-tables-only"`, so panics still show file and line while the Studio binary stays around 1 GB instead of 3.
+3. When the build succeeds, Studio copies the new binary and its [runtime files](#runtime-files) to `.shade/studio/run/<time>/`, writes a session snapshot to `.shade/reload/<time>/`, and starts the new Studio with `--resume <snapshot>`. The old window closes only once the new one is running. If the new Studio exits or hangs during startup, the old one keeps running with your changes and the Output says why.
+
+The snapshot keeps:
+
+- the scene, shared and server trees as they are in memory, unsaved edits included. Nothing is saved to the project, so it stays unsaved;
+- the open scene, the selection, which Explorer items are expanded, and the camera;
+- the ribbon tab, the panel layout, the window size and position, and open windows (Settings, Collision Groups, shader and sound graph editors);
+- the Output lines, its filters and the script-file changes since the last save, so **Don't Save** still undoes them later.
+
+The undo history is not kept. The Output says how many steps were dropped. If the new Studio can't read the snapshot, it opens the project from disk instead and the Output names the folder that still holds the unsaved trees.
+
+Stop Play first. During Play the menu item is disabled and IPC returns an error. A build that finishes while Play is running restarts Studio when Play stops.
+
+**Settings > Studio > Reload extensions when their source changes** (off by default) checks the crates every 2 seconds and reloads 1.5 seconds after the last change it sees. It restarts only after a successful build, never during Play, and doesn't retry a version that failed to build.
+
+Shade Script in `extensions/<crate>/classes/` (`.class`, `.enum`, `.trait` files and units) and [extension assets](#assets) never need a rebuild. Studio reloads them like the project's own `classes/` folder: new classes appear in Insert, new services are added to their trees, and `types.d.luau` and `sourcemap.json` are rewritten.
+
+IPC `ping` reports `pid` and `extensions` (the `linked` crates, the running build's `fingerprint`, and the reload `phase`), so a script can wait until the new Studio answers.
+
+## Runtime files
+
+Some extensions need files next to the executable when they run, such as a DLL or `.so` that their Rust code links or loads (the Steam API, a vendor SDK) or a data file. Put them in the crate:
+
+```
+extensions/radar/
+  runtime/
+    common/     copied for every platform
+    windows/    only for Windows
+    linux/      only for Linux
+```
+
+Subfolders are kept: `runtime/common/data/table.bin` ends up at `data/table.bin` next to the executable. For files that live in a dependency, such as the library a `-sys` crate ships, list them in the extension's `Cargo.toml`:
+
+```toml
+[package.metadata.shade]
+runtime = [
+    { package = "steamworks-sys", path = "lib/steam/redistributable_bin/linux64/libsteam_api.so", platform = "linux" },
+    { package = "steamworks-sys", path = "lib/steam/redistributable_bin/win64/steam_api64.dll", platform = "windows" },
+    { path = "vendor/*.dat", to = "data" },
+]
+```
+
+| Key | Meaning |
+| --- | --- |
+| `path` | A file or a pattern (`*` and `?` match within one folder level), relative to the extension's folder, or to the `package`'s folder. It must match at least one file. |
+| `package` | Optional. A direct or indirect dependency of the extension. Studio finds its folder with `cargo metadata`. |
+| `platform` | Optional. `windows` or `linux`. Without it, the file is copied for both. |
+| `to` | Optional. A folder, next to the executable, to copy into. |
+
+Two entries that put different files at the same place are an error.
+
+Where the files go:
+
+- **Compile** copies the target platform's files next to the game and server executables, and next to the `.dll` or `.so` in shared-library builds.
+- **Reload Extensions** copies this platform's files next to the Studio it builds. A changed runtime file counts as a change, so reloading picks it up.
+- Generated Linux binaries and libraries have an `$ORIGIN` rpath, so a library next to them is found without `LD_LIBRARY_PATH`. Windows always looks in the executable's folder first.
+
+At run time, find them with `shade_core::extension::runtime_dir()` (the folder of the running executable, or of the game library in shared-library builds) or `runtime_file(name)`:
+
+```rust
+let name = libloading::library_filename("radar_native");
+let path = shade_core::extension::runtime_file(&name.to_string_lossy()).ok_or("no runtime folder")?;
+let library = unsafe { libloading::Library::new(path) }?;
+```
+
+A file is copied under a temporary name and then renamed over the old one, so a library a running program has loaded is never overwritten in place. On Windows a file in use is first renamed aside (`.name.<time>.old`, deleted later). If even that fails, the build names the file that is in use.
+
+## Assets
+
+Files in `extensions/<crate>/assets/` appear read-only in the asset file system under `extensions/<crate>/`, so a crate can ship textures, sounds, meshes, shaders and data:
+
+| | Path |
+| --- | --- |
+| File in the crate | `extensions/radar/assets/icons/blip.png` |
+| Asset path (properties, `AssetService:GetAsset`, `AssetService:ReadAsync`) | `extensions/radar/icons/blip.png` |
+
+`<crate>` is the crate's folder name in `extensions/`. If the project has its own file at `assets/extensions/<crate>/...`, the project's file wins. `AssetService:SaveAsync` refuses to write under `extensions/`.
+
+Studio lists them in the **Extension Assets** section of the Assets panel. They can't be renamed or deleted there, but they can be picked for asset properties like any other file.
+
+Compile packs them into `data.shadepak` with the project's assets. Files under the crate's `assets/client/` go only into the game, files under `assets/server/` only into the server, and everything else into both. The folder stays in the path, for example `extensions/radar/server/table.json`.
+
+Rust code reads them with `shade_core::extension::read_asset(crate, relative)`. It goes through the same reader as the engine, so it works in Studio and in compiled builds:
+
+```rust
+let bytes = shade_core::extension::read_asset("radar", "icons/blip.png")?;
+```
+
+`asset_path(crate, relative)` returns the asset path (`extensions/radar/icons/blip.png`) to put in a property or hand to Luau.

@@ -36,6 +36,7 @@ pub struct AssetTree {
     pub scripts: AssetNode,
     pub classes: AssetNode,
     pub extensions: AssetNode,
+    pub extension_assets: Vec<(String, AssetNode)>,
 }
 
 impl AssetNode {
@@ -105,6 +106,10 @@ pub fn scan_project(project: &Project) -> AssetTree {
         scripts: scan_directory(&project.scripts_dir()),
         classes: scan_directory(&project.root().join(shade_core::custom::CLASSES_DIR)),
         extensions: scan_directory(&project.extensions_dir()),
+        extension_assets: shade_core::vfs::extension_asset_crates(&project.assets_dir())
+            .into_iter()
+            .map(|(name, directory)| (name, scan_directory(&directory)))
+            .collect(),
     }
 }
 
@@ -164,14 +169,18 @@ pub enum StudioEvent {
     AssetsScanned(AssetTree),
     FilesAdded { message: String, opened: Option<PathBuf> },
     Compiled(Result<usize, String>),
-    StudioBuilt(Result<PathBuf, String>),
+    ExtensionBuild(crate::extension_reload::BuildEvent),
+    ExtensionsWatched(String),
+    Restarted(Result<(), String>),
     Status(String),
     ShaderOpened { path: PathBuf, result: Result<shade_core::shading::ShaderGraph, String> },
     SoundGraphOpened { path: PathBuf, result: Result<shade_core::sound::graph::SoundGraph, String> },
+    TerrainGraphOpened { path: PathBuf, result: Result<shade_core::voxel::terrain::TerrainGraph, String> },
     AssetsChanged(String),
     ScriptFolders(Vec<crate::script_sync::FolderScan>),
     ClassesScanned(crate::class_sync::ClassScan),
     ClassIcons(crate::class_sync::ClassIcons),
+    FilesSynced(crate::file_sync::SyncScan),
     ModelLoaded { relative: String, mesh: Option<String>, result: Result<std::sync::Arc<shade_core::mesh::ModelData>, String> },
     AnimationOpened { name: String, result: Result<shade_core::animation::AnimationData, String> },
     AnimationSaved { relative: String, result: Result<(), String> },
@@ -269,6 +278,7 @@ pub struct SettingsWindow {
     pub draft: ProjectSettings,
     pub project_name: String,
     pub environment: EnvironmentDraft,
+    pub support: bool,
 }
 
 pub struct PlaySession {
@@ -308,6 +318,7 @@ pub struct StudioState {
     pub modelling: crate::modelling::ModellingState,
     pub shader_editors: Vec<crate::shader_editor::ShaderEditor>,
     pub sound_graph_editors: Vec<crate::sound_graph_editor::SoundGraphEditor>,
+    pub terrain_graph_editors: Vec<crate::terrain_graph_editor::TerrainGraphEditor>,
     pub animation_editor: crate::animation_editor::AnimationEditor,
     pub picking: Option<(Instance, &'static str)>,
     pub last_edit_serial: u64,
@@ -316,8 +327,7 @@ pub struct StudioState {
     pub script_trees: HashMap<usize, crate::script_files::ScriptTree>,
     pub sourcemap: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     pub sourcemap_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    pub studio_build: Option<PathBuf>,
-    pub building_studio: bool,
+    pub reload: crate::extension_reload::ExtensionReload,
     pub missing_extensions: Vec<String>,
     pub model_hashes: HashMap<String, u64>,
     pub assets_scanning: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -334,6 +344,8 @@ pub struct StudioState {
     pub settings: SettingsWindow,
     pub ribbon: RibbonTab,
     pub compiling: bool,
+    pub compile_job: Option<std::sync::Arc<crate::compile::CompileJob>>,
+    pub compile_window: bool,
     pub status: String,
     pub output_cache: (u64, Vec<OutputEntry>),
     pub output_filter: OutputFilter,
@@ -345,15 +357,17 @@ pub struct StudioState {
     pub command_bar: crate::command_bar::CommandBar,
     pub plugins: crate::plugins::PluginHost,
     pub gui_editor: crate::gui_editor::GuiEditor,
-    pub screenshot_request: Option<PathBuf>,
+    pub screenshot_request: Option<(PathBuf, bool)>,
     pub relayout_due: Option<std::time::Instant>,
     pub collision_groups_open: bool,
+    pub packages: crate::packages::Packages,
     pub roblox_report: Option<RobloxReport>,
     pub expose_panel: Option<ExposePanel>,
     pub expose_pick_key: Option<String>,
     pub expose_drafts: HashMap<String, shade_core::scripting::expose_source::ExposeValue>,
     pub script_sync: crate::script_sync::ScriptSync,
     pub class_sync: crate::class_sync::ClassSync,
+    pub file_sync: crate::file_sync::FileSync,
     pub autoplay: bool,
     pub scan_cooldown: f32,
     pub events_tx: Sender<StudioEvent>,
@@ -417,6 +431,7 @@ impl StudioState {
                 scope: shade_core::environment::EnvironmentScope::Server,
                 error: None,
             },
+            support: false,
         };
         Self {
             project: loaded.project,
@@ -432,6 +447,7 @@ impl StudioState {
             modelling: crate::modelling::ModellingState::default(),
             shader_editors: Vec::new(),
             sound_graph_editors: Vec::new(),
+            terrain_graph_editors: Vec::new(),
             animation_editor: crate::animation_editor::AnimationEditor::default(),
             picking: None,
             last_edit_serial: 0,
@@ -440,8 +456,7 @@ impl StudioState {
             script_trees: HashMap::new(),
             sourcemap: Default::default(),
             sourcemap_busy: Default::default(),
-            studio_build: None,
-            building_studio: false,
+            reload: crate::extension_reload::ExtensionReload::default(),
             missing_extensions: loaded.missing_extensions.clone(),
             model_hashes: HashMap::new(),
             assets_scanning: Default::default(),
@@ -458,6 +473,8 @@ impl StudioState {
             settings,
             ribbon: RibbonTab::Home,
             compiling: false,
+            compile_job: None,
+            compile_window: false,
             status: String::from("Ready"),
             output_cache: (u64::MAX, Vec::new()),
             output_filter: OutputFilter::default(),
@@ -472,12 +489,14 @@ impl StudioState {
             screenshot_request: None,
             relayout_due: None,
             collision_groups_open: false,
+            packages: crate::packages::Packages::default(),
             roblox_report: None,
             expose_panel: None,
             expose_pick_key: None,
             expose_drafts: HashMap::new(),
             script_sync: crate::script_sync::ScriptSync::default(),
             class_sync: crate::class_sync::ClassSync::default(),
+            file_sync: crate::file_sync::FileSync::default(),
             autoplay: false,
             scan_cooldown: 0.0,
             events_tx,
@@ -554,6 +573,14 @@ impl StudioState {
         }
     }
 
+    pub fn record(&mut self, edit: crate::history::Edit) {
+        if !self.is_playing() {
+            self.history.record(edit);
+            self.last_edit_serial = next_edit_serial();
+            self.redo_in_animator = false;
+        }
+    }
+
     pub fn mark_dirty(&mut self) {
         if !self.is_playing() {
             self.dirty = true;
@@ -614,6 +641,7 @@ impl StudioState {
             if self.model_hashes.get(file) == Some(&hash) && assets.join(file).exists() {
                 continue;
             }
+            self.file_sync.own.expect(&assets.join(file), bytes);
             write_atomic(&assets.join(file), bytes).map_err(|error| error.to_string())?;
             self.model_hashes.insert(file.clone(), hash);
         }
@@ -696,17 +724,22 @@ impl StudioState {
         let project = self.project.clone();
         let label = self.scene.clone();
         let sender = self.emitter();
+        let own = self.file_sync.own.clone();
         self.dirty = false;
         self.script_files.commit();
         spawn_blocking(move || {
             let problems = execute_moves(&project, &moves, &templates);
             let encode = |snapshot| shade_core::project::encode_snapshot(snapshot).map_err(|error| std::io::Error::other(error.to_string()));
+            let write = |path: PathBuf, bytes: Vec<u8>| {
+                own.expect(&path, &bytes);
+                write_atomic(&path, &bytes)
+            };
             let result = encode(scene_snapshot)
-                .and_then(|bytes| write_atomic(&project.scene_path(&label), &bytes))
+                .and_then(|bytes| write(project.scene_path(&label), bytes))
                 .and_then(|_| encode(server_snapshot))
-                .and_then(|bytes| write_atomic(&project.server_path(), &bytes))
+                .and_then(|bytes| write(project.server_path(), bytes))
                 .and_then(|_| encode(shared_snapshot))
-                .and_then(|bytes| write_atomic(&project.shared_path(), &bytes))
+                .and_then(|bytes| write(project.shared_path(), bytes))
                 .map_err(|error| format!("Save failed: {error}"))
                 .and_then(|_| {
                     if problems.is_empty() {
@@ -751,6 +784,21 @@ impl StudioState {
             }
             Err(error) => {
                 let _ = sender.send(StudioEvent::Status(format!("Could not run {program}: {error}")));
+            }
+        });
+    }
+
+    pub fn open_settings(&mut self) {
+        self.settings.draft = self.project.settings().clone();
+        self.settings.project_name = self.project.name().to_string();
+        self.settings.open = true;
+    }
+
+    pub fn open_url(&self, url: &'static str) {
+        let sender = self.emitter();
+        std::thread::spawn(move || {
+            if let Err(error) = open::that(url) {
+                let _ = sender.send(StudioEvent::Status(format!("Could not open {url}: {error}")));
             }
         });
     }

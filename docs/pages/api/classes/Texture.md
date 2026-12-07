@@ -16,9 +16,12 @@ Also has everything from [BaseInstance](BaseInstance.md): the properties, method
 
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
-| Color | [Color3](../datatypes.md#color3) | `Color3.fromRGB(255, 255, 255)` | Multiplies the part's `Color`. |
-| Mapping | [Enum.TextureMapping](../enums.md#texturemapping) | `Enum.TextureMapping.Tiled` | `Tiled` box-projects the maps at 4 studs per tile. `Mesh` uses the mesh's own UVs. |
+| Color | [Color3](../datatypes.md#color3) | `Color3.fromRGB(255, 255, 255)` | Multiplies the part's `Color`. With a Material whose `ColorMode` is `Replace`, it multiplies the Material's `Color` instead. |
+| Mapping | [Enum.TextureMapping](../enums.md#texturemapping) | `Enum.TextureMapping.Tiled` | `Tiled` box-projects the maps at 4 studs per tile. `Mesh` uses the mesh's own UVs. `Triplanar` blends three projections by the surface direction, so curved parts and wedge slopes have no seams (it ignores `HeightMap`). |
 | Repeat | `number` | `1` | Tiling scale (0.01 to 1000). |
+| Pattern | [Enum.MaterialPattern](../enums.md#materialpattern) | `Enum.MaterialPattern.Regular` | `Organic` breaks up visible tiling of this Texture's maps, like [Material.Pattern](Material.md#texture-placement). It samples each map three times (nine with `Triplanar`). |
+| RandomOffset | `boolean` | `true` | On by default: each part starts this Texture's maps at its own random spot, like [Material.RandomOffset](Material.md#texture-placement). Turn it off when the maps must line up across parts. |
+| RandomRotation | `boolean` | `false` | Off by default. Turns each part's maps by a random multiple of 90°, like [Material.RandomRotation](Material.md#texture-placement). |
 | ColorMap | [AssetRef](../datatypes.md#assetref)`?` (Image) | `nil` | Image for the base color. |
 | NormalMap | [AssetRef](../datatypes.md#assetref)`?` (Image) | `nil` | Normal map image. |
 | RoughnessMap | [AssetRef](../datatypes.md#assetref)`?` (Image) | `nil` | Roughness image. |

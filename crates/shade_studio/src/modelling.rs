@@ -3,7 +3,7 @@ use bevy_egui::egui;
 use shade_core::datatypes::{CFrame, Vector3};
 use shade_core::instance::parts::{bounding_box, create_union, separate_union, union_ancestor};
 use shade_core::animation::{bone_parent_frame, bone_world};
-use shade_core::instance::{BasePart, Bone, ClassHandle, Instance, Model, Union, Variant};
+use shade_core::instance::{BasePart, Bone, ClassHandle, Instance, Model, Union, Variant, overlap};
 use shade_core::raycast::{RayFilter, raycast, raycast_parts, workspace_parts};
 
 use crate::history::Edit;
@@ -95,6 +95,37 @@ struct ModelOriginal {
     stored_pivot: Option<CFrame>,
     scale: f32,
     extents: Vec3,
+    regions: Vec<(Instance, CFrame)>,
+}
+
+struct RegionOriginal {
+    layer: Instance,
+    cframe: CFrame,
+    size: Vector3,
+}
+
+fn region_originals(model: &Model) -> Vec<(Instance, CFrame)> {
+    overlap::inner_layers(model.instance()).into_iter().filter_map(|layer| overlap::layer_region(&layer).map(|region| (layer, region))).collect()
+}
+
+fn move_regions(model: &ModelOriginal, transform: impl Fn(CFrame) -> CFrame) {
+    for (layer, region) in &model.regions {
+        overlap::set_region(layer, transform(*region));
+    }
+}
+
+fn selected_layer(state: &crate::state::StudioState) -> Option<Instance> {
+    match state.selected_instances().as_slice() {
+        [single] if overlap::is_layer(single) => Some(single.clone()),
+        _ => None,
+    }
+}
+
+fn selected_region(state: &crate::state::StudioState) -> Option<RegionOriginal> {
+    let layer = selected_layer(state).filter(|layer| !overlap::is_base_layer(layer))?;
+    let cframe = overlap::layer_region(&layer)?;
+    let size = overlap::layer_state(&layer)?.size;
+    Some(RegionOriginal { layer, cframe, size })
 }
 
 struct BoneDrag {
@@ -137,6 +168,7 @@ pub struct Drag {
     amount: f32,
     symmetric: bool,
     free: Option<FreeDrag>,
+    region: Option<RegionOriginal>,
 }
 
 fn corners(cframe: &CFrame, size: Vector3) -> [Vec3; 8] {
@@ -368,6 +400,24 @@ fn gizmo(state: &crate::state::StudioState, view: &View) -> Option<Gizmo> {
             length: HANDLE_PIXELS * view.world_per_pixel(world.position),
         });
     }
+    if let Some(region) = selected_region(state) {
+        let rotation = region.cframe.rotation;
+        let axes = match state.modelling.space {
+            Space::World => [Vec3::X, Vec3::Y, Vec3::Z],
+            Space::Local => [rotation.col(0), rotation.col(1), rotation.col(2)],
+        };
+        return Some(Gizmo {
+            center: region.cframe.position,
+            axes,
+            scale_center: region.cframe.position,
+            scale_axes: [rotation.col(0), rotation.col(1), rotation.col(2)],
+            half: region.size.to_vec3() * 0.5,
+            length: HANDLE_PIXELS * view.world_per_pixel(region.cframe.position),
+        });
+    }
+    if selected_layer(state).is_some() {
+        return None;
+    }
     if let Some(model) = selected_model(state) {
         let pivot = model.pivot();
         let (center, size) = model.bounding_box()?;
@@ -496,7 +546,118 @@ fn paint(painter: &egui::Painter, shapes: &[(Handle, Shape)], hovered: Option<Ha
     }
 }
 
+fn update_region_drag(drag: &mut Drag, modelling: &ModellingState, view: &View, pointer: egui::Pos2, symmetric: bool) {
+    let Some(region) = &drag.region else {
+        return;
+    };
+    let (origin, direction) = view.ray(pointer);
+    match drag.handle {
+        Handle::Move { .. } => {
+            let raw = axis_parameter(drag.center, drag.axis, origin, direction) - drag.start;
+            let amount = snap(raw, modelling.move_snap, modelling.snap_move);
+            if amount == drag.amount {
+                return;
+            }
+            drag.amount = amount;
+            overlap::set_region(&region.layer, CFrame::from_parts(region.cframe.position + drag.axis * amount, region.cframe.rotation));
+        }
+        Handle::Scale { axis, sign } => {
+            let raw = (axis_parameter(drag.center, drag.axis, origin, direction) - drag.start) * sign;
+            let amount = snap(raw, modelling.move_snap, modelling.snap_move);
+            if amount == drag.amount && symmetric == drag.symmetric {
+                return;
+            }
+            drag.amount = amount;
+            drag.symmetric = symmetric;
+            let growth = if symmetric { amount * 2.0 } else { amount };
+            let mut size = region.size.to_vec3();
+            let grown = (size[axis] + growth).max(0.05);
+            let delta = grown - size[axis];
+            size[axis] = grown;
+            let along = region.cframe.rotation.col(axis);
+            let position = if symmetric { region.cframe.position } else { region.cframe.position + along * sign * delta * 0.5 };
+            overlap::set_region(&region.layer, CFrame::from_parts(position, region.cframe.rotation));
+            let _ = region.layer.set_property("Size", Variant::Vector3(Vector3::from_vec3(size)));
+        }
+        Handle::Rotate { .. } => {
+            let Some(point) = plane_hit(drag.center, drag.axis, origin, direction) else {
+                return;
+            };
+            let current = point - drag.center;
+            if current.length_squared() < 1e-6 || drag.start_vector.length_squared() < 1e-6 {
+                return;
+            }
+            let angle = drag.axis.dot(drag.start_vector.cross(current)).atan2(drag.start_vector.dot(current));
+            let degrees = snap(angle.to_degrees(), modelling.rotate_snap, modelling.snap_rotate);
+            if degrees == drag.amount {
+                return;
+            }
+            drag.amount = degrees;
+            let rotation = Quat::from_axis_angle(drag.axis, degrees.to_radians());
+            let turned = CFrame::from_parts(drag.center + rotation * (region.cframe.position - drag.center), Mat3::from_quat(rotation) * region.cframe.rotation);
+            overlap::set_region(&region.layer, turned.orthonormalize());
+        }
+        Handle::Free => {}
+    }
+}
+
+fn finish_region_drag(context: &mut StudioContext, drag: &Drag) {
+    let Some(region) = &drag.region else {
+        return;
+    };
+    let mut edits = Vec::new();
+    if let Some(cframe) = overlap::layer_region(&region.layer)
+        && cframe != region.cframe
+    {
+        edits.push(Edit::Property { instance: region.layer.clone(), property: "CFrame", from: Variant::CFrame(region.cframe), to: Variant::CFrame(cframe) });
+    }
+    if let Some(state) = overlap::layer_state(&region.layer)
+        && state.size != region.size
+    {
+        edits.push(Edit::Property { instance: region.layer.clone(), property: "Size", from: Variant::Vector3(region.size), to: Variant::Vector3(state.size) });
+    }
+    if edits.is_empty() {
+        return;
+    }
+    let label = match drag.handle {
+        Handle::Scale { .. } => "resize region",
+        Handle::Rotate { .. } => "rotate region",
+        _ => "move region",
+    };
+    record_group(context, label, edits);
+    context.state.mark_dirty();
+}
+
+fn begin_region_drag(region: RegionOriginal, handle: Handle, gizmo: &Gizmo, view: &View, pointer: egui::Pos2) -> Option<Drag> {
+    let (origin, direction) = view.ray(pointer);
+    let (center, axis) = match handle {
+        Handle::Move { axis, .. } | Handle::Rotate { axis } => (gizmo.center, gizmo.axes[axis]),
+        Handle::Scale { axis, .. } => (gizmo.scale_center, gizmo.scale_axes[axis]),
+        Handle::Free => return None,
+    };
+    let start = axis_parameter(center, axis, origin, direction);
+    let start_vector = plane_hit(center, axis, origin, direction).map(|point| point - center).unwrap_or(Vec3::ZERO);
+    Some(Drag {
+        handle,
+        bone: None,
+        center,
+        axis,
+        start,
+        start_vector,
+        originals: Vec::new(),
+        model: None,
+        obstacles: Vec::new(),
+        amount: 0.0,
+        symmetric: false,
+        free: None,
+        region: Some(region),
+    })
+}
+
 fn begin_drag(state: &crate::state::StudioState, handle: Handle, gizmo: &Gizmo, view: &View, pointer: egui::Pos2) -> Option<Drag> {
+    if let Some(region) = selected_region(state) {
+        return begin_region_drag(region, handle, gizmo, view, pointer);
+    }
     let originals: Vec<Original> = top_level_parts(state)
         .into_iter()
         .map(|part| {
@@ -522,6 +683,7 @@ fn begin_drag(state: &crate::state::StudioState, handle: Handle, gizmo: &Gizmo, 
         }),
         scale: model.scale(),
         extents: model.extents_size().to_vec3(),
+        regions: region_originals(&model),
         model,
     });
     let selected: Vec<Instance> = originals.iter().map(|original| original.part.instance().clone()).collect();
@@ -535,7 +697,7 @@ fn begin_drag(state: &crate::state::StudioState, handle: Handle, gizmo: &Gizmo, 
     } else {
         Vec::new()
     };
-    Some(Drag { handle, bone: None, center, axis, start, start_vector, originals, model, obstacles, amount: 0.0, symmetric: false, free: None })
+    Some(Drag { handle, bone: None, center, axis, start, start_vector, originals, model, obstacles, amount: 0.0, symmetric: false, free: None, region: None })
 }
 
 fn selected_bone(state: &crate::state::StudioState) -> Option<Bone> {
@@ -567,6 +729,7 @@ fn begin_bone_drag(state: &crate::state::StudioState, bone: Bone, handle: Handle
         amount: 0.0,
         symmetric: false,
         free: None,
+        region: None,
     })
 }
 
@@ -686,6 +849,7 @@ fn begin_free_drag(state: &crate::state::StudioState, grab: Vec3) -> Option<Drag
         stored_pivot: model.primary_part().is_none().then(|| model.pivot()),
         scale: model.scale(),
         extents: model.extents_size().to_vec3(),
+        regions: region_originals(&model),
         model,
     });
     let excluded = state.selected_instances();
@@ -706,6 +870,7 @@ fn begin_free_drag(state: &crate::state::StudioState, grab: Vec3) -> Option<Drag
         amount: 0.0,
         symmetric: false,
         free: Some(FreeDrag { grab, offset: start_center - grab, half: (high - low) * 0.5, start_center, surfaces, excluded }),
+        region: None,
     })
 }
 
@@ -738,6 +903,10 @@ fn free_target(free: &FreeDrag, modelling: &ModellingState, view: &View, pointer
 }
 
 fn update_drag(drag: &mut Drag, modelling: &ModellingState, view: &View, pointer: egui::Pos2, symmetric: bool) {
+    if drag.region.is_some() {
+        update_region_drag(drag, modelling, view, pointer, symmetric);
+        return;
+    }
     let (origin, direction) = view.ray(pointer);
     match drag.handle {
         Handle::Free => {
@@ -749,10 +918,11 @@ fn update_drag(drag: &mut Drag, modelling: &ModellingState, view: &View, pointer
             };
             let offset = center - free.start_center;
             drag.amount = offset.length();
-            if let Some(model) = &drag.model
-                && model.stored_pivot.is_some()
-            {
-                model.model.set_world_pivot(CFrame::from_parts(model.pivot.position + offset, model.pivot.rotation));
+            if let Some(model) = &drag.model {
+                if model.stored_pivot.is_some() {
+                    model.model.set_world_pivot(CFrame::from_parts(model.pivot.position + offset, model.pivot.rotation));
+                }
+                move_regions(model, |region| CFrame::from_parts(region.position + offset, region.rotation));
             }
             for original in &drag.originals {
                 let target = CFrame::from_parts(original.cframe.position + offset, original.cframe.rotation);
@@ -785,6 +955,7 @@ fn update_drag(drag: &mut Drag, modelling: &ModellingState, view: &View, pointer
                 if model.stored_pivot.is_some() {
                     model.model.set_world_pivot(moved);
                 }
+                move_regions(model, |region| CFrame::from_parts(region.position + offset, region.rotation));
             }
             for original in &drag.originals {
                 if modelling.edit_pivot {
@@ -847,6 +1018,7 @@ fn update_drag(drag: &mut Drag, modelling: &ModellingState, view: &View, pointer
                 if model.stored_pivot.is_some() {
                     model.model.set_world_pivot(turned);
                 }
+                move_regions(model, |region| CFrame::from_parts(drag.center + rotation * (region.position - drag.center), spin * region.rotation).orthonormalize());
             }
             for original in &drag.originals {
                 if modelling.edit_pivot {
@@ -863,6 +1035,10 @@ fn update_drag(drag: &mut Drag, modelling: &ModellingState, view: &View, pointer
 }
 
 fn finish_drag(context: &mut StudioContext, drag: Drag) {
+    if drag.region.is_some() {
+        finish_region_drag(context, &drag);
+        return;
+    }
     if let Some(bone) = &drag.bone {
         let (cframe, transform) = bone.bone.read(|state| (state.cframe, state.transform));
         let instance = bone.bone.instance().clone();
@@ -892,6 +1068,13 @@ fn finish_drag(context: &mut StudioContext, drag: Drag) {
         let pivot = model.model.pivot();
         if pivot != model.pivot && (context.state.modelling.edit_pivot || model.stored_pivot.is_some()) {
             edits.push(Edit::Property { instance, property: "WorldPivot", from: Variant::CFrame(model.pivot), to: Variant::CFrame(pivot) });
+        }
+        for (layer, region) in &model.regions {
+            if let Some(now) = overlap::layer_region(layer)
+                && now != *region
+            {
+                edits.push(Edit::Property { instance: layer.clone(), property: "CFrame", from: Variant::CFrame(*region), to: Variant::CFrame(now) });
+            }
         }
     }
     for original in &drag.originals {
@@ -1147,12 +1330,12 @@ fn union_selection(context: &mut StudioContext) {
         context.state.status = String::from("Select at least two parts to union");
         return;
     }
-    let parents: Vec<Option<Instance>> = sources.iter().map(|part| part.parent()).collect();
+    let parents: Vec<(Option<Instance>, Option<usize>)> = sources.iter().map(|part| (part.parent(), part.instance().child_index())).collect();
     match create_union(&sources) {
         Ok(union) => {
-            let mut edits = vec![Edit::Parent { instance: union.instance().clone(), from: None, to: union.parent() }];
-            for (source, parent) in sources.iter().zip(parents) {
-                edits.push(Edit::Parent { instance: source.instance().clone(), from: parent, to: Some(union.instance().clone()) });
+            let mut edits = vec![Edit::parent(union.instance(), None, None)];
+            for (source, (parent, index)) in sources.iter().zip(parents) {
+                edits.push(Edit::parent(source.instance(), parent, index));
             }
             record_group(context, "union", edits);
             context.state.status = format!("Unioned {} parts", sources.len());
@@ -1173,12 +1356,15 @@ fn ununion_selection(context: &mut StudioContext) {
     let mut released = Vec::new();
     for union in unions {
         let parent = union.parent();
+        let union_index = union.instance().child_index();
+        let inside: Vec<Instance> = union.instance().children();
         match separate_union(&union) {
             Ok(sources) => {
                 for source in &sources {
-                    edits.push(Edit::Parent { instance: source.instance().clone(), from: Some(union.instance().clone()), to: parent.clone() });
+                    let index = inside.iter().position(|child| child == source.instance());
+                    edits.push(Edit::parent(source.instance(), Some(union.instance().clone()), index));
                 }
-                edits.push(Edit::Parent { instance: union.instance().clone(), from: parent, to: None });
+                edits.push(Edit::parent(union.instance(), parent, union_index));
                 released.extend(sources.into_iter().map(ClassHandle::into_instance));
             }
             Err(error) => context.state.status = error.to_string(),

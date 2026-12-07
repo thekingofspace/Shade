@@ -700,6 +700,10 @@ fn test(slot: u32) {
     if (!reachable(center, radius)) {
         return;
     }
+    if (kind == 7u) {
+        doubt(sphere_lower(center, radius));
+        return;
+    }
     let offset = origin - center;
     let lo = vec3<f32>(dot(offset, shape.b.xyz), dot(offset, shape.c.xyz), dot(offset, shape.d.xyz));
     let ld = vec3<f32>(dot(direction, shape.b.xyz), dot(direction, shape.c.xyz), dot(direction, shape.d.xyz));

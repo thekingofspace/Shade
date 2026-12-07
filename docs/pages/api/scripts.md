@@ -25,7 +25,7 @@ Studio keeps each script's file in a place that mirrors the instance tree, and m
 
 `<path>` is the names of the instances between the service and the script. A script that has scripts inside it uses `Name/init.luau`. When two scripts would get the same file, the second gets a number, such as `Main2.luau`.
 
-A service or [SyncFolder](instance.md#syncfolder) with a `DefaultPath` stores its scripts under that folder instead, as `Name.script.luau` for a Script and `Name.luau` for a ModuleScript, with `init.script.luau` or `init.luau` for scripts that have children.
+A service or [SyncFolder](instance.md#syncfolder) with a `DefaultPath` stores its scripts under that folder instead, as `Name.script.luau` for a Script and `Name.luau` for a ModuleScript, with `init.script.luau` or `init.luau` for scripts that have children. Server threads use their own suffixes everywhere: `Name.Server.luau` for a [ServerScript](classes/ServerScript.md) and `Name.S.luau` for a [SpawnableScript](classes/SpawnableScript.md); see [Server threads](../server-threads.md).
 
 Compiled games ship the scripts as Luau bytecode inside the game's encrypted data pack.
 

@@ -99,7 +99,8 @@ fn serve(key: Option<[u8; 32]>, options: Options, hosted: bool) -> Result<(), St
     let config = RuntimeConfig::new(project.root(), output.clone(), SceneDirector::default())
         .with_role(NetworkRole::Server)
         .with_network(Some(hub.clone()))
-        .with_environment(environment);
+        .with_environment(environment)
+        .with_threads(true);
     let runtime = ScriptRuntime::new(server_game, config).map_err(|error| format!("Server runtime failed: {error}"))?;
     bevy::log::info!("Shade server for {} listening on {}", project.name(), hub.local_addr().map(|addr| addr.to_string()).unwrap_or(options.bind));
     runtime.start();
@@ -118,6 +119,7 @@ fn serve(key: Option<[u8; 32]>, options: Options, hosted: bool) -> Result<(), St
         if stopping.load(std::sync::atomic::Ordering::SeqCst) || runtime.exit_requested() || shade_core::host::stop_requested() {
             bevy::log::info!("Shutting down");
             runtime.close(shade_core::scripting::CLOSE_TIMEOUT);
+            shade_core::connection::shutdown_all("The server is shutting down", Duration::from_millis(300));
             hub.shutdown();
             return Ok(());
         }

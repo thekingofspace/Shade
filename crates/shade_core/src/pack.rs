@@ -144,7 +144,13 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
             return Err(io::Error::new(io::ErrorKind::NotFound, format!("{name} is not in the game data")));
         }
     }
-    std::fs::read(path)
+    match std::fs::read(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => match crate::vfs::extension_asset_file(path) {
+            Some(file) => std::fs::read(file),
+            None => Err(error),
+        },
+        other => other,
+    }
 }
 
 pub fn read_to_string(path: &Path) -> io::Result<String> {
@@ -159,7 +165,7 @@ pub fn exists(path: &Path) -> bool {
     {
         return true;
     }
-    path.exists()
+    path.exists() || crate::vfs::extension_asset_file(path).is_some()
 }
 
 pub fn files_under(directory: &Path) -> Option<Vec<String>> {
@@ -230,6 +236,37 @@ mod tests {
         let crate_class = built.classes.iter().find(|class| class.name == "PackedCrate").unwrap();
         assert!(crate_class.unit.is_some());
         assert_eq!(built.classes.iter().map(|class| class.name).collect::<Vec<_>>(), ["PackedCrate", "PackedGem"]);
+    }
+
+    #[test]
+    fn packed_project_settings_win_and_gate_the_splash() {
+        let _mounting = MOUNTING.lock();
+        let folder = std::env::temp_dir().join(format!("shade-packed-splash-{}", uuid::Uuid::new_v4()));
+        let mut project = crate::project::Project::create(folder.join("source"), "Splash").unwrap();
+        assert!(project.settings().show_splash);
+        assert!(!crate::render::splash::wanted(&project));
+        let data = folder.join("game");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::copy(project.file_path(), data.join(crate::project::PROJECT_FILE)).unwrap();
+        let mut pack = |show_splash: bool| {
+            project.set_settings(crate::project::ProjectSettings { show_splash, ..project.settings().clone() }).unwrap();
+            let mut files = BTreeMap::new();
+            files.insert(String::from(crate::project::PROJECT_FILE), std::fs::read(project.file_path()).unwrap());
+            let key = random_key();
+            write_pack(&data.join(PACK_FILE), &files, key).unwrap();
+            mount(&data, key).unwrap();
+            let opened = crate::project::Project::open(&data).unwrap();
+            (opened.settings().show_splash, crate::render::splash::wanted(&opened))
+        };
+        let off = pack(false);
+        let on = pack(true);
+        *MOUNTED.write() = None;
+        let unpacked = crate::project::Project::open(&data).unwrap();
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(off, (false, false));
+        assert_eq!(on, (true, true));
+        assert!(unpacked.settings().show_splash);
+        assert!(!crate::render::splash::wanted(&unpacked));
     }
 
     #[test]

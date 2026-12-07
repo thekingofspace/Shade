@@ -10,7 +10,14 @@ pub const LOADING_FOLDER: &str = "Loading";
 pub const INIT_FILE: &str = "init";
 pub const SCRIPT_SUFFIX: &str = ".script.luau";
 pub const BEHAVIOUR_SUFFIX: &str = ".b.luau";
+pub const SERVER_THREAD_SUFFIX: &str = ".Server.luau";
+pub const SPAWNABLE_SUFFIX: &str = ".S.luau";
 pub const MODULE_SUFFIX: &str = ".luau";
+
+pub fn is_server_only_file(file: &str) -> bool {
+    let file = file.strip_suffix(crate::scripting::SOURCE_SUFFIX).unwrap_or(file);
+    file.ends_with(SERVER_THREAD_SUFFIX) || file.ends_with(SPAWNABLE_SUFFIX)
+}
 
 pub fn default_path_of(service: &Instance) -> Option<String> {
     match service.get_property("DefaultPath").ok()? {
@@ -37,6 +44,8 @@ pub fn suffix_for(instance: &Instance) -> &'static str {
     match instance.class_name() {
         "ModuleScript" => MODULE_SUFFIX,
         "BehaviourScript" => BEHAVIOUR_SUFFIX,
+        "ServerScript" => SERVER_THREAD_SUFFIX,
+        "SpawnableScript" => SPAWNABLE_SUFFIX,
         _ => SCRIPT_SUFFIX,
     }
 }
@@ -46,6 +55,10 @@ pub fn class_for_file(file: &str) -> Option<(&str, &'static str)> {
         Some((stem, "Script"))
     } else if let Some(stem) = file.strip_suffix(BEHAVIOUR_SUFFIX) {
         Some((stem, "BehaviourScript"))
+    } else if let Some(stem) = file.strip_suffix(SERVER_THREAD_SUFFIX) {
+        Some((stem, "ServerScript"))
+    } else if let Some(stem) = file.strip_suffix(SPAWNABLE_SUFFIX) {
+        Some((stem, "SpawnableScript"))
     } else {
         file.strip_suffix(MODULE_SUFFIX).map(|stem| (stem, "ModuleScript"))
     }
@@ -111,7 +124,10 @@ pub fn desired_script_path(instance: &Instance, scene: &str) -> Option<String> {
         segments.push(sanitize(&ancestor.name()));
     }
     let name = sanitize(&instance.name());
-    let extension = if instance.class_name() == "BehaviourScript" { BEHAVIOUR_SUFFIX.to_string() } else { format!(".{SCRIPT_EXTENSION}") };
+    let extension = match instance.class_name() {
+        "BehaviourScript" | "ServerScript" | "SpawnableScript" => suffix_for(instance).to_string(),
+        _ => format!(".{SCRIPT_EXTENSION}"),
+    };
     if has_script_descendants(instance) {
         segments.push(name);
         segments.push(format!("{INIT_FILE}{extension}"));
@@ -181,7 +197,7 @@ fn numbered(path: &str, index: usize) -> String {
     let Some((directory, file)) = path.rsplit_once('/') else {
         return format!("{path}{index}");
     };
-    let suffix = [SCRIPT_SUFFIX, BEHAVIOUR_SUFFIX, MODULE_SUFFIX].into_iter().find(|suffix| file.ends_with(suffix)).unwrap_or(MODULE_SUFFIX);
+    let suffix = [SCRIPT_SUFFIX, BEHAVIOUR_SUFFIX, SERVER_THREAD_SUFFIX, SPAWNABLE_SUFFIX, MODULE_SUFFIX].into_iter().find(|suffix| file.ends_with(suffix)).unwrap_or(MODULE_SUFFIX);
     let stem = file.strip_suffix(suffix).unwrap_or(file);
     if stem == INIT_FILE {
         format!("{directory}{index}/{file}")
@@ -203,8 +219,14 @@ pub fn template_for(instance: &Instance) -> String {
         "BehaviourScript" => String::from(
             "script.Expose = {\n\tSpeed = 10,\n}\n\nlocal container = script.Container\n\nscript.Update:BindAction(\"update\", function(deltaTime)\nend)\n",
         ),
+        "ServerScript" => String::from(
+            "local messaging = game:GetService(\"MessagingService\")\n\nprint(\"Server thread started\", script.Name)\n\nwhile true do\n\tlocal job = messaging:ReceiveAsync(\"Jobs\")\n\tprint(\"Working on\", job)\nend\n",
+        ),
+        "SpawnableScript" => String::from(
+            "local arguments = { game:GetLaunchArguments() }\n\nprint(\"Spawned\", script.Name, table.unpack(arguments))\n\nreturn true\n",
+        ),
         _ if in_server => String::from(
-            "local network = game:GetService(\"NetworkingService\")\n\nprint(\"Server script started\", network.IsServer)\n",
+            "local ConnectionService = game:GetService(\"ConnectionService\")\n\nprint(\"Server script started\", ConnectionService.IsServer)\n",
         ),
         _ => String::from("print(\"Hello from\", script.Name)\n"),
     }

@@ -139,19 +139,64 @@ pub fn dispatch_touches(
     }
 }
 
+mod assembly_index;
+
+pub use assembly_index::{Assembly, AssemblyIndex};
+
 #[derive(Resource, Default)]
 pub struct PhysicsWorld {
-    signature: Option<u64>,
+    index: AssemblyIndex,
     bodies: HashMap<u64, Entity>,
     game: Option<usize>,
-    scan: Option<WorldScan>,
-    stamps: HashMap<usize, PartStamp>,
-    hashes: Vec<u64>,
-    index: HashMap<usize, usize>,
-    volatile: Vec<usize>,
-    sum: u64,
     member_bodies: HashMap<usize, Entity>,
     dynamic: Vec<Entity>,
+    dynamic_set: std::collections::HashSet<Entity>,
+}
+
+impl PhysicsWorld {
+    pub fn index(&self) -> &AssemblyIndex {
+        &self.index
+    }
+}
+
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClippedCollider(pub crate::overlap_box::LayerKey);
+
+#[derive(Resource, Default)]
+pub struct OverlapContacts(pub std::sync::Arc<crate::overlap_box::Snapshot>);
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct OverlapHooks<'w, 's> {
+    clipped: Query<'w, 's, &'static ClippedCollider>,
+    contacts: Res<'w, OverlapContacts>,
+}
+
+pub fn contact_kept(snapshot: &crate::overlap_box::Snapshot, keys: [Option<crate::overlap_box::LayerKey>; 2], point: Vec3) -> bool {
+    keys.iter().flatten().all(|key| !snapshot.clips_collisions(*key) || snapshot.visible(*key, point))
+}
+
+impl CollisionHooks for OverlapHooks<'_, '_> {
+    fn modify_contacts(&self, contacts: &mut ContactPair, _commands: &mut Commands) -> bool {
+        let keys = [self.clipped.get(contacts.collider1).ok().map(|clipped| clipped.0), self.clipped.get(contacts.collider2).ok().map(|clipped| clipped.0)];
+        if keys.iter().all(Option::is_none) {
+            return true;
+        }
+        let snapshot = &self.contacts.0;
+        for manifold in &mut contacts.manifolds {
+            manifold.points.retain(|point| contact_kept(snapshot, keys, Vec3::new(point.point.x as f32, point.point.y as f32, point.point.z as f32)));
+        }
+        contacts.manifolds.retain(|manifold| !manifold.points.is_empty());
+        !contacts.manifolds.is_empty()
+    }
+}
+
+fn refresh_overlap_contacts(mut contacts: ResMut<OverlapContacts>) {
+    if crate::overlap_box::active() || !contacts.0.is_empty() {
+        let snapshot = crate::overlap_box::snapshot();
+        if !std::sync::Arc::ptr_eq(&contacts.0, &snapshot) {
+            contacts.0 = snapshot;
+        }
+    }
 }
 
 fn discard_feeds() {
@@ -159,15 +204,7 @@ fn discard_feeds() {
     crate::instance::changes::drain(crate::instance::changes::BODIES);
 }
 
-struct WorldScan {
-    game: usize,
-    revision: u64,
-    parts: Vec<BasePart>,
-    welds: Vec<Weld>,
-}
-
 struct PartStamp {
-    part: WeakInstance,
     revision: u64,
     objects: Vec<(WeakInstance, u64)>,
     volatile: bool,
@@ -198,7 +235,7 @@ fn part_hash(part: &BasePart, stamps: &mut HashMap<usize, PartStamp>) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     hash_part(part, &mut hasher);
     let hash = hasher.finish();
-    stamps.insert(part.ptr_id(), PartStamp { part: part.downgrade(), revision, objects, volatile, hash });
+    stamps.insert(part.ptr_id(), PartStamp { revision, objects, volatile, hash });
     hash
 }
 
@@ -206,7 +243,9 @@ pub struct ShadePhysicsPlugin;
 
 impl Plugin for ShadePhysicsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(PhysicsPlugins::default())
+        app.add_plugins(PhysicsPlugins::default().with_collision_hooks::<OverlapHooks>())
+            .init_resource::<OverlapContacts>()
+            .add_systems(FixedPostUpdate, refresh_overlap_contacts.before(PhysicsSystems::StepSimulation))
             .init_resource::<SimulationSettings>()
             .init_resource::<PhysicsWorld>()
             .init_resource::<WindForce>()
@@ -300,17 +339,6 @@ fn hash_weld(weld: &Weld, hasher: &mut impl Hasher) {
         state.c0.components().map(f32::to_bits).hash(hasher);
         state.c1.components().map(f32::to_bits).hash(hasher);
     });
-}
-
-fn signature(game: &Instance, sum: u64, welds: &[Weld], groups: &crate::instance::collision::CollisionGroups) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    game.ptr_id().hash(&mut hasher);
-    groups.encode().hash(&mut hasher);
-    sum.hash(&mut hasher);
-    for weld in welds {
-        hash_weld(weld, &mut hasher);
-    }
-    hasher.finish()
 }
 
 type ColliderKey = (usize, [i32; 3], bool, u16);
@@ -442,54 +470,44 @@ pub fn collider_with_detail(state: &BasePartState, detail: Option<u16>) -> (Coll
     }
 }
 
-fn rebuild(commands: &mut Commands, bodies: &mut HashMap<u64, Entity>, parts: &[BasePart], hashes: &[u64], welds: &[Weld], groups: &crate::instance::collision::CollisionGroups) -> (HashMap<usize, Entity>, Vec<Entity>) {
-    let mut member_bodies = HashMap::new();
-    let mut dynamic = Vec::new();
-    let mut welds_of: HashMap<usize, Vec<usize>> = HashMap::new();
-    for (index, weld) in welds.iter().enumerate() {
-        if let Some((a, b)) = weld.read(|state| state.parts()) {
-            welds_of.entry(a.ptr_id()).or_default().push(index);
-            welds_of.entry(b.ptr_id()).or_default().push(index);
+fn apply_rebuilt(commands: &mut Commands, world: &mut PhysicsWorld, rebuilt: assembly_index::Rebuilt, groups: &crate::instance::collision::CollisionGroups) {
+    let mut spare: HashMap<u64, Entity> = HashMap::new();
+    let mut dynamic_changed = false;
+    for assembly in rebuilt.dissolved {
+        if let Some(entity) = world.bodies.remove(&assembly.key) {
+            for member in &assembly.members {
+                if world.member_bodies.get(&member.ptr_id()) == Some(&entity) {
+                    world.member_bodies.remove(&member.ptr_id());
+                }
+            }
+            dynamic_changed |= world.dynamic_set.remove(&entity);
+            spare.insert(assembly.key, entity);
         }
     }
-    let mut kept = HashMap::new();
-    for group in assemblies(parts, welds) {
-        let members: Vec<BasePart> = group.iter().map(|index| parts[*index].clone()).collect();
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        let mut touching = Vec::new();
-        for (member, index) in members.iter().zip(&group) {
-            hashes[*index].hash(&mut hasher);
-            member.read(|state| groups.masks(&state.collision_group)).hash(&mut hasher);
-            touching.extend(welds_of.get(&member.ptr_id()).into_iter().flatten().copied());
-        }
-        touching.sort_unstable();
-        touching.dedup();
-        for index in touching {
-            hash_weld(&welds[index], &mut hasher);
-        }
-        let key = hasher.finish();
-        let anchored = members.iter().any(BasePart::anchored);
-        for member in &members {
-            crate::instance::changes::watch(member.instance(), crate::instance::changes::BODIES);
-        }
-        let member_keys: Vec<usize> = members.iter().map(|member| member.ptr_id()).collect();
-        let entity = match bodies.remove(&key) {
-            Some(entity) => entity,
-            None => spawn_assembly(commands, members, groups),
+    for id in rebuilt.formed {
+        let Some(assembly) = world.index.assembly(id) else {
+            continue;
         };
-        for member in member_keys {
-            member_bodies.insert(member, entity);
+        let entity = match spare.remove(&assembly.key).or_else(|| world.bodies.remove(&assembly.key)) {
+            Some(entity) => entity,
+            None => spawn_assembly(commands, assembly.members.clone(), groups),
+        };
+        for member in &assembly.members {
+            world.member_bodies.insert(member.ptr_id(), entity);
         }
-        if !anchored {
-            dynamic.push(entity);
+        if !assembly.anchored {
+            dynamic_changed |= world.dynamic_set.insert(entity);
         }
-        kept.insert(key, entity);
+        world.bodies.insert(assembly.key, entity);
     }
-    for (_, entity) in bodies.drain() {
+    for (_, entity) in spare {
         commands.entity(entity).despawn();
     }
-    *bodies = kept;
-    (member_bodies, dynamic)
+    if dynamic_changed {
+        world.dynamic = world.dynamic_set.iter().copied().collect();
+        world.dynamic.sort_unstable();
+    }
+    crate::memory::shrink_map(&mut world.member_bodies);
 }
 
 fn spawn_assembly(commands: &mut Commands, members: Vec<BasePart>, groups: &crate::instance::collision::CollisionGroups) -> Entity {
@@ -547,6 +565,9 @@ fn spawn_assembly(commands: &mut Commands, members: Vec<BasePart>, groups: &crat
             commands.spawn((transform, ChildOf(body))).id()
         };
         let mut entity = commands.entity(target);
+        if let Some(key) = crate::overlap_box::part_key(member.instance()) {
+            entity.insert((ClippedCollider(key), ActiveCollisionHooks::MODIFY_CONTACTS));
+        }
         if state.can_touch {
             entity.insert((collider, layers, PartCollider(member.clone()), CollisionEventsEnabled));
         } else {
@@ -692,15 +713,13 @@ pub fn sync_assemblies(
     let game = match (&game.0, settings.enabled) {
         (Some(game), true) => game.clone(),
         _ => {
-            if world.signature.take().is_some() {
-                for (_, entity) in world.bodies.drain() {
-                    commands.entity(entity).despawn();
-                }
+            for (_, entity) in world.bodies.drain() {
+                commands.entity(entity).despawn();
             }
-            world.scan = None;
-            world.stamps.clear();
+            world.index.clear();
             world.member_bodies.clear();
             world.dynamic.clear();
+            world.dynamic_set.clear();
             discard_feeds();
             return;
         }
@@ -733,54 +752,12 @@ pub fn sync_assemblies(
         crate::voxel::foam::clear();
     }
     crate::scripting::editable_api::flush_meshes();
-    let revision = game
-        .find_first_child_of_class("Workspace")
-        .map(|workspace| workspace.subtree_revision().wrapping_add((workspace.ptr_id() as u64).rotate_left(17)))
-        .unwrap_or(0);
     let changed = crate::instance::changes::drain(crate::instance::changes::PHYSICS);
     let world = &mut *world;
-    if world.scan.as_ref().is_none_or(|scan| scan.game != game.ptr_id() || scan.revision != revision) {
-        let (parts, welds) = workspace_parts(&game);
-        if world.stamps.len() > parts.len() * 2 + 1024 {
-            let live: std::collections::HashSet<usize> = parts.iter().map(|part| part.ptr_id()).collect();
-            world.stamps.retain(|key, stamp| live.contains(key) && stamp.part.is_alive());
-        }
-        world.hashes.clear();
-        world.volatile.clear();
-        for (position, part) in parts.iter().enumerate() {
-            let hash = part_hash(part, &mut world.stamps);
-            world.hashes.push(hash);
-            if world.stamps.get(&part.ptr_id()).is_some_and(|stamp| stamp.volatile) {
-                world.volatile.push(position);
-            }
-        }
-        world.index = parts.iter().enumerate().map(|(position, part)| (part.ptr_id(), position)).collect();
-        world.sum = world.hashes.iter().fold(0u64, |total, hash| total.wrapping_add(*hash));
-        world.scan = Some(WorldScan { game: game.ptr_id(), revision, parts, welds });
-    } else if let Some(scan) = world.scan.as_ref() {
-        let mut dirty: Vec<usize> = changed
-            .iter()
-            .filter_map(|instance| world.index.get(&instance.ptr_id()).or_else(|| instance.parent().and_then(|parent| world.index.get(&parent.ptr_id()))).copied())
-            .collect();
-        dirty.extend(world.volatile.iter().copied());
-        dirty.sort_unstable();
-        dirty.dedup();
-        for position in dirty {
-            let hash = part_hash(&scan.parts[position], &mut world.stamps);
-            world.sum = world.sum.wrapping_sub(world.hashes[position]).wrapping_add(hash);
-            world.hashes[position] = hash;
-        }
-    }
-    let Some(scan) = world.scan.as_ref() else {
-        return;
-    };
     let groups = crate::instance::collision::groups_of(&game);
-    let current = signature(&game, world.sum, &scan.welds, &groups);
-    if world.signature != Some(current) {
-        world.signature = Some(current);
-        let (member_bodies, dynamic) = rebuild(&mut commands, &mut world.bodies, &scan.parts, &world.hashes, &scan.welds, &groups);
-        world.member_bodies = member_bodies;
-        world.dynamic = dynamic;
+    let rebuilt = world.index.sync(&game, &groups, &changed);
+    if !rebuilt.dissolved.is_empty() || !rebuilt.formed.is_empty() {
+        apply_rebuilt(&mut commands, world, rebuilt, &groups);
     }
 }
 
@@ -903,38 +880,28 @@ pub fn apply_buoyancy(settings: Res<SimulationSettings>, time: Res<Time<Virtual>
     }
 }
 
-pub fn solve_welds(settings: Res<SimulationSettings>, game: Res<ActiveGame>) {
-    if let Some(game) = &game.0 {
+pub fn solve_welds(settings: Res<SimulationSettings>, game: Res<ActiveGame>, mut world: ResMut<PhysicsWorld>) {
+    let Some(game) = &game.0 else {
+        return;
+    };
+    if !settings.enabled || !world.index.covers(game) {
         solve_kinematic_welds(game, settings.enabled);
-    }
-}
-
-pub fn workspace_welds(game: &Instance) -> Vec<Weld> {
-    game.find_first_child_of_class("Workspace")
-        .map(|workspace| workspace.cached_matching("welds", |instance| instance.cast::<Weld>().is_some()).iter().filter_map(|descendant| descendant.cast::<Weld>()).collect())
-        .unwrap_or_default()
-}
-
-pub fn solve_kinematic_welds(game: &Instance, simulating: bool) {
-    if workspace_welds(game).is_empty() {
         return;
     }
-    let (parts, welds) = workspace_parts(game);
-    let kinematic: std::collections::HashSet<uuid::Uuid> = if simulating {
-        assemblies(&parts, &welds)
-            .into_iter()
-            .filter(|group| group.iter().any(|index| parts[*index].anchored()))
-            .flatten()
-            .map(|index| parts[index].uuid())
-            .collect()
-    } else {
-        std::collections::HashSet::new()
-    };
+    let welds = world.index.welds().to_vec();
+    if welds.is_empty() {
+        return;
+    }
+    let index = &world.index;
+    solve_weld_passes(&welds, |part| index.anchored(part.ptr_id()));
+}
+
+fn solve_weld_passes(welds: &[Weld], kinematic: impl Fn(&BasePart) -> bool) {
     for _ in 0..WELD_PASSES {
         let mut moved = false;
-        for weld in &welds {
+        for weld in welds {
             if let Some((part1, target)) = weld.solve()
-                && (!simulating || kinematic.contains(&part1.uuid()))
+                && kinematic(&part1)
                 && !part1.cframe().fuzzy_eq(&target, 1e-5)
             {
                 part1.set_cframe(target);
@@ -945,6 +912,31 @@ pub fn solve_kinematic_welds(game: &Instance, simulating: bool) {
             break;
         }
     }
+}
+
+pub fn workspace_welds(game: &Instance) -> Vec<Weld> {
+    game.find_first_child_of_class("Workspace")
+        .map(|workspace| workspace.cached_class_matching("welds", &["Weld"], |instance| instance.cast::<Weld>().is_some()).iter().filter_map(|descendant| descendant.cast::<Weld>()).collect())
+        .unwrap_or_default()
+}
+
+pub fn solve_kinematic_welds(game: &Instance, simulating: bool) {
+    let welds = workspace_welds(game);
+    if welds.is_empty() {
+        return;
+    }
+    if !simulating {
+        solve_weld_passes(&welds, |_| true);
+        return;
+    }
+    let (parts, all_welds) = workspace_parts(game);
+    let kinematic: std::collections::HashSet<uuid::Uuid> = assemblies(&parts, &all_welds)
+        .into_iter()
+        .filter(|group| group.iter().any(|index| parts[*index].anchored()))
+        .flatten()
+        .map(|index| parts[index].uuid())
+        .collect();
+    solve_weld_passes(&all_welds, |part| kinematic.contains(&part.uuid()));
 }
 
 #[cfg(test)]

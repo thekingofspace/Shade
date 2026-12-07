@@ -158,3 +158,4 @@ crate::luau_types!(crate::typedefs::TypeSection::ClassMembers("Material"), 0, ME
 crate::luau_types!(crate::typedefs::TypeSection::ClassMembers("Shadable"), 0, MEMBERS);
 crate::luau_types!(crate::typedefs::TypeSection::ClassMembers("EffectMedium"), 0, MEMBERS);
 crate::luau_types!(crate::typedefs::TypeSection::ClassMembers("EffectMedium2D"), 0, MEMBERS);
+crate::luau_types!(crate::typedefs::TypeSection::ClassMembers("ShaderEffect"), 0, MEMBERS);

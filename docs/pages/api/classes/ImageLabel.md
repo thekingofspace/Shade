@@ -92,6 +92,7 @@ These inherited properties start with a different value on ImageLabel than the p
 | Property | Declared by | Default here |
 | --- | --- | --- |
 | Active | [GuiObject](GuiObject.md) | `false` |
+| BackgroundColor3 | [GuiObject](GuiObject.md) | `Color3.fromRGB(255, 255, 255)` |
 | ClipsDescendants | [GuiObject](GuiObject.md) | `false` |
 
 ## Example

@@ -23,9 +23,20 @@ Also has everything from [UIComponent](UIComponent.md): the properties, methods 
 | SinkInput | `boolean` | `true` | Keep mouse buttons and wheel over the sink from reaching UserInputService. When false, events still fire but input passes through. |
 | HideMouseOnFocus | `boolean` | `true` | Hide the mouse cursor while the sink has focus. Only during play. |
 | ReleaseFocusOnEscape | `boolean` | `true` | Pressing Escape removes focus. |
+| HoverCursor | [Enum.CursorType](../enums.md#cursortype) | `Enum.CursorType.Default` | The mouse cursor while the pointer hovers the sink or drags it, as an [Enum.CursorType](../enums.md#cursortype) item: `Pointer` (the pointing finger) for buttons, `Text` for text boxes, `Grab` for handles. `Default` leaves the cursor alone. It wins over a hovered InputSinkDetector's `HoverCursor` and over `UserInputService.MouseCursor` and `MouseIcon`. Only during play; Studio's edit mode keeps Studio's cursor. See [Mouse cursor](../services/UserInputService.md#mouse-cursor). [More](#hovercursor) |
 | Hovered | `boolean` | `false` | True while the pointer hovers the sink. *Read only.* *Not saved.* |
 | Pressed | `boolean` | `false` | True while a mouse button that went down on the sink is held. *Read only.* *Not saved.* |
 | HasFocus | `boolean` | `false` | True while the sink has keyboard focus. *Read only.* *Not saved.* |
+
+### HoverCursor
+
+The mouse cursor while the pointer hovers the sink or drags it, as an [Enum.CursorType](../enums.md#cursortype) item: `Pointer` (the pointing finger) for buttons, `Text` for text boxes, `Grab` for handles. `Default` leaves the cursor alone. It wins over a hovered InputSinkDetector's `HoverCursor` and over `UserInputService.MouseCursor` and `MouseIcon`. Only during play; Studio's edit mode keeps Studio's cursor. See [Mouse cursor](../services/UserInputService.md#mouse-cursor).
+
+```lua
+local sink = Instance.new("UISink")
+sink.HoverCursor = Enum.CursorType.Pointer
+sink.Parent = script.Parent.PlayButton
+```
 
 ## Methods
 

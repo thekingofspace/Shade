@@ -20,6 +20,10 @@ pub struct CompiledShader {
     pub id: u64,
     pub unlit: bool,
     pub transparent: bool,
+    pub edge_source: String,
+    pub edge_helpers: Vec<String>,
+    pub edge_graph: bool,
+    pub post_source: String,
 }
 
 struct Context<'a> {
@@ -226,60 +230,73 @@ fn substitute_builtins(code: &str) -> String {
         .replace("{position}", "in.world_position.xyz")
         .replace("{normal}", "pbr_input.N")
         .replace("{view}", "pbr_input.V")
-        .replace("{color}", "shad.color.rgb")
-        .replace("{alpha}", "shad.color.a")
-        .replace("{roughness}", "shad.surface.x")
-        .replace("{metalness}", "shad.surface.y")
-        .replace("{emissive}", "shad.emissive.rgb")
+        .replace("{color}", "shade_base.color")
+        .replace("{alpha}", "shade_base.alpha")
+        .replace("{roughness}", "shade_base.roughness")
+        .replace("{metalness}", "shade_base.metalness")
+        .replace("{emissive}", "shade_base.emissive")
 }
 
-const HEADER: &str = r#"import bevy_pbr::render::{
-    forward_io::{VertexOutput, FragmentOutput},
-    pbr_fragment::pbr_input_from_vertex_output,
-    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
-    pbr_types,
-    mesh_view_bindings::{globals, view},
+fn to_edge(code: &str, parameters: &[(String, [f32; 4])]) -> String {
+    let mut edge = code
+        .replace("in.world_position.xyz", "input.position")
+        .replace("pbr_input.N", "input.normal")
+        .replace("pbr_input.V", "input.view")
+        .replace("globals.time", "input.time")
+        .replace("shade_has_material_map(", "shade_edge_has_material_map(")
+        .replace("shade_material_map(", "shade_edge_material_map(")
+        .replace("shade_has_texture(", "shade_edge_has_texture(")
+        .replace("shade_water_disturbance(", "shade_edge_water(");
+    for slot in 0..MAX_TEXTURES {
+        edge = edge
+            .replace(&format!("textureSampleLevel(shad_texture_{slot}, shad_sampler_{slot}, "), &format!("shade_edge_sample_level({slot}u, "))
+            .replace(&format!("textureSample(shad_texture_{slot}, shad_sampler_{slot}, "), &format!("shade_edge_sample({slot}u, "));
+    }
+    for (slot, (_, default)) in parameters.iter().enumerate().rev() {
+        edge = edge.replace(&format!("shad.params[{slot}]"), &literal(default, ValueType::Vec4));
+    }
+    edge
+}
+
+pub fn edge_prelude() -> String {
+    format!("{CODE_PRELUDE}{MEDIUM_PRELUDE}{BASE_STRUCT}{HELPERS}")
+}
+
+pub fn material_map_index(name: &str) -> Option<u32> {
+    match name {
+        "ColorMap" => Some(0),
+        "NormalMap" => Some(1),
+        "EmissiveMap" => Some(3),
+        "OcclusionMap" => Some(4),
+        "RoughnessMap" => Some(5),
+        "MetalnessMap" => Some(6),
+        _ => None,
+    }
+}
+
+const BASE_STRUCT: &str = r#"
+struct ShadeBase {
+    color: vec3<f32>,
+    alpha: f32,
+    roughness: f32,
+    metalness: f32,
+    emissive: vec3<f32>,
+    occlusion: f32,
+    normal: vec3<f32>,
 };
+"#;
 
-@if(SCREEN_SPACE_AMBIENT_OCCLUSION)
-import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
-
-struct ShadUniform {
-    color: vec4<f32>,
-    surface: vec4<f32>,
-    emissive: vec4<f32>,
-    params: array<vec4<f32>, 16>,
-};
-
-@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> shad: ShadUniform;
-@group(constants::MATERIAL_BIND_GROUP) @binding(1) var shad_texture_0: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(2) var shad_sampler_0: sampler;
-@group(constants::MATERIAL_BIND_GROUP) @binding(3) var shad_texture_1: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(4) var shad_sampler_1: sampler;
-@group(constants::MATERIAL_BIND_GROUP) @binding(5) var shad_texture_2: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(6) var shad_sampler_2: sampler;
-@group(constants::MATERIAL_BIND_GROUP) @binding(7) var shad_texture_3: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(8) var shad_sampler_3: sampler;
-@group(constants::MATERIAL_BIND_GROUP) @binding(9) var shad_foam_map: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(10) var shad_foam_sampler: sampler;
-
-fn shade_water_disturbance(position: vec3<f32>, time: f32) -> f32 {
-    let fade = 1.0 - smoothstep({foam_fade} * 0.8, {foam_fade}, length(position.xz - view.world_position.xz));
-    let foam = textureSampleLevel(shad_foam_map, shad_foam_sampler, position.xz / {foam_span}, 0.0);
-    return min(foam.r + foam.g, 1.0) * fade;
+const MAP_STUBS: &str = r#"
+fn shade_material_map(map: u32, uv: vec2<f32>) -> vec4<f32> {
+    return vec4<f32>(1.0);
 }
 
-fn shade_has_texture(slot: u32) -> bool {
-    return ((u32(shad.surface.w + 0.5) >> slot) & 1u) == 1u;
-}
-
-fn shade_vertex_uv(in: VertexOutput) -> vec2<f32> {
-    var uv = vec2<f32>(0.0);
-    @if(VERTEX_UVS_A)
-    uv = in.uv;
-    return uv;
+fn shade_has_material_map(map: u32) -> bool {
+    return false;
 }
 "#;
+
+const HEADER: &str = concat!(include_str!("surface_header.wesl"), include_str!("../render/part_maps.wesl"));
 
 const UI_HEADER: &str = r#"import bevy_render::globals::Globals;
 
@@ -296,6 +313,7 @@ struct ShadUniform {
     color: vec4<f32>,
     surface: vec4<f32>,
     emissive: vec4<f32>,
+    extra: vec4<f32>,
     params: array<vec4<f32>, 16>,
 };
 
@@ -316,6 +334,18 @@ fn shade_water_disturbance(position: vec3<f32>, time: f32) -> f32 {
 
 fn shade_has_texture(slot: u32) -> bool {
     return ((u32(shad.surface.w + 0.5) >> slot) & 1u) == 1u;
+}
+
+fn shade_ui_base() -> ShadeBase {
+    var base: ShadeBase;
+    base.color = shad.color.rgb;
+    base.alpha = shad.color.a;
+    base.roughness = shad.surface.x;
+    base.metalness = shad.surface.y;
+    base.emissive = shad.emissive.rgb;
+    base.occlusion = 1.0;
+    base.normal = vec3<f32>(0.0, 0.0, 1.0);
+    return base;
 }
 
 fn shade_ui_corner(in: ShadeUiInput) -> f32 {
@@ -369,6 +399,7 @@ pub fn compile(graph: &ShaderGraph, library: &NodeLibrary) -> Result<CompiledSha
         _ => return Err(String::from("The shader graph can only have one output node")),
     };
     let mut context = Context { graph, library, types: HashMap::new(), textures: Vec::new(), texture_names: Vec::new(), texture_slots: HashMap::new(), parameters: Vec::new(), kinds: HashMap::new() };
+    let post = context.definition(output)?.post;
     let order = context.order(output.id)?;
     let mut functions: Vec<String> = Vec::new();
     let mut declarations = String::new();
@@ -376,6 +407,9 @@ pub fn compile(graph: &ShaderGraph, library: &NodeLibrary) -> Result<CompiledSha
     for id in &order {
         let node = graph.node(*id).ok_or_else(|| format!("Missing node {id}"))?;
         let definition = context.definition(node)?;
+        if definition.post && !definition.output && !post {
+            return Err(format!("{} only works in a post shader graph, one that ends in a PostOutput node", definition.name));
+        }
         context.resolve_dynamic(node, definition)?;
         if !definition.functions.is_empty() && !functions.contains(&definition.functions) {
             functions.push(definition.functions.clone());
@@ -389,19 +423,49 @@ pub fn compile(graph: &ShaderGraph, library: &NodeLibrary) -> Result<CompiledSha
         let port = output_definition.input(name).ok_or_else(|| format!("Output node has no {name} input"))?;
         Ok(substitute_builtins(&context.input_expression(output, port)?))
     };
+    if post {
+        let mut post_source = post_header();
+        for function in &functions {
+            post_source.push('\n');
+            post_source.push_str(function);
+            post_source.push('\n');
+        }
+        post_source.push_str(&super::post::graph_function(&declarations, &body, &value("Color")?, &value("Alpha")?));
+        post_source.push_str(super::post::FRAGMENT);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        post_source.hash(&mut hasher);
+        context.textures.hash(&mut hasher);
+        return Ok(CompiledShader {
+            source: String::new(),
+            ui_source: String::new(),
+            medium_source: String::new(),
+            medium_ui_source: String::new(),
+            textures: context.textures,
+            texture_names: context.texture_names,
+            parameter_kinds: parameter_kinds(&context.parameters, &context.kinds),
+            parameters: context.parameters,
+            id: hasher.finish(),
+            unlit: true,
+            transparent: false,
+            edge_source: String::new(),
+            edge_helpers: Vec::new(),
+            edge_graph: false,
+            post_source,
+        });
+    }
     let (ui_color, ui_alpha) = if output_definition.unlit {
         (value("Color")?, value("Alpha")?)
     } else {
         (format!("({}) + max({}, vec3<f32>(0.0))", value("BaseColor")?, value("Emissive")?), value("Alpha")?)
     };
-    let mut ui_source = String::from(UI_HEADER);
+    let mut ui_source = ui_header();
     ui_source.push_str(HELPERS);
     for function in &functions {
         ui_source.push('\n');
         ui_source.push_str(function);
         ui_source.push('\n');
     }
-    ui_source.push_str("\n@fragment\nfn fragment(in: ShadeUiInput) -> @location(0) vec4<f32> {\n    let shade_uv = in.uv;\n    let shade_ui_position = vec3<f32>(in.uv * in.size, 0.0);\n");
+    ui_source.push_str("\n@fragment\nfn fragment(in: ShadeUiInput) -> @location(0) vec4<f32> {\n    let shade_uv = in.uv;\n    let shade_ui_position = vec3<f32>(in.uv * in.size, 0.0);\n    let shade_base = shade_ui_base();\n");
     ui_source.push_str(&declarations);
     ui_source.push_str(&to_ui(&body));
     ui_source.push_str(&format!(
@@ -412,13 +476,13 @@ pub fn compile(graph: &ShaderGraph, library: &NodeLibrary) -> Result<CompiledSha
     let mut finish = String::new();
     if output_definition.unlit {
         finish.push_str(&format!(
-            "    var out: FragmentOutput;\n    out.color = vec4<f32>({}, clamp({}, 0.0, 1.0));\n    out.color = main_pass_post_lighting_processing(pbr_input, out.color);\n    return out;\n",
+            "    var out: FragmentOutput;\n    out.color = vec4<f32>({}, clamp({}, 0.0, 1.0));\n    @if(SHADE_OVERLAP)\n    out.color = vec4<f32>(shade_overlap_tint(shade_overlap_result, out.color.rgb), out.color.a);\n    out.color = main_pass_post_lighting_processing(pbr_input, out.color);\n    out.color.a = shade_glow_alpha(out.color.a);\n    @if(SHADE_OVERLAP)\n    out.color.a = shade_overlap_glow_alpha(shade_overlap_result, out.color.a);\n    return out;\n",
             value("Color")?,
             value("Alpha")?
         ));
     } else {
         finish.push_str(&format!(
-            "    let shad_alpha = clamp({alpha}, 0.0, 1.0);\n    pbr_input.material.base_color = vec4<f32>({base}, shad_alpha);\n    pbr_input.material.perceptual_roughness = clamp({roughness}, 0.045, 1.0);\n    pbr_input.material.metallic = clamp({metallic}, 0.0, 1.0);\n    pbr_input.material.emissive = vec4<f32>(max({emissive}, vec3<f32>(0.0)) / max(view.exposure, 0.000001), 1.0);\n    pbr_input.diffuse_occlusion = pbr_input.diffuse_occlusion * clamp({occlusion}, 0.0, 1.0);\n    if (shad_alpha < 0.999) {{\n        pbr_input.material.flags = pbr_input.material.flags | pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND;\n    }}\n    var out: FragmentOutput;\n    out.color = apply_pbr_lighting(pbr_input);\n    out.color = main_pass_post_lighting_processing(pbr_input, out.color);\n    return out;\n",
+            "    let shad_alpha = clamp({alpha}, 0.0, 1.0);\n    pbr_input.material.base_color = vec4<f32>({base}, shad_alpha);\n    pbr_input.material.perceptual_roughness = clamp({roughness}, 0.045, 1.0);\n    pbr_input.material.metallic = clamp({metallic}, 0.0, 1.0);\n    pbr_input.material.emissive = vec4<f32>(max({emissive}, vec3<f32>(0.0)) / max(view.exposure, 0.000001), 1.0);\n    pbr_input.diffuse_occlusion = pbr_input.diffuse_occlusion * shade_base.occlusion * clamp({occlusion}, 0.0, 1.0);\n    if (shad_alpha < 0.999) {{\n        pbr_input.material.flags = pbr_input.material.flags | pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND;\n    }}\n    @if(SHADE_OVERLAP)\n    shade_overlap_shad_tint(shade_overlap_result, &pbr_input);\n    var out: FragmentOutput;\n    out.color = apply_pbr_lighting(pbr_input);\n    out.color = main_pass_post_lighting_processing(pbr_input, out.color);\n    out.color.a = shade_glow_alpha(out.color.a);\n    @if(SHADE_OVERLAP)\n    out.color.a = shade_overlap_glow_alpha(shade_overlap_result, out.color.a);\n    return out;\n",
             alpha = value("Alpha")?,
             base = value("BaseColor")?,
             roughness = value("Roughness")?,
@@ -427,6 +491,26 @@ pub fn compile(graph: &ShaderGraph, library: &NodeLibrary) -> Result<CompiledSha
             occlusion = value("Occlusion")?,
         ));
     }
+    let edge_finish = if output_definition.unlit {
+        format!("    out.color = {};\n    out.alpha = {};\n    out.lit = false;\n", value("Color")?, value("Alpha")?)
+    } else {
+        format!(
+            "    out.color = {};\n    out.alpha = {};\n    out.roughness = {};\n    out.metallic = {};\n    out.emissive = {};\n    out.occlusion = {};\n",
+            value("BaseColor")?,
+            value("Alpha")?,
+            value("Roughness")?,
+            value("Metallic")?,
+            value("Emissive")?,
+            value("Occlusion")?
+        )
+    };
+    let edge_source = to_edge(
+        &format!(
+            "fn shade_edge_main(input: ShadeInput) -> ShadeOutput {{\n    let shade_uv = input.uv;\n    var shade_base: ShadeBase;\n    shade_base.color = input.color;\n    shade_base.alpha = input.alpha;\n    shade_base.roughness = input.roughness;\n    shade_base.metalness = input.metalness;\n    shade_base.emissive = input.emissive;\n    shade_base.occlusion = 1.0;\n    shade_base.normal = input.normal;\n{declarations}{body}    var out = shade_output(input);\n{edge_finish}    return out;\n}}\n"
+        ),
+        &context.parameters,
+    );
+    let edge_helpers = functions.iter().map(|function| to_edge(function, &context.parameters)).collect();
     let mut source = with_foam(HEADER);
     source.push_str(HELPERS);
     for function in &functions {
@@ -435,7 +519,7 @@ pub fn compile(graph: &ShaderGraph, library: &NodeLibrary) -> Result<CompiledSha
         source.push('\n');
     }
     source.push_str(
-        "\n@fragment\nfn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {\n    var pbr_input = pbr_input_from_vertex_output(in, is_front, false);\n    pbr_input.N = normalize(pbr_input.world_normal);\n    @if(SCREEN_SPACE_AMBIENT_OCCLUSION) {\n        if (shad.color.a > 0.999) {\n            let ambient = textureLoad(screen_space_ambient_occlusion_texture, vec2<i32>(in.position.xy - view.viewport.xy), 0i).r;\n            pbr_input.diffuse_occlusion = min(pbr_input.diffuse_occlusion, vec3<f32>(ambient));\n        }\n    }\n    let shade_uv = shade_vertex_uv(in);\n",
+        "\n@fragment\nfn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {\n    shade_begin(in);\n    @if(SHADE_OVERLAP)\n    let shade_overlap_result = shade_overlap_clip(shad.extra.w, in.world_position.xyz, in.position.xy);\n    var pbr_input = pbr_input_from_vertex_output(in, is_front, false);\n    pbr_input.N = normalize(pbr_input.world_normal);\n    let shade_base = shade_base_surface(in, pbr_input.N);\n    pbr_input.N = shade_base.normal;\n    @if(SCREEN_SPACE_AMBIENT_OCCLUSION) {\n        if (shade_part_color().a > 0.999) {\n            let ambient = textureLoad(screen_space_ambient_occlusion_texture, vec2<i32>(in.position.xy - view.viewport.xy), 0i).r;\n            pbr_input.diffuse_occlusion = min(pbr_input.diffuse_occlusion, vec3<f32>(ambient));\n        }\n    }\n    let shade_uv = shade_vertex_uv(in);\n",
     );
     source.push_str(&declarations);
     source.push_str(&body);
@@ -458,6 +542,10 @@ pub fn compile(graph: &ShaderGraph, library: &NodeLibrary) -> Result<CompiledSha
         id: hasher.finish(),
         unlit: output_definition.unlit,
         transparent,
+        edge_source,
+        edge_helpers,
+        edge_graph: true,
+        post_source: String::new(),
     })
 }
 
@@ -503,29 +591,39 @@ fn shade_output(input: ShadeInput) -> ShadeOutput {
 const CODE_FRAGMENT: &str = r#"
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    shade_begin(in);
+    @if(SHADE_OVERLAP)
+    let shade_overlap_result = shade_overlap_clip(shad.extra.w, in.world_position.xyz, in.position.xy);
     var pbr_input = pbr_input_from_vertex_output(in, is_front, false);
     pbr_input.N = normalize(pbr_input.world_normal);
+    let shade_base = shade_base_surface(in, pbr_input.N);
+    pbr_input.N = shade_base.normal;
     var input: ShadeInput;
     input.uv = shade_vertex_uv(in);
     input.position = in.world_position.xyz;
     input.normal = pbr_input.N;
     input.view = pbr_input.V;
     input.time = globals.time;
-    input.color = shad.color.rgb;
-    input.alpha = shad.color.a;
-    input.roughness = shad.surface.x;
-    input.metalness = shad.surface.y;
-    input.emissive = shad.emissive.rgb;
+    input.color = shade_base.color;
+    input.alpha = shade_base.alpha;
+    input.roughness = shade_base.roughness;
+    input.metalness = shade_base.metalness;
+    input.emissive = shade_base.emissive;
     let result = surface(input);
     let shad_alpha = clamp(result.alpha, 0.0, 1.0);
     var out: FragmentOutput;
     if (!result.lit) {
         out.color = vec4<f32>(result.color, shad_alpha);
+        @if(SHADE_OVERLAP)
+        out.color = vec4<f32>(shade_overlap_tint(shade_overlap_result, out.color.rgb), out.color.a);
         out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+        out.color.a = shade_glow_alpha(out.color.a);
+        @if(SHADE_OVERLAP)
+        out.color.a = shade_overlap_glow_alpha(shade_overlap_result, out.color.a);
         return out;
     }
     @if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
-        if (shad.color.a > 0.999) {
+        if (shade_part_color().a > 0.999) {
             let ambient = textureLoad(screen_space_ambient_occlusion_texture, vec2<i32>(in.position.xy - view.viewport.xy), 0i).r;
             pbr_input.diffuse_occlusion = min(pbr_input.diffuse_occlusion, vec3<f32>(ambient));
         }
@@ -534,7 +632,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr_input.material.perceptual_roughness = clamp(result.roughness, 0.045, 1.0);
     pbr_input.material.metallic = clamp(result.metallic, 0.0, 1.0);
     pbr_input.material.emissive = vec4<f32>(max(result.emissive, vec3<f32>(0.0)) / max(view.exposure, 0.000001), 1.0);
-    pbr_input.diffuse_occlusion = pbr_input.diffuse_occlusion * clamp(result.occlusion, 0.0, 1.0);
+    pbr_input.diffuse_occlusion = pbr_input.diffuse_occlusion * shade_base.occlusion * clamp(result.occlusion, 0.0, 1.0);
     if (length(result.normal) > 0.0001) {
         pbr_input.N = normalize(result.normal);
         pbr_input.world_normal = pbr_input.N;
@@ -542,8 +640,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     if (shad_alpha < 0.999) {
         pbr_input.material.flags = pbr_input.material.flags | pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND;
     }
+    @if(SHADE_OVERLAP)
+    shade_overlap_shad_tint(shade_overlap_result, &pbr_input);
     out.color = apply_pbr_lighting(pbr_input);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+    out.color.a = shade_glow_alpha(out.color.a);
+    @if(SHADE_OVERLAP)
+    out.color.a = shade_overlap_glow_alpha(shade_overlap_result, out.color.a);
     return out;
 }
 "#;
@@ -665,6 +768,18 @@ fn named_slot(names: &[String], name: &str, call: &str) -> Result<usize, String>
     names.iter().position(|existing| existing == name).ok_or_else(|| format!("{call}(\"{name}\") has no matching @texture(\"{name}\") line"))
 }
 
+enum TextureSource {
+    Slot(usize),
+    Map(u32),
+}
+
+fn texture_source(names: &[String], name: &str, call: &str) -> Result<TextureSource, String> {
+    match named_slot(names, name, call) {
+        Ok(slot) => Ok(TextureSource::Slot(slot)),
+        Err(error) => material_map_index(name).map(TextureSource::Map).ok_or(error),
+    }
+}
+
 fn substitute_texture_checks(body: &str, names: &[String]) -> Result<String, String> {
     const CALL: &str = "has_texture(";
     let mut output = String::with_capacity(body.len());
@@ -680,10 +795,13 @@ fn substitute_texture_checks(body: &str, names: &[String]) -> Result<String, Str
         }
         let close = trimmed[1..].find('"').ok_or_else(|| String::from("has_texture(\"...\") has an unterminated name"))?;
         let name = &trimmed[1..1 + close];
-        let slot = named_slot(names, name, "has_texture")?;
+        let source = texture_source(names, name, "has_texture")?;
         let remainder = trimmed[close + 2..].trim_start().strip_prefix(')').ok_or_else(|| format!("has_texture(\"{name}\") takes only the name"))?;
         output.push_str(&rest[..start]);
-        output.push_str(&format!("shade_has_texture({slot}u)"));
+        match source {
+            TextureSource::Slot(slot) => output.push_str(&format!("shade_has_texture({slot}u)")),
+            TextureSource::Map(map) => output.push_str(&format!("shade_has_material_map({map}u)")),
+        }
         rest = remainder;
     }
     output.push_str(rest);
@@ -705,11 +823,14 @@ fn substitute_textures(body: &str, names: &[String]) -> Result<String, String> {
         }
         let close = trimmed[1..].find('"').ok_or_else(|| String::from("texture(\"...\") has an unterminated name"))?;
         let name = &trimmed[1..1 + close];
-        let slot = named_slot(names, name, "texture")?;
+        let source = texture_source(names, name, "texture")?;
         let remainder = trimmed[close + 2..].trim_start().strip_prefix(',').ok_or_else(|| format!("texture(\"{name}\", uv) needs a UV argument"))?;
         let end = find_call_end(remainder).ok_or_else(|| format!("texture(\"{name}\", uv) is missing a closing parenthesis"))?;
         output.push_str(&rest[..start]);
-        output.push_str(&format!("textureSampleLevel(shad_texture_{slot}, shad_sampler_{slot}, {}, 0.0)", remainder[..end].trim()));
+        match source {
+            TextureSource::Slot(slot) => output.push_str(&format!("textureSampleLevel(shad_texture_{slot}, shad_sampler_{slot}, {}, 0.0)", remainder[..end].trim())),
+            TextureSource::Map(map) => output.push_str(&format!("shade_material_map({map}u, {})", remainder[..end].trim())),
+        }
         rest = &remainder[end + 1..];
     }
     output.push_str(rest);
@@ -791,8 +912,11 @@ pub fn compile_code(source: &str) -> Result<CompiledShader, String> {
     }
     let has_surface = body.contains("fn surface(");
     let has_medium = body.contains("fn medium(");
-    if !has_surface && !has_medium {
-        return Err(String::from("A code shader must define fn surface(input: ShadeInput) -> ShadeOutput or fn medium(input: MediumInput) -> MediumSample"));
+    let has_post = body.contains("fn post(");
+    if !has_surface && !has_medium && !has_post {
+        return Err(String::from(
+            "A code shader must define fn surface(input: ShadeInput) -> ShadeOutput, fn medium(input: MediumInput) -> MediumSample or fn post(input: PostInput) -> vec4<f32>",
+        ));
     }
     if !has_surface {
         body.push_str("\nfn surface(input: ShadeInput) -> ShadeOutput {\n    return shade_output(input);\n}\n");
@@ -806,7 +930,7 @@ pub fn compile_code(source: &str) -> Result<CompiledShader, String> {
     full.push_str(MEDIUM_PRELUDE);
     full.push_str(&body);
     full.push_str(CODE_FRAGMENT);
-    let mut ui_source = String::from(UI_HEADER);
+    let mut ui_source = ui_header();
     ui_source.push_str(HELPERS);
     ui_source.push_str(CODE_PRELUDE);
     ui_source.push_str(MEDIUM_PRELUDE);
@@ -814,12 +938,13 @@ pub fn compile_code(source: &str) -> Result<CompiledShader, String> {
     ui_source.push_str(UI_CODE_FRAGMENT);
     let (medium_source, medium_ui_source) = if has_medium {
         let mut medium = with_foam(MEDIUM_HEADER);
+        medium.push_str(MAP_STUBS);
         medium.push_str(HELPERS);
         medium.push_str(CODE_PRELUDE);
         medium.push_str(MEDIUM_PRELUDE);
         medium.push_str(&body);
         medium.push_str(MEDIUM_FRAGMENT);
-        let mut medium_ui = String::from(UI_HEADER);
+        let mut medium_ui = ui_header();
         medium_ui.push_str(HELPERS);
         medium_ui.push_str(CODE_PRELUDE);
         medium_ui.push_str(MEDIUM_PRELUDE);
@@ -829,13 +954,57 @@ pub fn compile_code(source: &str) -> Result<CompiledShader, String> {
     } else {
         (String::new(), String::new())
     };
+    let post_source = if has_post {
+        let mut post = post_header();
+        post.push_str(CODE_PRELUDE);
+        post.push_str(MEDIUM_PRELUDE);
+        post.push_str(&body);
+        post.push_str(super::post::FRAGMENT);
+        post
+    } else {
+        String::new()
+    };
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     full.hash(&mut hasher);
     medium_source.hash(&mut hasher);
+    post_source.hash(&mut hasher);
     textures.hash(&mut hasher);
     texture_names.hash(&mut hasher);
     let parameter_kinds = parameters.iter().map(|(name, _)| kinds.get(name).copied().unwrap_or_else(|| ParameterKind::infer(name, 1))).collect();
-    Ok(CompiledShader { source: full, ui_source, medium_source, medium_ui_source, textures, texture_names, parameters, parameter_kinds, id: hasher.finish(), unlit: false, transparent })
+    let edge_source = to_edge(&body, &parameters);
+    Ok(CompiledShader {
+        source: full,
+        ui_source,
+        medium_source,
+        medium_ui_source,
+        textures,
+        texture_names,
+        parameters,
+        parameter_kinds,
+        id: hasher.finish(),
+        unlit: false,
+        transparent,
+        edge_source,
+        edge_helpers: Vec::new(),
+        edge_graph: false,
+        post_source,
+    })
+}
+
+fn post_header() -> String {
+    let mut header = String::from(super::post::COMMON);
+    header.push_str(super::post::SHADER_HEADER);
+    header.push_str(BASE_STRUCT);
+    header.push_str(MAP_STUBS);
+    header.push_str(HELPERS);
+    header
+}
+
+fn ui_header() -> String {
+    let mut header = String::from(UI_HEADER);
+    header.push_str(BASE_STRUCT);
+    header.push_str(MAP_STUBS);
+    header
 }
 
 fn with_foam(header: &str) -> String {
@@ -961,7 +1130,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         input.color = shad.color.rgb;
         input.alpha = shad.color.a;
         let sample = medium(input);
-        let density = max(sample.density, 0.0) * shad.settings.y;
+        var density = max(sample.density, 0.0) * shad.settings.y;
+        @if(SHADE_OVERLAP)
+        density = density * shade_overlap_weight_encoded(shad.size.w, input.world);
         let absorbed = 1.0 - exp(-density * world_span);
         light += transmittance * (absorbed * sample.color + max(sample.emissive, vec3<f32>(0.0)) * world_span);
         transmittance *= 1.0 - absorbed;
@@ -1050,7 +1221,7 @@ mod tests {
         assert!(compiled.source.contains(&format!("var n{multiply}_Out: vec3<f32>")), "{}", compiled.source);
         assert!(compiled.source.contains(&format!("vec3<f32>(n{noise}_Value)")));
         assert!(compiled.source.contains("textureSample(shad_texture_0, shad_sampler_0, (shade_uv))"));
-        assert!(compiled.source.contains("shad.color.a"));
+        assert!(compiled.source.contains("shade_part_color().a > 0.999"));
         assert!(compiled.ui_source.contains("fn fragment(in: ShadeUiInput)") && !compiled.ui_source.contains("pbr_input"), "{}", compiled.ui_source);
         let reparsed = ShaderGraph::parse(graph.to_json().as_bytes()).unwrap();
         assert_eq!(compile(&reparsed, &library).unwrap().id, compiled.id);
@@ -1080,6 +1251,52 @@ mod tests {
         let compiled = compile(&graph, &library).unwrap();
         assert_eq!(compiled.parameters, vec![(String::from("Glow"), [1.0, 0.5, 0.0, 1.0])]);
         assert!(compiled.source.contains("shad.params[0].xyz"), "{}", compiled.source);
+    }
+
+    #[test]
+    fn post_shaders_compile_from_code_and_graphs() {
+        let code = compile_code(crate::shading::post::TEMPLATE).unwrap();
+        assert!(code.post_source.contains("let result = post(input);"), "{}", code.post_source);
+        assert!(code.post_source.contains("shad.params[0].rgb"), "{}", code.post_source);
+        assert!(code.post_source.contains("var<uniform> shade_post: PostShaderPass"));
+        assert!(code.source.contains("fn surface(input: ShadeInput)"), "a post-only file still gets a default surface");
+        assert_eq!(code.parameters[0].0, "Tint");
+        assert_eq!(code.parameter_kinds[0], ParameterKind::Color3);
+        assert!(compile_code(CODE_TEMPLATE).unwrap().post_source.is_empty());
+        let textured = compile_code("@texture(\"Paper\")\nfn post(input: PostInput) -> vec4<f32> {\n    return vec4<f32>(texture(\"Paper\", input.uv).rgb * scene_color_at(vec2<f32>(1.0, 0.0)).rgb, 1.0);\n}").unwrap();
+        assert_eq!(textured.texture_names, vec![String::from("Paper")]);
+        assert!(textured.post_source.contains("textureSampleLevel(shad_texture_0, shad_sampler_0, input.uv, 0.0)"), "{}", textured.post_source);
+
+        let library = NodeLibrary::builtin();
+        let mut graph = ShaderGraph::new();
+        let surface = graph.nodes[0].id;
+        let scene = graph.add_node("SceneColor", [0.0, 0.0]);
+        graph.connect(Endpoint { node: scene, port: "RGB".into() }, Endpoint { node: surface, port: "BaseColor".into() });
+        assert_eq!(compile(&graph, &library).unwrap_err(), "SceneColor only works in a post shader graph, one that ends in a PostOutput node");
+        graph.nodes.retain(|node| node.id != surface);
+        graph.links.clear();
+        let output = graph.add_node("PostOutput", [0.0, 0.0]);
+        let mask = graph.add_node("VolumeMask", [0.0, 0.0]);
+        graph.set_value(mask, "Offset", NodeValue::Vector(vec![3.0, 0.0]));
+        let grey = graph.add_node("Grayscale", [0.0, 0.0]);
+        graph.set_value(scene, "Offset", NodeValue::Vector(vec![2.0, 0.0]));
+        graph.connect(Endpoint { node: scene, port: "RGB".into() }, Endpoint { node: grey, port: "In".into() });
+        graph.connect(Endpoint { node: grey, port: "Out".into() }, Endpoint { node: output, port: "Color".into() });
+        graph.connect(Endpoint { node: mask, port: "Mask".into() }, Endpoint { node: output, port: "Alpha".into() });
+        let compiled = compile(&graph, &library).unwrap();
+        assert!(compiled.source.is_empty() && compiled.ui_source.is_empty() && compiled.edge_source.is_empty());
+        assert!(compiled.post_source.contains("fn post(input: PostInput) -> vec4<f32>"), "{}", compiled.post_source);
+        assert!(compiled.post_source.contains("scene_color((shade_uv) + (vec2<f32>(2.0, 0.0)) * shade_post_texel())"), "{}", compiled.post_source);
+        assert!(compiled.post_source.contains("volume_mask_at((vec2<f32>(3.0, 0.0)))"), "{}", compiled.post_source);
+        assert!(!compiled.post_source.contains("in.world_position") && !compiled.post_source.contains("globals.time"));
+        let mut plain = ShaderGraph::new();
+        plain.nodes.clear();
+        let lone = plain.add_node("PostOutput", [0.0, 0.0]);
+        let time = plain.add_node("Time", [0.0, 0.0]);
+        plain.connect(Endpoint { node: time, port: "Sine".into() }, Endpoint { node: lone, port: "Alpha".into() });
+        let compiled = compile(&plain, &library).unwrap();
+        assert!(compiled.post_source.contains("return vec4<f32>(shade_base.color, "), "{}", compiled.post_source);
+        assert!(compiled.post_source.contains("input.time"));
     }
 
     #[test]
@@ -1164,6 +1381,68 @@ mod tests {
         assert!(unquoted.contains("quoted name"), "{unquoted}");
         let range = compile_code(&surface_with("@texture(4) \"textures/a.png\"", "")).unwrap_err();
         assert!(range.contains("out of range"), "{range}");
+    }
+
+    #[test]
+    fn surface_shaders_read_per_part_data_and_sample_maps_with_gradients() {
+        let code = compile_code(&surface_with("", "    out.color = mix(texture(\"ColorMap\", input.uv).rgb, input.color, texture(\"NormalMap\", input.uv).a);")).unwrap();
+        let fragment = &code.source[code.source.find("@fragment").unwrap()..];
+        assert!(fragment.contains("FragmentOutput {\n    shade_begin(in);\n    @if(SHADE_OVERLAP)"), "{fragment}");
+        assert!(code.source.contains("@group(constants::MATERIAL_BIND_GROUP) @binding(12) var<storage, read> shad_parts: array<ShadPart>;"));
+        assert!(code.source.contains("shade_part = shad_parts[slot];") && code.source.contains("get_tag(in.instance_index)"));
+        assert!(code.source.contains("return shad.color * shade_part.color;"));
+        assert!(code.source.contains("u32(max(shade_part.data.x, 0.0) + 0.5)"));
+        assert!(code.source.contains("shad.extra.z + shade_part.data.y"));
+        assert!(code.source.contains("dpdx(shade_uv_a)") && code.source.contains("exp2(view.mip_bias)"));
+        let sampler = &code.source[code.source.find("fn shade_slot_grad").unwrap()..code.source.find("fn shade_map_turn").unwrap()];
+        assert_eq!(sampler.matches("textureSampleGrad(").count(), 4);
+        assert!(!sampler.contains("textureSampleLevel"));
+        for name in ["fn shade_tri_begin", "fn shade_tri_read", "fn shade_tri_normal", "fn shade_organic_site", "fn shade_triplanar_project", "fn shade_hex_new"] {
+            assert!(code.source.contains(name), "{name}");
+        }
+        let base_map = &code.source[code.source.find("fn shade_base_map").unwrap()..code.source.find("fn shade_material_map(").unwrap()];
+        assert_eq!(base_map.matches("return").count(), 1, "{base_map}");
+        assert!(code.ui_source.contains("fn shade_material_map(map: u32, uv: vec2<f32>) -> vec4<f32> {\n    return vec4<f32>(1.0);"));
+        assert!(!code.ui_source.contains("shad_parts") && !code.medium_source.contains("shad_parts"));
+    }
+
+    #[test]
+    fn material_maps_are_reachable_by_name() {
+        let code = compile_code(&surface_with(
+            "",
+            "    if (has_texture(\"ColorMap\")) {\n        out.color = texture(\"ColorMap\", input.uv).rgb * texture(\"RoughnessMap\", input.uv).r;\n    }",
+        ))
+        .unwrap();
+        assert!(code.texture_names.is_empty());
+        for source in [&code.source, &code.ui_source] {
+            assert!(source.contains("if (shade_has_material_map(0u))"), "{source}");
+            assert!(source.contains("shade_material_map(0u, input.uv).rgb * shade_material_map(5u, input.uv).r"), "{source}");
+        }
+        assert!(code.source.contains("let shade_base = shade_base_surface(in, pbr_input.N);") && code.source.contains("input.color = shade_base.color;"));
+        assert!(code.source.contains("out.color.a = shade_glow_alpha(out.color.a);"));
+        assert!(code.ui_source.contains("fn shade_material_map(map: u32, uv: vec2<f32>) -> vec4<f32> {\n    return vec4<f32>(1.0);"));
+
+        let declared = compile_code(&surface_with("@texture(\"ColorMap\")", "    out.color = texture(\"ColorMap\", input.uv).rgb;")).unwrap();
+        assert_eq!(declared.texture_names, vec![String::from("ColorMap")]);
+        assert!(declared.source.contains("textureSampleLevel(shad_texture_0, shad_sampler_0, input.uv, 0.0).rgb"));
+
+        let height = compile_code(&surface_with("", "    out.color = texture(\"HeightMap\", input.uv).rgb;")).unwrap_err();
+        assert!(height.contains("no matching @texture(\"HeightMap\")"), "{height}");
+
+        let medium = compile_code("fn medium(input: MediumInput) -> MediumSample {\n    var sample = shade_medium(input);\n    sample.color = texture(\"ColorMap\", input.uvw.xy).rgb;\n    return sample;\n}").unwrap();
+        assert!(medium.medium_source.contains("fn shade_material_map(") && medium.medium_source.contains("shade_material_map(0u, input.uvw.xy)"));
+        assert!(medium.medium_ui_source.contains("fn shade_material_map("));
+
+        let library = NodeLibrary::builtin();
+        let mut graph = ShaderGraph::new();
+        let output = graph.nodes[0].id;
+        let maps = graph.add_node("MaterialMaps", [0.0, 0.0]);
+        graph.connect(Endpoint { node: maps, port: "Emissive".into() }, Endpoint { node: output, port: "Emissive".into() });
+        let compiled = compile(&graph, &library).unwrap();
+        assert!(compiled.textures.is_empty());
+        assert!(compiled.source.contains("shade_material_map(3u, (shade_uv)).rgb"), "{}", compiled.source);
+        assert!(compiled.source.contains("shade_base.color") && compiled.source.contains("shade_base.occlusion"));
+        assert!(compiled.ui_source.contains("let shade_base = shade_ui_base();") && compiled.ui_source.contains("shade_base.color"));
     }
 
     #[test]

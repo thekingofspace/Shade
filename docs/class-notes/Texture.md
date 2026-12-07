@@ -8,15 +8,27 @@ When a part has a Texture, its maps replace the maps of the part's [Material](Ma
 
 ### Color
 
-Multiplies the part's `Color`.
+Multiplies the part's `Color`. With a Material whose `ColorMode` is `Replace`, it multiplies the Material's `Color` instead.
 
 ### Mapping
 
-`Tiled` box-projects the maps at 4 studs per tile. `Mesh` uses the mesh's own UVs.
+`Tiled` box-projects the maps at 4 studs per tile. `Mesh` uses the mesh's own UVs. `Triplanar` blends three projections by the surface direction, so curved parts and wedge slopes have no seams (it ignores `HeightMap`).
 
 ### Repeat
 
 Tiling scale (0.01 to 1000).
+
+### Pattern
+
+`Organic` breaks up visible tiling of this Texture's maps, like [Material.Pattern](Material.md#texture-placement). It samples each map three times (nine with `Triplanar`).
+
+### RandomOffset
+
+On by default: each part starts this Texture's maps at its own random spot, like [Material.RandomOffset](Material.md#texture-placement). Turn it off when the maps must line up across parts.
+
+### RandomRotation
+
+Off by default. Turns each part's maps by a random multiple of 90°, like [Material.RandomRotation](Material.md#texture-placement).
 
 ### ColorMap
 

@@ -15,7 +15,7 @@ use bevy::shader::ShaderRef;
 use super::ActiveGame;
 use super::parts::PartVisual;
 use crate::enums::HighlightDepthMode;
-use crate::instance::{BasePart, ClassHandle, Highlight, Instance};
+use crate::instance::{ClassHandle, Highlight, Instance};
 
 pub const MAX_HIGHLIGHTS: usize = 31;
 const MASK_LAYER: usize = 28;
@@ -26,15 +26,55 @@ pub struct MaskUniform {
     pub slot: Vec4,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MaskKey {
+    pub overlap: bool,
+}
+
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+#[bind_group_data(MaskKey)]
 pub struct HighlightMaskMaterial {
     #[uniform(0)]
     pub uniform: MaskUniform,
+    #[storage(1, read_only)]
+    pub overlap_data: Handle<bevy::render::storage::ShaderBuffer>,
+    pub overlap: bool,
+}
+
+impl From<&HighlightMaskMaterial> for MaskKey {
+    fn from(material: &HighlightMaskMaterial) -> Self {
+        Self { overlap: material.overlap }
+    }
+}
+
+impl HighlightMaskMaterial {
+    fn new(slot: usize, key: Option<crate::overlap_box::LayerKey>) -> Self {
+        Self {
+            uniform: MaskUniform { slot: Vec4::new(slot as f32, super::overlap_box::encode_key(key), 0.0, 0.0) },
+            overlap_data: super::overlap_box::OVERLAP_DATA,
+            overlap: key.is_some(),
+        }
+    }
 }
 
 impl Material for HighlightMaskMaterial {
     fn fragment_shader() -> ShaderRef {
-        ShaderRef::Path(AssetPath::from_path_buf(embedded_path!("highlight.wesl")).with_source("embedded"))
+        ShaderRef::Handle(super::overlap_box::HIGHLIGHT_SHADER)
+    }
+
+    fn specialize(
+        _pipeline: &MaterialPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        key: MaterialPipelineKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if key.bind_group_data.overlap
+            && let Some(fragment) = descriptor.fragment.as_mut()
+        {
+            fragment.shader_defs.push("SHADE_OVERLAP".into());
+            fragment.shader = super::overlap_box::HIGHLIGHT_OVERLAP_SHADER;
+        }
+        Ok(())
     }
 
     fn enable_prepass() -> bool {
@@ -52,11 +92,19 @@ pub struct CompositeUniform {
     pub outline: [Vec4; SLOTS],
     pub flags: [Vec4; SLOTS],
     pub settings: Vec4,
+    pub viewport: Vec4,
 }
 
 impl Default for CompositeUniform {
     fn default() -> Self {
-        Self { fill: [Vec4::ZERO; SLOTS], outline: [Vec4::ZERO; SLOTS], flags: [Vec4::ZERO; SLOTS], settings: Vec4::new(2.0, 0.0, 0.0, 0.0) }
+        Self { fill: [Vec4::ZERO; SLOTS], outline: [Vec4::ZERO; SLOTS], flags: [Vec4::ZERO; SLOTS], settings: Vec4::new(2.0, 0.0, 0.0, 0.0), viewport: Vec4::new(0.0, 0.0, 1.0, 1.0) }
+    }
+}
+
+fn viewport_rect(camera: &Camera, size: UVec2) -> Vec4 {
+    match &camera.viewport {
+        Some(viewport) => Vec4::new(viewport.physical_position.x as f32, viewport.physical_position.y as f32, viewport.physical_size.x as f32, viewport.physical_size.y as f32),
+        None => Vec4::new(0.0, 0.0, size.x as f32, size.y as f32),
     }
 }
 
@@ -125,7 +173,7 @@ struct Pass {
 #[derive(Resource, Default)]
 pub struct HighlightRenderer {
     silhouettes: HashMap<(usize, usize), Silhouette>,
-    masks: HashMap<usize, Handle<HighlightMaskMaterial>>,
+    masks: HashMap<(usize, Option<crate::overlap_box::LayerKey>), Handle<HighlightMaskMaterial>>,
     pass: Option<Pass>,
 }
 
@@ -133,28 +181,42 @@ pub struct HighlightPlugin;
 
 impl Plugin for HighlightPlugin {
     fn build(&self, app: &mut App) {
-        embedded_asset!(app, "highlight.wesl");
         embedded_asset!(app, "highlight_composite.wesl");
         app.add_plugins((MaterialPlugin::<HighlightMaskMaterial>::default(), MaterialPlugin::<HighlightCompositeMaterial>::default()))
             .init_resource::<HighlightRenderer>();
     }
 }
 
-fn targets(game: &Instance) -> Vec<(Highlight, Vec<BasePart>)> {
+fn highlighted_part(instance: &Instance) -> bool {
+    instance.is_a("BasePart") && instance.class_name() != "Union"
+}
+
+struct Target {
+    highlight: Highlight,
+    root: Option<Instance>,
+    parts: std::sync::Arc<Vec<Instance>>,
+}
+
+impl Target {
+    fn parts(&self) -> impl Iterator<Item = &Instance> {
+        self.root.iter().chain(self.parts.iter())
+    }
+}
+
+fn targets(game: &Instance) -> Vec<Target> {
     let Some(workspace) = game.find_first_child_of_class("Workspace") else {
         return Vec::new();
     };
     workspace
-        .cached_matching("highlights", |instance| Highlight::cast(instance).is_some())
+        .cached_class_matching("highlights", &["Highlight"], |instance| Highlight::cast(instance).is_some())
         .iter()
         .filter_map(Highlight::cast)
         .filter(|highlight| highlight.read(|state| state.enabled))
         .filter_map(|highlight| {
             let target = highlight.read(|state| state.target(highlight.instance()))?;
-            let mut parts: Vec<BasePart> = target.cast::<BasePart>().into_iter().collect();
-            parts.extend(target.descendants().iter().filter_map(BasePart::cast));
-            parts.retain(|part| part.class_name() != "Union");
-            Some((highlight, parts))
+            let parts = target.cached_matching("highlight_parts", highlighted_part);
+            let root = highlighted_part(&target).then_some(target);
+            Some(Target { highlight, root, parts })
         })
         .take(MAX_HIGHLIGHTS)
         .collect()
@@ -173,32 +235,32 @@ fn mask_image(size: UVec2) -> Image {
 pub fn render_highlights(
     mut commands: Commands,
     game: Res<ActiveGame>,
+    part_renderer: Res<super::parts::PartRenderer>,
     mut renderer: ResMut<HighlightRenderer>,
     mut masks: ResMut<Assets<HighlightMaskMaterial>>,
     mut composites: ResMut<Assets<HighlightCompositeMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     parts: Query<(&PartVisual, &Mesh3d, &Transform, &Visibility, Option<&super::batches::BatchedPart>), Without<HighlightVisual>>,
-    mut silhouettes: Query<(&mut Mesh3d, &mut Transform, &mut Visibility), (With<HighlightVisual>, Without<HighlightComposite>, Without<PartVisual>, Without<super::GameCamera>)>,
+    mut silhouettes: Query<(&mut Mesh3d, &mut Transform, &mut Visibility, &mut MeshMaterial3d<HighlightMaskMaterial>), (With<HighlightVisual>, Without<HighlightComposite>, Without<PartVisual>, Without<super::GameCamera>)>,
     game_cameras: Query<(Entity, &Camera, &Transform, &Projection, Has<DepthPrepass>), (With<super::GameCamera>, Without<HighlightVisual>, Without<HighlightComposite>)>,
     mut pass_entities: Query<(&mut Transform, &mut Projection, &mut Camera, &mut RenderTarget), (Without<super::GameCamera>, Without<HighlightVisual>, Without<HighlightComposite>, Without<PartVisual>)>,
     mut composite_entities: Query<(&mut Transform, &mut Visibility), (With<HighlightComposite>, Without<HighlightVisual>, Without<PartVisual>, Without<super::GameCamera>, Without<Camera>)>,
 ) {
     let renderer = &mut *renderer;
     let highlights = game.0.as_ref().map(targets).unwrap_or_default();
-    let visuals: HashMap<usize, (Handle<Mesh>, Transform, bool)> = if highlights.is_empty() {
-        HashMap::new()
-    } else {
-        parts
-            .iter()
-            .map(|(visual, mesh, transform, visibility, batched)| (visual.0.ptr_id(), (mesh.0.clone(), *transform, *visibility != Visibility::Hidden || batched.is_some())))
-            .collect()
+    let visual = |part: &Instance| {
+        let entity = part_renderer.visual_entity(part.ptr_id())?;
+        let (_, mesh, transform, visibility, batched) = parts.get(entity).ok()?;
+        Some((mesh.0.clone(), *transform, *visibility != Visibility::Hidden || batched.is_some()))
     };
     let mut uniform = CompositeUniform::default();
     let mut seen = HashSet::new();
     let mut live_masks = HashSet::new();
     let mut needs_depth = false;
-    for (index, (highlight, targets)) in highlights.iter().enumerate() {
+    let overlap = (!highlights.is_empty() && crate::overlap_box::active()).then(crate::overlap_box::snapshot);
+    for (index, target) in highlights.iter().enumerate() {
+        let highlight = &target.highlight;
         let state = highlight.read(Clone::clone);
         let slot = index + 1;
         let on_top = state.depth_mode == HighlightDepthMode::AlwaysOnTop;
@@ -207,22 +269,19 @@ pub fn render_highlights(
         uniform.outline[index] = color(state.outline_color, state.outline_transparency);
         uniform.flags[index] = Vec4::new(if on_top { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0);
         let key = highlight.ptr_id();
-        live_masks.insert(key);
-        let mask = renderer
-            .masks
-            .entry(key)
-            .or_insert_with(|| masks.add(HighlightMaskMaterial { uniform: MaskUniform { slot: Vec4::new(slot as f32, 0.0, 0.0, 0.0) } }))
-            .clone();
-        if let Some(existing) = masks.get(&mask)
-            && existing.uniform.slot.x != slot as f32
-            && let Some(mut existing) = masks.get_mut(&mask)
-        {
-            existing.uniform.slot.x = slot as f32;
-        }
-        for part in targets {
-            let Some((mesh, transform, shown)) = visuals.get(&part.ptr_id()) else {
+        for part in target.parts() {
+            let Some((mesh, transform, shown)) = visual(part) else {
                 continue;
             };
+            let layer = overlap.as_ref().and_then(|snapshot| snapshot.part_key(part));
+            live_masks.insert((key, layer));
+            let mask = renderer.masks.entry((key, layer)).or_insert_with(|| masks.add(HighlightMaskMaterial::new(slot, layer))).clone();
+            if let Some(existing) = masks.get(&mask)
+                && existing.uniform.slot.x != slot as f32
+                && let Some(mut existing) = masks.get_mut(&mask)
+            {
+                existing.uniform.slot.x = slot as f32;
+            }
             let pair = (key, part.ptr_id());
             seen.insert(pair);
             let silhouette = renderer.silhouettes.entry(pair).or_insert_with(|| {
@@ -231,7 +290,7 @@ pub fn render_highlights(
                         HighlightVisual,
                         Mesh3d(mesh.clone()),
                         MeshMaterial3d(mask.clone()),
-                        *transform,
+                        transform,
                         Visibility::default(),
                         RenderLayers::layer(MASK_LAYER),
                         NotShadowCaster,
@@ -240,14 +299,17 @@ pub fn render_highlights(
                     .id();
                 Silhouette { entity }
             });
-            if let Ok((mut silhouette_mesh, mut silhouette_transform, mut visibility)) = silhouettes.get_mut(silhouette.entity) {
-                if silhouette_mesh.0 != *mesh {
+            if let Ok((mut silhouette_mesh, mut silhouette_transform, mut visibility, mut material)) = silhouettes.get_mut(silhouette.entity) {
+                if material.0 != mask {
+                    material.0 = mask.clone();
+                }
+                if silhouette_mesh.0 != mesh {
                     silhouette_mesh.0 = mesh.clone();
                 }
-                if *silhouette_transform != *transform {
-                    *silhouette_transform = *transform;
+                if *silhouette_transform != transform {
+                    *silhouette_transform = transform;
                 }
-                let desired = if *shown { Visibility::Inherited } else { Visibility::Hidden };
+                let desired = if shown { Visibility::Inherited } else { Visibility::Hidden };
                 if *visibility != desired {
                     *visibility = desired;
                 }
@@ -277,6 +339,7 @@ pub fn render_highlights(
     }
     let size = camera.physical_target_size().unwrap_or(UVec2::new(1, 1)).max(UVec2::ONE);
     uniform.settings.x = (size.y as f32 / 540.0).clamp(1.5, 6.0);
+    uniform.viewport = viewport_rect(camera, size);
     if renderer.pass.is_none() {
         if !active {
             return;
@@ -286,7 +349,7 @@ pub fn render_highlights(
         let camera = commands
             .spawn((
                 Camera3d::default(),
-                Camera { order: -30, clear_color: ClearColorConfig::Custom(Color::NONE), viewport: camera.viewport.clone(), ..default() },
+                Camera { order: -30, clear_color: ClearColorConfig::Custom(Color::NONE), output_mode: super::mask_output(), viewport: camera.viewport.clone(), ..default() },
                 RenderTarget::Image(ImageRenderTarget { handle: image.clone(), scale_factor: 1.0 }),
                 Hdr,
                 Tonemapping::None,
@@ -341,6 +404,32 @@ pub fn render_highlights(
         material.uniform = uniform;
         if material.mask != pass.image {
             material.mask = pass.image.clone();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::camera::Viewport;
+
+    use super::*;
+
+    #[test]
+    fn composite_viewport_matches_the_camera() {
+        let full = Camera::default();
+        assert_eq!(viewport_rect(&full, UVec2::new(1280, 720)), Vec4::new(0.0, 0.0, 1280.0, 720.0));
+        let studio = Camera { viewport: Some(Viewport { physical_position: UVec2::new(300, 80), physical_size: UVec2::new(977, 608), ..default() }), ..default() };
+        assert_eq!(viewport_rect(&studio, UVec2::new(1920, 1080)), Vec4::new(300.0, 80.0, 977.0, 608.0));
+    }
+
+    #[test]
+    fn mask_cameras_never_clear_to_the_sky_colour() {
+        match crate::render::mask_output() {
+            bevy::camera::CameraOutputMode::Write { blend_state, clear_color } => {
+                assert!(blend_state.is_none());
+                assert!(matches!(clear_color, ClearColorConfig::Custom(color) if color == Color::NONE), "the area outside the viewport must decode as no slot");
+            }
+            bevy::camera::CameraOutputMode::Skip => panic!("mask cameras write their image"),
         }
     }
 }

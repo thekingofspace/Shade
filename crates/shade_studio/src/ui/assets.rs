@@ -2,18 +2,23 @@ use bevy_egui::egui;
 
 use shade_core::instance::AssetFilter;
 
-use super::Action;
+use super::{Action, CodeTemplate};
 use super::icons::{self, Icon};
 use crate::state::{AssetNode, StudioState};
 
 struct Picker<'a> {
     filter: AssetFilter,
     root: &'a std::path::Path,
+    prefix: Option<String>,
 }
 
 impl Picker<'_> {
     fn relative(&self, path: &std::path::Path) -> String {
-        path.strip_prefix(self.root).unwrap_or(path).to_string_lossy().replace('\\', "/")
+        let relative = path.strip_prefix(self.root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        match &self.prefix {
+            Some(prefix) => format!("{prefix}/{relative}"),
+            None => relative,
+        }
     }
 
     fn accepts(&self, name: &str) -> bool {
@@ -40,7 +45,7 @@ pub fn asset_browser(ui: &mut egui::Ui, state: &StudioState, actions: &mut Vec<A
             ui.visuals().warn_fg_color,
             format!("Picking {property} for {}: click a {} asset (Esc to cancel)", instance.name(), filter.name().to_lowercase()),
         );
-        Picker { filter: *filter, root: &assets_root }
+        Picker { filter: *filter, root: &assets_root, prefix: None }
     });
     ui.separator();
     egui::ScrollArea::vertical().id_salt("asset_scroll").auto_shrink([false, false]).show(ui, |ui| {
@@ -77,20 +82,39 @@ pub fn asset_browser(ui: &mut egui::Ui, state: &StudioState, actions: &mut Vec<A
                 ui.close();
             }
             if ui.button("New Code Shader").clicked() {
-                actions.push(Action::NewCodeShader(assets_root.join("shaders"), false));
+                actions.push(Action::NewCodeShader(assets_root.join("shaders"), CodeTemplate::Surface));
                 ui.close();
             }
             if ui.button("New Medium Shader").clicked() {
-                actions.push(Action::NewCodeShader(assets_root.join("shaders"), true));
+                actions.push(Action::NewCodeShader(assets_root.join("shaders"), CodeTemplate::Medium));
+                ui.close();
+            }
+            if ui.button("New Post Shader").clicked() {
+                actions.push(Action::NewCodeShader(assets_root.join("shaders"), CodeTemplate::Post));
                 ui.close();
             }
             if ui.button("New Sound Graph").clicked() {
                 actions.push(Action::NewSoundGraph(assets_root.join("sounds")));
                 ui.close();
             }
+            terrain_graph_menu(ui, &assets_root.join("terrain"), actions);
             ui.separator();
             data_file_buttons(ui, &assets_root, actions);
         });
+        if !state.assets.extension_assets.is_empty() {
+            egui::CollapsingHeader::new("📁 Extension Assets").default_open(false).open(picker.as_ref().map(|_| true)).show(ui, |ui| {
+                ui.weak("Read-only: each extension's assets/ folder, used as extensions/<crate>/...");
+                for (name, node) in &state.assets.extension_assets {
+                    let prefix = format!("{}/{name}", shade_core::project::EXTENSIONS_DIR);
+                    let crate_picker = picker.as_ref().map(|picker| Picker { filter: picker.filter, root: &node.path, prefix: Some(prefix.clone()) });
+                    let force_open = crate_picker.as_ref().filter(|picker| picker.contains_match(node)).map(|_| true);
+                    egui::CollapsingHeader::new(format!("📁 {prefix}"))
+                        .id_salt(("extension_assets", name))
+                        .open(force_open)
+                        .show(ui, |ui| read_only(ui, node, &node.path, &prefix, crate_picker.as_ref(), actions));
+                }
+            });
+        }
         egui::CollapsingHeader::new("📜 Scripts").default_open(true).show(ui, |ui| {
             directory(ui, &state.assets.scripts, &assets_root, None, false, actions);
         });
@@ -115,6 +139,39 @@ pub fn asset_browser(ui: &mut egui::Ui, state: &StudioState, actions: &mut Vec<A
             }
         });
     });
+}
+
+fn read_only(ui: &mut egui::Ui, node: &AssetNode, root: &std::path::Path, prefix: &str, picker: Option<&Picker>, actions: &mut Vec<Action>) {
+    if node.children.is_empty() {
+        ui.weak("Empty");
+    }
+    for child in &node.children {
+        if child.is_dir {
+            let force_open = picker.filter(|picker| picker.contains_match(child)).map(|_| true);
+            egui::CollapsingHeader::new(format!("📁 {}", child.name))
+                .id_salt(&child.path)
+                .open(force_open)
+                .show(ui, |ui| read_only(ui, child, root, prefix, picker, actions));
+        } else if let Some(picker) = picker {
+            pickable_file(ui, child, picker, actions);
+        } else {
+            let relative = format!("{prefix}/{}", child.path.strip_prefix(root).unwrap_or(&child.path).to_string_lossy().replace('\\', "/"));
+            let response = icon_row(ui, file_icon(&child.name), child.name.clone(), true).on_hover_text(format!("{relative} (read-only)"));
+            if response.double_clicked() {
+                actions.push(Action::OpenPath(child.path.clone()));
+            }
+            response.context_menu(|ui| {
+                if ui.button("Copy Asset Path").clicked() {
+                    ui.ctx().copy_text(relative.clone());
+                    ui.close();
+                }
+                if ui.button("Open").clicked() {
+                    actions.push(Action::OpenPath(child.path.clone()));
+                    ui.close();
+                }
+            });
+        }
+    }
 }
 
 fn data_file_buttons(ui: &mut egui::Ui, folder: &std::path::Path, actions: &mut Vec<Action>) {
@@ -249,17 +306,22 @@ fn directory(ui: &mut egui::Ui, node: &AssetNode, root: &std::path::Path, picker
                     ui.close();
                 }
                 if ui.button("New Code Shader").clicked() {
-                    actions.push(Action::NewCodeShader(child.path.clone(), false));
+                    actions.push(Action::NewCodeShader(child.path.clone(), CodeTemplate::Surface));
                     ui.close();
                 }
                 if ui.button("New Medium Shader").clicked() {
-                    actions.push(Action::NewCodeShader(child.path.clone(), true));
+                    actions.push(Action::NewCodeShader(child.path.clone(), CodeTemplate::Medium));
+                    ui.close();
+                }
+                if ui.button("New Post Shader").clicked() {
+                    actions.push(Action::NewCodeShader(child.path.clone(), CodeTemplate::Post));
                     ui.close();
                 }
                 if ui.button("New Sound Graph").clicked() {
                     actions.push(Action::NewSoundGraph(child.path.clone()));
                     ui.close();
                 }
+                terrain_graph_menu(ui, &child.path, actions);
                 if deletable {
                     ui.separator();
                     data_file_buttons(ui, &child.path, actions);
@@ -277,6 +339,7 @@ fn directory(ui: &mut egui::Ui, node: &AssetNode, root: &std::path::Path, picker
         } else {
             let shader = child.name.ends_with(".shad");
             let sound_graph = child.name.ends_with(&format!(".{}", shade_core::sound::graph::SOUND_GRAPH_EXTENSION));
+            let terrain_graph = child.name.ends_with(&format!(".{}", shade_core::voxel::terrain::TERRAIN_GRAPH_EXTENSION));
             let model = shade_core::mesh::is_model_path(&child.name);
             let animation = child.name.ends_with(&format!(".{}", shade_core::animation::ANIMATION_EXTENSION));
             let open = || {
@@ -284,6 +347,8 @@ fn directory(ui: &mut egui::Ui, node: &AssetNode, root: &std::path::Path, picker
                     Action::OpenShader(child.path.clone())
                 } else if sound_graph {
                     Action::OpenSoundGraph(child.path.clone())
+                } else if terrain_graph {
+                    Action::OpenTerrainGraph(child.path.clone())
                 } else if animation {
                     Action::OpenAnimationEditor(Some(child.path.clone()))
                 } else if model {
@@ -297,7 +362,7 @@ fn directory(ui: &mut egui::Ui, node: &AssetNode, root: &std::path::Path, picker
                 actions.push(open());
             }
             response.context_menu(|ui| {
-                if ui.button(if shader || sound_graph { "Edit Graph" } else if animation { "Edit Animation" } else { "Open" }).clicked() {
+                if ui.button(if shader || sound_graph || terrain_graph { "Edit Graph" } else if animation { "Edit Animation" } else { "Open" }).clicked() {
                     actions.push(open());
                     ui.close();
                 }
@@ -355,6 +420,17 @@ fn directory(ui: &mut egui::Ui, node: &AssetNode, root: &std::path::Path, picker
     }
 }
 
+fn terrain_graph_menu(ui: &mut egui::Ui, folder: &std::path::Path, actions: &mut Vec<Action>) {
+    ui.menu_button("New Terrain Graph", |ui| {
+        for (name, description) in shade_core::voxel::terrain::templates::TEMPLATES {
+            if ui.button(*name).on_hover_text(*description).clicked() {
+                actions.push(Action::NewTerrainGraph(folder.to_path_buf(), name.to_string()));
+                ui.close();
+            }
+        }
+    });
+}
+
 fn file_icon(name: &str) -> Icon {
     let extension = name.rsplit_once('.').map(|(_, extension)| extension.to_ascii_lowercase()).unwrap_or_default();
     match extension.as_str() {
@@ -364,10 +440,12 @@ fn file_icon(name: &str) -> Icon {
         "trait" => Icon::Tag,
         "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tga" | "gif" | "hdr" | "exr" => Icon::Image,
         "wav" | "ogg" | "mp3" | "flac" => Icon::Speaker,
+        "webm" | "mkv" => Icon::GuiVideo,
         "glb" | "gltf" | "obj" | "fbx" => Icon::ModelFile,
         "shad" | "shadnode" | "shadcode" => Icon::Shadable,
         "shadanim" => Icon::Animation,
         "shadsg" => Icon::Wire,
+        "shadterrain" => Icon::Terrain,
         _ => Icon::File,
     }
 }

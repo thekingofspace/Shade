@@ -344,6 +344,28 @@ impl OutputSink {
         buffer.revision += 1;
     }
 
+    pub fn restore(&self, entries: Vec<OutputEntry>) {
+        let mut buffer = self.buffer.lock();
+        let earlier = std::mem::take(&mut buffer.entries);
+        buffer.bytes = 0;
+        buffer.next_id = 0;
+        for mut entry in entries {
+            let weight = entry.weight();
+            buffer.next_id += 1;
+            entry.id = buffer.next_id;
+            buffer.entries.push_back((entry, weight));
+            buffer.bytes += weight;
+        }
+        for (mut entry, weight) in earlier {
+            buffer.next_id += 1;
+            entry.id = buffer.next_id;
+            buffer.bytes += weight;
+            buffer.entries.push_back((entry, weight));
+        }
+        buffer.trim();
+        buffer.revision += 1;
+    }
+
     pub fn info(&self, message: impl Into<String>) {
         self.push(OutputLevel::Info, message);
     }
@@ -409,6 +431,11 @@ mod tests {
             sink.info(format!("{index:04} {}", "x".repeat(200)));
         }
         let entries = sink.snapshot();
+        let restored = OutputSink::new();
+        restored.info("logged at startup");
+        restored.restore(entries[..2].to_vec());
+        let messages: Vec<String> = restored.snapshot().into_iter().map(|entry| entry.message).collect();
+        assert_eq!(messages, [entries[0].message.clone(), entries[1].message.clone(), String::from("logged at startup")], "restored lines go before newer ones");
         assert!(sink.buffered_bytes() <= 20_000);
         assert!(entries.len() < 100 && !entries.is_empty());
         assert!(entries.last().unwrap().message.starts_with("0999"), "the newest entries are kept");

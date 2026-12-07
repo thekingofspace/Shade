@@ -446,11 +446,13 @@ pub struct ModelState {
     pub world_pivot: Option<CFrame>,
     pub scale: f32,
     pub nanite: Option<Box<super::nanite::NaniteGroupState>>,
+    pub overlap: Option<Box<super::overlap::OverlapBoxState>>,
+    pub layer: Option<Box<super::overlap::LayerState>>,
 }
 
 impl Default for ModelState {
     fn default() -> Self {
-        Self { primary_part: WeakInstance::new(), world_pivot: None, scale: 1.0, nanite: None }
+        Self { primary_part: WeakInstance::new(), world_pivot: None, scale: 1.0, nanite: None, overlap: None, layer: None }
     }
 }
 
@@ -462,12 +464,22 @@ impl TrackedState for ModelState {
         }
         if before.world_pivot != after.world_pivot {
             changed.push("WorldPivot");
+            if after.layer.is_some() {
+                changed.push("CFrame");
+                changed.push("Position");
+            }
         }
         if before.scale != after.scale {
             changed.push("Scale");
         }
         if let (Some(before), Some(after)) = (&before.nanite, &after.nanite) {
             changed.extend(<super::nanite::NaniteGroupState as TrackedState>::changed_properties(before, after));
+        }
+        if let (Some(before), Some(after)) = (&before.overlap, &after.overlap) {
+            changed.extend(<super::overlap::OverlapBoxState as TrackedState>::changed_properties(before, after));
+        }
+        if let (Some(before), Some(after)) = (&before.layer, &after.layer) {
+            changed.extend(<super::overlap::LayerState as TrackedState>::changed_properties(before, after));
         }
         changed
     }
@@ -649,8 +661,32 @@ pub struct MaterialState {
     pub emissive_map: String,
     pub shader: String,
     pub repeat: f32,
+    pub color_mode: crate::enums::MaterialColorMode,
+    pub mapping: crate::enums::TextureMapping,
+    pub pattern: crate::enums::MaterialPattern,
+    pub random_offset: bool,
+    pub random_rotation: bool,
+    pub transmission: f32,
+    pub ior: f32,
+    pub thickness: f32,
+    pub attenuation_color: Color3,
+    pub attenuation_distance: f32,
+    pub glow: f32,
     pub parameters: crate::shading::parameters::ShaderParameters,
     pub textures: crate::shading::parameters::ShaderTextures,
+}
+
+pub const EMISSIVE_KNEE: f32 = 250.0;
+
+pub fn emissive_luminance(strength: f32) -> f32 {
+    let strength = strength.max(0.0);
+    strength * EMISSIVE_KNEE / (EMISSIVE_KNEE + strength)
+}
+
+impl MaterialState {
+    pub fn emits(&self) -> bool {
+        self.emissive_strength > 0.0 && (self.emissive.r > 0.0 || self.emissive.g > 0.0 || self.emissive.b > 0.0)
+    }
 }
 
 impl Default for MaterialState {
@@ -671,6 +707,17 @@ impl Default for MaterialState {
             emissive_map: String::new(),
             shader: String::new(),
             repeat: 1.0,
+            color_mode: crate::enums::MaterialColorMode::Multiply,
+            mapping: crate::enums::TextureMapping::Tiled,
+            pattern: crate::enums::MaterialPattern::Regular,
+            random_offset: true,
+            random_rotation: false,
+            transmission: 0.0,
+            ior: 1.5,
+            thickness: 0.5,
+            attenuation_color: Color3::WHITE,
+            attenuation_distance: 0.0,
+            glow: 0.0,
             parameters: Default::default(),
             textures: Default::default(),
         }
@@ -693,7 +740,18 @@ impl TrackedState for MaterialState {
             && before.occlusion_map == after.occlusion_map
             && before.emissive_map == after.emissive_map
             && before.shader == after.shader
-            && before.repeat == after.repeat;
+            && before.repeat == after.repeat
+            && before.color_mode == after.color_mode
+            && before.mapping == after.mapping
+            && before.pattern == after.pattern
+            && before.random_offset == after.random_offset
+            && before.random_rotation == after.random_rotation
+            && before.transmission == after.transmission
+            && before.ior == after.ior
+            && before.thickness == after.thickness
+            && before.attenuation_color == after.attenuation_color
+            && before.attenuation_distance == after.attenuation_distance
+            && before.glow == after.glow;
         if same { Vec::new() } else { vec!["Appearance"] }
     }
 }
@@ -745,17 +803,28 @@ pub static MATERIAL: ClassDescriptor = ClassDescriptor {
     meta: ClassMeta::new("🎨").creatable("Rendering"),
     properties: &[
         material_color!("Color", color),
+        super::props::enum_property!(MaterialState, "ColorMode", "Surface", color_mode, crate::enums::MaterialColorMode, crate::enums::MATERIAL_COLOR_MODE),
         material_number!("Roughness", roughness, "Surface", 0.0, 1.0),
         material_number!("Metalness", metalness, "Surface", 0.0, 1.0),
         material_color!("Emissive", emissive),
         material_number!("EmissiveStrength", emissive_strength, "Surface", 0.0, 1000.0),
+        material_number!("Glow", glow, "Surface", 0.0, 10.0),
+        material_number!("Transmission", transmission, "Transmission", 0.0, 1.0),
+        material_number!("IOR", ior, "Transmission", 1.0, 3.0),
+        material_number!("Thickness", thickness, "Transmission", 0.0, 100.0),
+        super::props::color_property!(MaterialState, "AttenuationColor", "Transmission", attenuation_color),
+        material_number!("AttenuationDistance", attenuation_distance, "Transmission", 0.0, 10000.0),
         material_map!("ColorMap", color_map),
         material_map!("NormalMap", normal_map),
         material_map!("RoughnessMap", roughness_map),
         material_map!("MetalnessMap", metalness_map),
         material_map!("HeightMap", height_map),
         material_number!("HeightScale", height_scale, "Maps", 0.0, 1.0),
+        super::props::enum_property!(MaterialState, "Mapping", "Maps", mapping, crate::enums::TextureMapping, crate::enums::TEXTURE_MAPPING),
         material_number!("Repeat", repeat, "Maps", 0.01, 1000.0),
+        super::props::enum_property!(MaterialState, "Pattern", "Maps", pattern, crate::enums::MaterialPattern, crate::enums::MATERIAL_PATTERN),
+        super::props::bool_property!(MaterialState, "RandomOffset", "Maps", random_offset),
+        super::props::bool_property!(MaterialState, "RandomRotation", "Maps", random_rotation),
         material_map!("OcclusionMap", occlusion_map),
         material_map!("EmissiveMap", emissive_map),
         super::props::asset_property!(MaterialState, "Shader", "Shader", shader, Shader),
@@ -976,6 +1045,9 @@ impl Model {
     }
 
     pub fn pivot(&self) -> CFrame {
+        if let Some(region) = super::overlap::layer_region(self.instance()) {
+            return region;
+        }
         if let Some(primary) = self.primary_part() {
             return primary.pivot();
         }
@@ -990,7 +1062,12 @@ impl Model {
     }
 
     pub fn pivot_to(&self, target: CFrame) {
+        if super::overlap::is_layer(self.instance()) {
+            self.set_world_pivot(target);
+            return;
+        }
         let delta = target * self.pivot().inverse();
+        super::overlap::move_regions(self.instance(), delta);
         for part in self.top_level_parts() {
             part.set_cframe(delta * part.cframe());
         }
@@ -1006,9 +1083,19 @@ impl Model {
     pub fn scale_to(&self, scale: f32) {
         let scale = scale.max(0.001);
         let factor = scale / self.scale().max(0.001);
+        if super::overlap::is_layer(self.instance()) {
+            self.update_state(|state: &mut ModelState| {
+                if let Some(layer) = state.layer.as_mut() {
+                    layer.size = layer.size * factor;
+                }
+                state.scale = scale;
+            });
+            return;
+        }
         if (factor - 1.0).abs() > 1e-6 {
             let pivot = self.pivot();
             let origin = pivot.position;
+            super::overlap::scale_regions(self.instance(), origin, factor);
             for part in self.parts() {
                 part.update(|state| {
                     let offset = state.cframe.position - origin;

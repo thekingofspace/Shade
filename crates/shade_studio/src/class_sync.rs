@@ -118,9 +118,10 @@ fn remove_deleted(context: &mut StudioContext, deleted: &[(String, String)]) {
             continue;
         }
         context.state.remember_script_tree(instance);
+        let index = instance.child_index();
         if instance.set_parent(None).is_ok() {
             context.state.detach_script_files(instance);
-            edits.push(crate::history::Edit::Parent { instance: instance.clone(), from: parent, to: None });
+            edits.push(crate::history::Edit::parent(instance, parent, index));
         }
     }
     for (name, path) in deleted {

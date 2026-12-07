@@ -17,12 +17,12 @@ pub fn default_fills() -> String {
         "scriptGlobal": "script",
         "globals": ["workspace"],
         "moduleClasses": ["ModuleScript"],
-        "serverScriptClasses": [],
+        "serverScriptClasses": ["ServerScript", "SpawnableScript"],
         "clientScriptClasses": [],
         "runnableScriptClasses": ["Script"],
         "serverContainers": ["ServerScriptService"],
         "clientContainers": ["GameScriptService"],
-        "commonServices": ["Workspace", "GameModuleService", "RunService", "UserInputService", "NetworkingService", "AssetService", "MemoryService"],
+        "commonServices": ["Workspace", "GameModuleService", "RunService", "UserInputService", "ConnectionService", "NetworkingService", "AssetService", "MemoryService"],
         "types": {},
     });
     serde_json::to_string_pretty(&fills).unwrap_or_default()

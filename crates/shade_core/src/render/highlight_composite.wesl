@@ -9,6 +9,7 @@ struct HighlightComposite {
     outline: array<vec4<f32>, 32>,
     flags: array<vec4<f32>, 32>,
     settings: vec4<f32>,
+    viewport: vec4<f32>,
 };
 
 struct FullscreenVertex {
@@ -37,7 +38,9 @@ fn scene_distance(pixel: vec2<i32>) -> f32 {
 }
 
 fn visible_slot(pixel: vec2<i32>, size: vec2<i32>) -> i32 {
-    if (any(pixel < vec2<i32>(0)) || any(pixel >= size)) {
+    let low = max(vec2<i32>(composite.viewport.xy), vec2<i32>(0));
+    let high = min(vec2<i32>(composite.viewport.xy + composite.viewport.zw), size);
+    if (any(pixel < low) || any(pixel >= high)) {
         return -1;
     }
     let value = textureLoad(mask_texture, pixel, 0);

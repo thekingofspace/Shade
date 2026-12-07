@@ -181,7 +181,7 @@ A reference to a file in `assets/`, returned by `GetAsset`. Assign it to asset p
 | --- | --- | --- |
 | Path | string | The path inside `assets/`, including any `#MeshName` part. |
 | Name | string | The file name without its extension, or the mesh name for a `#MeshName` reference. |
-| Kind | string | `"Image"`, `"Mesh"`, `"Shader"` or `"Any"`, decided from the extension. Images are `png`, `jpg`, `jpeg`, `webp`, `bmp`, `tga`, `gif`, `hdr` and `exr`. Meshes are `fbx`. Shaders are `shad` and `shadcode`. Everything else is `"Any"`. |
+| Kind | string | `"Image"`, `"Mesh"`, `"Shader"`, `"Video"` or `"Any"`, decided from the extension. Images are `png`, `jpg`, `jpeg`, `webp`, `bmp`, `tga`, `gif`, `hdr` and `exr`. Meshes are `fbx`. Shaders are `shad` and `shadcode`. Videos are `webm` and `mkv`. Everything else is `"Any"`. |
 
 ```lua
 local AssetService = game:GetService("AssetService")
@@ -196,7 +196,7 @@ Raw asset data held in the store.
 | Name | Type | Description |
 | --- | --- | --- |
 | Id | string | The asset's id. For files, its path inside `assets/`. |
-| Kind | string | `"Image"`, `"Audio"`, `"Model"`, `"Mesh"`, `"Text"` or `"Binary"`. |
+| Kind | string | `"Image"`, `"Audio"`, `"Model"`, `"Mesh"`, `"Text"`, `"Video"` or `"Binary"`. |
 | Size | number | Size of the data in bytes. |
 | Source | string | Where it came from: `"File:<path>"`, `"Script"`, `"Network"` or `"External:<provider>"`. |
 

@@ -1,0 +1,9 @@
+[package]
+name = "shade_net"
+version.workspace = true
+edition.workspace = true
+description = "The Shade connection protocol (ConnectionService): value and packet encoding, framing, and a tokio client and server, without Bevy or Luau."
+
+[dependencies]
+tokio.workspace = true
+parking_lot.workspace = true

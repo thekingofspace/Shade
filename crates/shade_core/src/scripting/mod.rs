@@ -2,6 +2,7 @@ pub mod alloc_api;
 mod alloc_raw;
 pub mod animation_api;
 pub mod asset_api;
+pub mod connection_api;
 pub mod convert;
 pub mod datatypes_api;
 pub mod enum_api;
@@ -27,19 +28,27 @@ pub mod physics_api;
 pub mod popup_api;
 pub mod preload_api;
 pub mod nanite_api;
+pub mod overlap_api;
 pub mod print_api;
 pub mod messaging_api;
+pub mod message;
 pub mod parallel;
+pub mod threads;
 pub mod shader_api;
 pub mod sound_api;
+pub mod video_api;
 pub mod udim_api;
 pub mod sequence_api;
 pub mod task_api;
+pub mod trail_api;
 pub mod vector2_api;
 pub mod world_api;
+pub mod light_effects_api;
+pub mod terrain_api;
 pub mod voxel_api;
 pub mod editable_api;
 pub mod heap_api;
+pub mod http_api;
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -88,6 +97,7 @@ pub struct RuntimeShared {
     pub scenes: SceneDirector,
     pub role: NetworkRole,
     pub network: Option<Arc<network_api::NetworkState>>,
+    pub connections: Option<Arc<connection_api::ConnectionRuntime>>,
     pub environment: Option<Environment>,
     pub is_studio: bool,
     pub loading: bool,
@@ -125,6 +135,9 @@ pub struct RuntimeShared {
     chunks: Mutex<HashMap<String, Chunk>>,
     asset_folder: std::sync::OnceLock<crate::vfs::Vfs>,
     pub(crate) classes: class_api::ClassRuntime,
+    pub(crate) threads: Option<Arc<threads::ThreadHost>>,
+    pub(crate) worker: Option<Arc<threads::WorkerLink>>,
+    dead_scripts: Arc<Mutex<Vec<usize>>>,
 }
 
 #[derive(Default)]
@@ -175,10 +188,9 @@ impl RuntimeShared {
                 let data = lua.create_table()?;
                 self.script_data.raw_set(key, &data)?;
                 self.script_owners.lock().push((script.ptr_id(), script.downgrade()));
-                let table = self.script_data.clone();
-                script.signals().destroying.bind_native_once(move |_| {
-                    let _ = table.raw_set(key, Value::Nil);
-                });
+                let dead = self.dead_scripts.clone();
+                let id = script.ptr_id();
+                script.signals().destroying.bind_native_once(move |_| dead.lock().push(id));
                 data
             }
         };
@@ -234,6 +246,25 @@ impl RuntimeShared {
         }
     }
 
+    fn clear_dead_scripts(&self) {
+        let dead: Vec<usize> = std::mem::take(&mut *self.dead_scripts.lock());
+        for key in dead {
+            let _ = self.script_data.raw_set(mlua::LightUserData(key as *mut std::ffi::c_void), Value::Nil);
+        }
+    }
+
+    pub fn is_server_thread(&self) -> bool {
+        self.worker.is_some()
+    }
+
+    pub fn thread_host(&self) -> Option<&Arc<threads::ThreadHost>> {
+        self.threads.as_ref()
+    }
+
+    fn owns_threads(&self) -> Option<&Arc<threads::ThreadHost>> {
+        self.threads.as_ref().filter(|_| self.worker.is_none())
+    }
+
     fn prune_script_data(&self) {
         let dead: Vec<usize> = {
             let mut owners = self.script_owners.lock();
@@ -261,6 +292,8 @@ pub struct RuntimeConfig {
     pub environment: Option<Environment>,
     pub loading: bool,
     pub behaviours: bool,
+    pub threads: bool,
+    pub(crate) worker: Option<(Arc<threads::ThreadHost>, Arc<threads::WorkerLink>)>,
 }
 
 impl RuntimeConfig {
@@ -276,7 +309,14 @@ impl RuntimeConfig {
             environment: None,
             loading: false,
             behaviours: true,
+            threads: false,
+            worker: None,
         }
+    }
+
+    pub fn with_threads(mut self, threads: bool) -> Self {
+        self.threads = threads;
+        self
     }
 
     pub fn without_behaviours(mut self) -> Self {
@@ -546,9 +586,16 @@ impl ScriptRuntime {
         let classes = class_api::ClassRuntime::new(&lua)?;
 
         let networking = game.cast::<DataModel>().and_then(|game| game.networking());
-        if let Some(networking) = &networking {
+        if let Some(networking) = &networking
+            && config.worker.is_none()
+        {
             networking.attach_connection(config.connection.clone());
         }
+        let (threads, worker) = match config.worker.take() {
+            Some((host, link)) => (Some(host), Some(link)),
+            None if config.threads && config.role == NetworkRole::Server && !config.loading => (Some(threads::ThreadHost::new(game.clone(), &config, config.output.clone())), None),
+            None => (None, None),
+        };
         let shared = Arc::new(RuntimeShared {
             scheduler,
             game: game.clone(),
@@ -560,6 +607,12 @@ impl ScriptRuntime {
                 .connection
                 .clone()
                 .map(|connection| Arc::new(network_api::NetworkState::new(config.role, connection, networking.clone()))),
+            connections: Some(Arc::new(connection_api::ConnectionRuntime::new(
+                config.role,
+                config.connection.clone(),
+                config.is_studio,
+                game.clone(),
+            ))),
             environment: config.environment.clone(),
             is_studio: config.is_studio,
             loading: config.loading,
@@ -597,6 +650,9 @@ impl ScriptRuntime {
             chunks: Mutex::new(HashMap::new()),
             asset_folder: std::sync::OnceLock::new(),
             classes,
+            threads,
+            worker,
+            dead_scripts: Arc::new(Mutex::new(Vec::new())),
         });
         lua.set_app_data(shared.clone());
 
@@ -699,6 +755,9 @@ impl ScriptRuntime {
             NetworkRole::Server => "ServerScriptService",
         };
         self.start_in(service_name);
+        if let Some(host) = self.shared.owns_threads() {
+            host.maintain();
+        }
     }
 
     pub fn start_in(&self, service_name: &str) {
@@ -896,11 +955,18 @@ impl ScriptRuntime {
     }
 
     pub fn step(&self) {
+        self.shared.clear_dead_scripts();
         self.shared.classes.sync(&self.lua, &self.shared);
         crate::memory::maintain();
+        if let Some(host) = self.shared.owns_threads() {
+            host.maintain();
+        }
         self.collect_garbage();
         if let Some(network) = &self.shared.network {
             network.pump(&self.lua);
+        }
+        if let Some(connections) = &self.shared.connections {
+            connections.pump(&self.lua);
         }
         for asset in self.shared.asset_events.try_iter() {
             if self.shared.asset_added.has_bindings()
@@ -989,10 +1055,22 @@ impl ScriptRuntime {
     }
 
     pub fn has_close_handlers(&self) -> bool {
-        !self.shared.close_handlers.lock().is_empty()
+        !self.shared.close_handlers.lock().is_empty() || self.shared.owns_threads().is_some_and(|host| host.has_close_handlers())
     }
 
     pub fn close(&self, timeout: std::time::Duration) {
+        let deadline = std::time::Instant::now() + timeout;
+        let host = self.shared.owns_threads().cloned();
+        if let Some(host) = &host {
+            host.request_close(timeout);
+        }
+        self.run_close_handlers(deadline);
+        if let Some(host) = &host {
+            host.wait_closed(deadline);
+        }
+    }
+
+    fn run_close_handlers(&self, deadline: std::time::Instant) {
         let handlers: Vec<Function> = std::mem::take(&mut *self.shared.close_handlers.lock());
         if handlers.is_empty() {
             return;
@@ -1001,7 +1079,6 @@ impl ScriptRuntime {
             .into_iter()
             .filter_map(|handler| self.shared.scheduler.spawn(&self.lua, Target::Function(handler), ResumeArgs::None).ok())
             .collect();
-        let deadline = std::time::Instant::now() + timeout;
         while threads.iter().any(Thread::is_resumable) && std::time::Instant::now() < deadline {
             self.step();
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -1025,7 +1102,13 @@ impl ScriptRuntime {
 
 impl Drop for ScriptRuntime {
     fn drop(&mut self) {
+        if let Some(host) = self.shared.owns_threads() {
+            host.shutdown();
+        }
         self.persist_memory();
+        if let Some(connections) = &self.shared.connections {
+            connections.close_all("The script runtime stopped");
+        }
         self.shared.scheduler.close();
         if self.shared.behaviours {
             behaviour::watch(&self.shared.game, false);

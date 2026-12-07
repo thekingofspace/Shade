@@ -49,7 +49,8 @@ pub fn start(context: &mut StudioContext) {
             .with_role(NetworkRole::Server)
             .with_network(Some(hub.clone()))
             .with_environment(Some(context.state.environment.clone()))
-            .in_studio(true);
+            .in_studio(true)
+            .with_threads(true);
         match ScriptRuntime::new(server_game, config) {
             Ok(runtime) => {
                 runtime.start();

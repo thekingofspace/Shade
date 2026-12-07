@@ -26,8 +26,8 @@ Use the **View** menu to show or hide the Assets, Explorer, Properties and Outpu
 | Edit | Undo, Redo, Rename, Duplicate, Delete |
 | View | Asset Browser, Explorer, Properties, Output |
 | Insert | The insert menu (see [Inserting objects](#inserting-objects)) |
-| Project | New Extension…, Open Extensions Folder, Open Build Folder |
-| Help | About Shade Studio, Check for Updates…, Release Notes (after a check) |
+| Project | New Class…, New Trait…, New Enum…, New Extension…, Reload Extensions (Ctrl+Shift+R), Rebuild and Reload Extensions, Open Extensions Folder, Open Build Folder. See [Reloading extensions](extensions.md#reloading-extensions-in-studio). |
+| Help | About Shade Studio, Support Shade on Patreon, Check for Updates…, Release Notes (after a check) |
 
 ## Ribbon tabs
 
@@ -38,7 +38,7 @@ Use the **View** menu to show or hide the Assets, Explorer, Properties and Outpu
 | Play | Starts a play session (F5). During Play, clicking or dragging in the viewport goes to the game and never selects parts; select through the Explorer instead. |
 | Stop | Stops it (Shift+F5). |
 | Save | Saves the scene, Shared, Server and FileStorage (Ctrl+S). |
-| Compile | Builds for the platforms chosen in Settings > Compile. |
+| Compile | Builds for the platforms chosen in Settings > Compile and opens the [Compile window](#compiling). While a compile runs the button reads **Building…** and shows the window again. |
 | Compile To… | Builds for Windows, Linux, or both, without changing the settings. |
 | Settings | Opens the Settings window. |
 | Select, Move, Scale, Rotate | Modelling tools (Ctrl+1 to Ctrl+4). |
@@ -46,7 +46,18 @@ Use the **View** menu to show or hide the Assets, Explorer, Properties and Outpu
 | Delete | Deletes the selection (Del). |
 | Freecam / Scriptable | Switches the current camera's `CameraType`. |
 
-Compile is disabled during Play and while a compile runs. See [Building games](building.md).
+Compile is disabled during Play. See [Building games](building.md).
+
+### Compiling
+
+**Compile** saves, then opens the Compile window over the viewport. It shows:
+
+- the game name, what is happening now (for example `Linux executables (release) · step 2 of 3`) and the elapsed time;
+- three stages, **Prepare** (the generated build crate and runtime files), **Build** (cargo) and **Package** (scripts, scenes and assets packed into `data.shadepak`, executables and runtime files copied), each marked done as it finishes;
+- a progress bar driven by cargo's own `Building [...] n/m` count, with the crates being compiled below it;
+- the number of errors and warnings, and a list of them. Click a `file:line` link to open it in the editor set in Output > Options. The same messages go to the Output with clickable locations, as before. Warnings are shown for your extension crates only, not for the engine.
+
+**Cancel** stops cargo and every process it started (Linux: cargo runs in its own process group, which gets SIGINT, then SIGKILL after 3 seconds; Windows: `taskkill /T /F`). Builds are written to a hidden `.<Name>.partial` folder next to the output folder and moved into place only when complete, so a cancelled or failed compile leaves the previous build exactly as it was and no half-written folder behind. **Hide** keeps the compile running in the background. When it ends, the window shows the built folders (click one to open it), the error if it failed, **Open Build Folder**, **Compile Again** and **Close**.
 
 ### Modelling
 
@@ -66,7 +77,7 @@ Compile is disabled during Play and while a compile runs. See [Building games](b
 
 ### Plugins and plugin tabs
 
-The **Plugins** tab has **Reload** (unload every plugin and load the plugins folder again) and **Folder** (open `plugins/`). Plugin toolbars appear next to them. A plugin can also add its own ribbon tab, which shows after Plugins. See [Studio plugins](plugins.md).
+The **Plugins** tab has **Reload** (unload every plugin and load the plugins folder again) and **Folder** (open `plugins/`), then an **Extensions** group with **Reload** ([rebuild Studio with the project's extensions and restart into it](extensions.md#reloading-extensions-in-studio)) and **Folder** (open `extensions/`). Plugin toolbars appear next to them. A plugin can also add its own ribbon tab, which shows after Plugins. See [Studio plugins](plugins.md).
 
 ## Viewport
 
@@ -104,11 +115,12 @@ GUI objects can be edited right in the viewport while you are not playing.
 
 - Click a GUI object to select it. Only visible objects can be picked: those with a visible background, a TextLabel with text, an ImageLabel with an image, or a ViewportFrame.
 - Drag the selected object to move it.
-- Drag one of the 8 handles on its edges and corners to resize it. The opposite edge or corner stays in place; Studio adjusts `Position` for the `AnchorPoint`.
+- Drag one of the 8 handles on its edges and corners to resize it. The opposite edge or corner stays in place on screen, also for a rotated object or one inside a rotated parent: the handles follow the rotation, the mouse is measured along the object's own axes, and Studio adjusts `Position` for the `AnchorPoint` and for the rotation, which turns around the object's center.
+- Drag the round arrow handle above the top edge to rotate it around its center. Hold Shift to snap `Rotation` to 15° steps.
 - Hold Ctrl while dragging to move or resize in steps of 8 px.
 - Press the arrow keys to nudge it by 1 px, or 10 px with Shift.
 
-A size or position that only uses scale stays in scale. Otherwise Studio changes the offset. Each drag is one undo step. Objects inside a plugin's PluginGUI cannot be edited this way. See [GUI](api/gui.md).
+A size or position that only uses scale stays in scale. Otherwise Studio changes the offset. Offsets are measured the way layout resolves them: inside the parent's UIPadding and scaled by every UIScale above, so a drag under a UIScale of 2 changes the offset by half the pixels moved. Each drag, resize or rotation is one undo step. Objects inside a plugin's PluginGUI cannot be edited this way. See [GUI](api/gui.md).
 
 ## Explorer
 
@@ -146,6 +158,32 @@ The insert menu opens from **Insert** in the menu bar, from **+** on an Explorer
 - Without a usable parent, a Script goes into GameScriptService, a ModuleScript into GameModuleService, and anything else into Workspace.
 - New parts appear 12 studs in front of the camera.
 - New scripts get a file from a template right away.
+- Inserting does not change the selection and does not expand the parent in the Explorer, so you can insert several objects into the same parent in a row. This holds for the Insert menu, the **+** button, **Insert Object**, inserting a model from the Assets panel and IPC `create`.
+
+### Child order
+
+Children keep the order they have in the saved files: loading a scene, Shared or Server file, saving it again and restarting Studio never reorders anything, and saving a tree you just loaded writes the same bytes (the root keeps its saved UUID too). Undo and redo put an instance back at the position it had, so undoing a delete or a move no longer sends it to the end of its parent.
+
+## Editing project files outside Studio
+
+Studio watches the files of the open trees and applies changes made by other programs (a text editor, a script, `git checkout`) to the edit trees while it is open:
+
+- `scenes/<Scene>.shadescene` of the open scene, `shared.shadeshared` and `server.shadeserver`;
+- the FileStorage models in `assets/*.shademodel`: a changed file updates its model, a new file adds a model to FileStorage, a deleted file removes it.
+
+Every 0.75 seconds a background thread checks the size and modification time of these files. A file is read only after it has stayed the same for one more check, so a burst of writes is applied once. Reading, hashing and parsing happen off the main thread.
+
+Studio's own saves never cause a reload: before it writes a file, Studio remembers a hash of the bytes, and a file whose content matches what Studio wrote is only taken as the new reference.
+
+The change is merged, not reloaded from scratch:
+
+- Studio keeps the last version of each file it saved or loaded and works out what the other program changed relative to it. Only those changes are applied to the open tree, instance by instance, matched by UUID. Instances keep their identity, so the selection, the Explorer's expanded rows and references to them survive.
+- Changes made in Studio that are not saved yet are kept when the file did not touch the same thing. When both sides changed the same property, name or parent, the file wins and the Output gets a warning for each conflict. An instance deleted in Studio but changed in the file stays deleted, with a warning.
+- The whole change is one undo step named `external change to <file>`. Ctrl+Z restores the tree as it was before the file changed.
+- If the tree had no unsaved changes and nothing conflicted, it stays marked as saved, because it now matches the file. Otherwise it is marked as unsaved.
+- Scripts removed by the file have their source files moved to `.shade/trash/`, like deleting them in Studio, and undo brings them back.
+
+If a file can't be parsed, the Output shows the error with a clickable line number and the open tree is left alone; the next valid version is merged as usual. If the scene, Shared or Server file is deleted, Studio keeps the open tree, warns once and writes the file again on the next save. Changes that arrive during Play are held and applied to the edit trees when Play stops; the Output says so once per file.
 
 ## Properties
 
@@ -181,6 +219,7 @@ The **Attributes** section lists the instance's attributes with an editor for ea
 | Scenes | Every scene. The start scene has a star. Double-click to open. Right-click for **Open** and **Set as Start Scene**. **+ New Scene** creates one. |
 | Assets | The `assets/` folder. |
 | Scripts | The `scripts/` folder. |
+| Extension Assets | Each extension's `assets/` folder as `extensions/<crate>/...`, read-only. Shown when an extension has one; see [extension assets](extensions.md#assets). |
 | Extensions | The `extensions/` folder and **+ New Extension**. |
 
 Double-clicking a file in Assets does this:
@@ -314,7 +353,7 @@ fn surface(input: ShadeInput) -> ShadeOutput {
 
 **New Medium Shader** creates `NewMedium.shadcode` with a `medium` function for an [EffectMedium](api/world.md#effectmedium).
 
-Material, Shadable, EffectMedium and PostProcessing use a shader through their `Shader` property. See [Shaders](shaders.md), [Lighting](api/lighting.md) and [World](api/world.md).
+Material, Shadable, EffectMedium, ShaderEffect and PostProcessing use a shader through their `Shader` property. See [Shaders](shaders.md), [Lighting](api/lighting.md) and [World](api/world.md).
 
 A Texture node has **Name** and **Default** fields. A named Texture node is an image parameter: the Properties panel lists it and scripts set it with `SetTexture`. The default image is optional; without one the node samples white and its **HasImage** output is 0 (see [Image parameters](shaders.md#image-parameters)). A Parameter node has a **Type** field that sets the editor the Properties panel uses.
 
@@ -339,8 +378,8 @@ See [Sound](api/sound.md).
 
 | Tab | Contents |
 | --- | --- |
-| Studio | Interface scale (0.75 to 2), dark theme, the engine source folder used to compile games (empty means the source this Studio was built from), **Check for updates on startup** (see [Updates](#updates)), Reset panel layout. |
-| Project | Project name, game name (used for the executable), version, the start scene and the scene list. **Apply** saves them to `project.shade`. |
+| Studio | Interface scale (0.75 to 2), dark theme, the engine source folder used to compile games (empty means the source this Studio was built from), **Check for updates on startup** (see [Updates](#updates)), **Reload extensions when their source changes** (off by default; see [Reloading extensions](extensions.md#reloading-extensions-in-studio)), Reset panel layout. |
+| Project | Project name, game name (used for the executable), author, version, icon, **Splash screen** (the "Made with Shade" splash in compiled games, see [Splash screen](building.md#splash-screen)), the start scene and the scene list. **Apply** saves them to `project.shade`. |
 | Compile | Platforms, optimized release build, also build the server, ship the environment key with the server, output folder. **Apply** or **Apply and Compile**. |
 | Environment | Environment values. Names are listed with hidden values and a scope picker (Client, Server or Both). Add a value with a name, value and scope, then **Set**. |
 | Plugins | The plugins folder, **Open folder**, **Reload plugins**, the loaded plugins and any load errors. |
@@ -389,6 +428,7 @@ Press **Play** or F5.
 - The Explorer shows the running client game and the running server tree. Changes there are live but not saved, and they are not undoable.
 - Click the viewport to give the game keyboard and mouse input. Esc gives it back.
 - The animation editor closes and Compile is disabled.
+- Changes to the open project files made by other programs are queued and applied when Play stops (see [Editing project files outside Studio](#editing-project-files-outside-studio)).
 
 Press **Stop**, F5 or Shift+F5 to end the session. Play also stops when a client or server script calls `RunService:Shutdown()`. Studio waits up to 3 seconds for scripts to close.
 

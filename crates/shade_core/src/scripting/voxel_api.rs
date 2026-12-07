@@ -90,7 +90,7 @@ fn draft_of(chunk: &Instance, layers: &[GraphLayer], rules: &[GraphBlades], wave
     let water = sources.is_some();
     let wave_sources = sources.unwrap_or_default();
     let wave = resolve_waves(&wave_sources);
-    let entry = PaletteEntry { material: state.material.clone(), wave, can_collide: state.can_collide, blades: blades_for(chunk, &state.material, rules), water, wave_sources: wave_sources.clone() };
+    let entry = PaletteEntry { material: state.material.clone(), wave, can_collide: state.can_collide, blades: blades_for(chunk, &state.material, rules), water, wave_sources: wave_sources.clone(), ..PaletteEntry::default() };
     let spec = ChunkSpec {
         center: state.position.to_vec3(),
         size: state.size.to_vec3().max(Vec3::splat(0.1)),
@@ -104,7 +104,7 @@ fn draft_of(chunk: &Instance, layers: &[GraphLayer], rules: &[GraphBlades], wave
     let layers = layers
         .iter()
         .filter(|layer| layer.chunk.upgrade().as_ref() == Some(chunk))
-        .map(|layer| (PaletteEntry { material: layer.material.clone(), wave, can_collide: state.can_collide, blades: blades_for(chunk, &layer.material, rules), water, wave_sources: wave_sources.clone() }, layer.rule.clone()))
+        .map(|layer| (PaletteEntry { material: layer.material.clone(), wave, can_collide: state.can_collide, blades: blades_for(chunk, &layer.material, rules), water, wave_sources: wave_sources.clone(), ..PaletteEntry::default() }, layer.rule.clone()))
         .collect();
     Ok(ChunkDraft { spec, entry, layers })
 }

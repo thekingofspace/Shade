@@ -1,0 +1,14 @@
+[package]
+name = "shade_discord_presence"
+version = "0.1.0"
+edition = "2024"
+description = "Discord Rich Presence for Shade games: DiscordService:SetActivity shows what the player is doing on their Discord profile."
+license = "MIT"
+publish = false
+
+[dependencies]
+shade_core = { path = "../../crates/shade_core" }
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

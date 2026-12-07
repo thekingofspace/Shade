@@ -1,9 +1,9 @@
 use super::class::ClassMeta;
 use super::classes::BASE_INSTANCE;
-use super::props::{asset_property, bool_property, color_property, enum_property, number_property, state_handle, tracked_fields};
+use super::props::{asset_property, bool_property, color_property, enum_property, int_property, number_property, state_handle, tracked_fields};
 use super::{ClassDescriptor, Instance};
 use crate::datatypes::{Color3, Vector3};
-use crate::enums::{HIGHLIGHT_DEPTH_MODE, HighlightDepthMode, NORMAL_ID, NormalId};
+use crate::enums::{DEPTH_OF_FIELD_MODE, DepthOfFieldMode, HIGHLIGHT_DEPTH_MODE, HighlightDepthMode, NORMAL_ID, NormalId, REFLECTION_QUALITY, ReflectionQuality, TONEMAPPER, Tonemapper};
 use super::{PropertyDescriptor, PropertyKind, Variant, WeakInstance};
 use super::classes::{read, write};
 
@@ -158,11 +158,15 @@ pub struct CloudsState {
     pub scale: f32,
     pub speed: f32,
     pub wind_angle: f32,
+    pub altitude: f32,
+    pub stretch: f32,
 }
+
+pub const DEFAULT_CLOUD_ALTITUDE: f32 = 2000.0;
 
 impl Default for CloudsState {
     fn default() -> Self {
-        Self { enabled: true, cover: 0.45, density: 0.8, color: Color3::WHITE, scale: 1.0, speed: 1.0, wind_angle: 30.0 }
+        Self { enabled: true, cover: 0.45, density: 0.8, color: Color3::WHITE, scale: 1.0, speed: 1.0, wind_angle: 30.0, altitude: DEFAULT_CLOUD_ALTITUDE, stretch: 1.0 }
     }
 }
 
@@ -174,6 +178,8 @@ tracked_fields!(CloudsState {
     scale => "Scale",
     speed => "Speed",
     wind_angle => "WindAngle",
+    altitude => "Altitude",
+    stretch => "Stretch",
 });
 
 pub static CLOUDS: ClassDescriptor = ClassDescriptor {
@@ -187,8 +193,10 @@ pub static CLOUDS: ClassDescriptor = ClassDescriptor {
         number_property!(CloudsState, "Density", "Clouds", density, 0.0, 1.0),
         color_property!(CloudsState, "Color", "Clouds", color),
         number_property!(CloudsState, "Scale", "Clouds", scale, 0.1, 10.0),
+        number_property!(CloudsState, "Altitude", "Clouds", altitude, 100.0, 20000.0),
         number_property!(CloudsState, "Speed", "Wind", speed, 0.0, 50.0),
         number_property!(CloudsState, "WindAngle", "Wind", wind_angle, 0.0, 360.0),
+        number_property!(CloudsState, "Stretch", "Wind", stretch, 1.0, 8.0),
     ],
     new_state: || Box::new(CloudsState::default()),
 };
@@ -228,10 +236,14 @@ tracked_fields!(AtmosphereState {
     fog_height => "FogHeight",
 });
 
+const THIN_FOG: f32 = 0.3;
+const MAX_VISIBILITY: f32 = 1.0e7;
+
 impl AtmosphereState {
     pub fn visibility(&self) -> f32 {
         let density = self.density.clamp(0.0, 1.0);
-        12.0 + (1.0 - density).powi(3) * 2400.0
+        let thin = (THIN_FOG / density.max(1e-4)).max(1.0).powi(2);
+        (12.0 + (1.0 - density).powi(3) * 2400.0 * thin).min(MAX_VISIBILITY)
     }
 }
 
@@ -269,6 +281,19 @@ pub struct PostProcessingState {
     pub vignette_color: Color3,
     pub chromatic_aberration: f32,
     pub shader: String,
+    pub depth_of_field: bool,
+    pub focus_distance: f32,
+    pub aperture: f32,
+    pub depth_of_field_mode: DepthOfFieldMode,
+    pub max_blur: f32,
+    pub motion_blur: bool,
+    pub shutter_angle: f32,
+    pub motion_blur_samples: i32,
+    pub screen_space_reflections: bool,
+    pub reflection_quality: ReflectionQuality,
+    pub tonemapper: Tonemapper,
+    pub color_grading_lut: String,
+    pub lut_intensity: f32,
 }
 
 impl Default for PostProcessingState {
@@ -289,6 +314,19 @@ impl Default for PostProcessingState {
             vignette_color: Color3::BLACK,
             chromatic_aberration: 0.0,
             shader: String::new(),
+            depth_of_field: false,
+            focus_distance: 30.0,
+            aperture: 2.8,
+            depth_of_field_mode: DepthOfFieldMode::Gaussian,
+            max_blur: 48.0,
+            motion_blur: false,
+            shutter_angle: 180.0,
+            motion_blur_samples: 4,
+            screen_space_reflections: false,
+            reflection_quality: ReflectionQuality::Medium,
+            tonemapper: Tonemapper::Automatic,
+            color_grading_lut: String::new(),
+            lut_intensity: 1.0,
         }
     }
 }
@@ -309,13 +347,34 @@ tracked_fields!(PostProcessingState {
     vignette_color => "VignetteColor",
     chromatic_aberration => "ChromaticAberration",
     shader => "Shader",
+    depth_of_field => "DepthOfField",
+    focus_distance => "FocusDistance",
+    aperture => "Aperture",
+    depth_of_field_mode => "DepthOfFieldMode",
+    max_blur => "MaxBlur",
+    motion_blur => "MotionBlur",
+    shutter_angle => "ShutterAngle",
+    motion_blur_samples => "MotionBlurSamples",
+    screen_space_reflections => "ScreenSpaceReflections",
+    reflection_quality => "ReflectionQuality",
+    tonemapper => "Tonemapper",
+    color_grading_lut => "ColorGradingLUT",
+    lut_intensity => "LUTIntensity",
 });
+
+const DEPTH_OF_FIELD_TUNING: [&str; 4] = ["FocusDistance", "Aperture", "DepthOfFieldMode", "MaxBlur"];
+const MOTION_BLUR_TUNING: [&str; 2] = ["ShutterAngle", "MotionBlurSamples"];
+const REFLECTION_TUNING: [&str; 1] = ["ReflectionQuality"];
 
 pub static POST_PROCESSING: ClassDescriptor = ClassDescriptor {
     name: "PostProcessing",
     superclass: Some(&BASE_INSTANCE),
     is_abstract: false,
-    meta: ClassMeta::new("🎞").creatable("Lighting").parents(LIGHTING_PARENTS),
+    meta: ClassMeta::new("🎞").creatable("Lighting").parents(LIGHTING_PARENTS).toggles(&[
+        ("DepthOfField", &DEPTH_OF_FIELD_TUNING),
+        ("MotionBlur", &MOTION_BLUR_TUNING),
+        ("ScreenSpaceReflections", &REFLECTION_TUNING),
+    ]),
     properties: &[
         bool_property!(PostProcessingState, "Enabled", "Behavior", enabled),
         number_property!(PostProcessingState, "Exposure", "Color", exposure, -8.0, 8.0),
@@ -332,6 +391,19 @@ pub static POST_PROCESSING: ClassDescriptor = ClassDescriptor {
         color_property!(PostProcessingState, "VignetteColor", "Lens", vignette_color),
         number_property!(PostProcessingState, "ChromaticAberration", "Lens", chromatic_aberration, 0.0, 1.0),
         asset_property!(PostProcessingState, "Shader", "Shader", shader, Shader),
+        enum_property!(PostProcessingState, "Tonemapper", "Tone Mapping", tonemapper, Tonemapper, TONEMAPPER),
+        asset_property!(PostProcessingState, "ColorGradingLUT", "Tone Mapping", color_grading_lut, Any),
+        number_property!(PostProcessingState, "LUTIntensity", "Tone Mapping", lut_intensity, 0.0, 1.0),
+        bool_property!(PostProcessingState, "DepthOfField", "Depth of Field", depth_of_field),
+        number_property!(PostProcessingState, "FocusDistance", "Depth of Field", focus_distance, 0.1, 10000.0),
+        number_property!(PostProcessingState, "Aperture", "Depth of Field", aperture, 0.5, 64.0),
+        enum_property!(PostProcessingState, "DepthOfFieldMode", "Depth of Field", depth_of_field_mode, DepthOfFieldMode, DEPTH_OF_FIELD_MODE),
+        number_property!(PostProcessingState, "MaxBlur", "Depth of Field", max_blur, 1.0, 128.0),
+        bool_property!(PostProcessingState, "MotionBlur", "Motion Blur", motion_blur),
+        number_property!(PostProcessingState, "ShutterAngle", "Motion Blur", shutter_angle, 0.0, 360.0),
+        int_property!(PostProcessingState, "MotionBlurSamples", "Motion Blur", motion_blur_samples, 1, 32),
+        bool_property!(PostProcessingState, "ScreenSpaceReflections", "Reflections", screen_space_reflections),
+        enum_property!(PostProcessingState, "ReflectionQuality", "Reflections", reflection_quality, ReflectionQuality, REFLECTION_QUALITY),
     ],
     new_state: || Box::new(PostProcessingState::default()),
 };
@@ -344,6 +416,21 @@ pub struct LightManagerState {
     pub shadows_enabled: bool,
     pub ambient_color: Color3,
     pub ambient_brightness: f32,
+    pub volumetrics_enabled: bool,
+    pub volumetric_steps: i32,
+    pub sun_volumetric: bool,
+    pub reflection_probes_enabled: bool,
+    pub sky_lighting_enabled: bool,
+    pub volumetric_clouds_enabled: bool,
+    pub glow_enabled: bool,
+    pub lens_flares_enabled: bool,
+    pub light_textures_enabled: bool,
+    pub post_volumes_enabled: bool,
+    pub trails_enabled: bool,
+    pub effect_mediums_enabled: bool,
+    pub transmission_enabled: bool,
+    pub organic_patterns_enabled: bool,
+    pub triplanar_mapping_enabled: bool,
 }
 
 impl Default for LightManagerState {
@@ -355,6 +442,21 @@ impl Default for LightManagerState {
             shadows_enabled: true,
             ambient_color: Color3::WHITE,
             ambient_brightness: 1.0,
+            volumetrics_enabled: true,
+            volumetric_steps: 64,
+            sun_volumetric: false,
+            reflection_probes_enabled: true,
+            sky_lighting_enabled: true,
+            volumetric_clouds_enabled: true,
+            glow_enabled: true,
+            lens_flares_enabled: true,
+            light_textures_enabled: true,
+            post_volumes_enabled: true,
+            trails_enabled: true,
+            effect_mediums_enabled: true,
+            transmission_enabled: true,
+            organic_patterns_enabled: true,
+            triplanar_mapping_enabled: true,
         }
     }
 }
@@ -366,13 +468,30 @@ tracked_fields!(LightManagerState {
     shadows_enabled => "ShadowsEnabled",
     ambient_color => "AmbientColor",
     ambient_brightness => "AmbientBrightness",
+    volumetrics_enabled => "VolumetricsEnabled",
+    volumetric_steps => "VolumetricSteps",
+    sun_volumetric => "SunVolumetric",
+    reflection_probes_enabled => "ReflectionProbesEnabled",
+    sky_lighting_enabled => "SkyLightingEnabled",
+    volumetric_clouds_enabled => "VolumetricCloudsEnabled",
+    glow_enabled => "GlowEnabled",
+    lens_flares_enabled => "LensFlaresEnabled",
+    light_textures_enabled => "LightTexturesEnabled",
+    post_volumes_enabled => "PostVolumesEnabled",
+    trails_enabled => "TrailsEnabled",
+    effect_mediums_enabled => "EffectMediumsEnabled",
+    transmission_enabled => "TransmissionEnabled",
+    organic_patterns_enabled => "OrganicPatternsEnabled",
+    triplanar_mapping_enabled => "TriplanarMappingEnabled",
 });
+
+const VOLUMETRIC_TUNING: [&str; 2] = ["VolumetricSteps", "SunVolumetric"];
 
 pub static LIGHT_MANAGER: ClassDescriptor = ClassDescriptor {
     name: "LightManager",
     superclass: Some(&BASE_INSTANCE),
     is_abstract: false,
-    meta: ClassMeta::new("🎚").creatable("Lighting").parents(LIGHTING_PARENTS),
+    meta: ClassMeta::new("🎚").creatable("Lighting").parents(LIGHTING_PARENTS).toggles(&[("VolumetricsEnabled", &VOLUMETRIC_TUNING)]),
     properties: &[
         bool_property!(LightManagerState, "Enabled", "Lights", enabled),
         number_property!(LightManagerState, "Brightness", "Lights", brightness, 0.0, 10.0),
@@ -380,6 +499,21 @@ pub static LIGHT_MANAGER: ClassDescriptor = ClassDescriptor {
         bool_property!(LightManagerState, "ShadowsEnabled", "Lights", shadows_enabled),
         color_property!(LightManagerState, "AmbientColor", "Ambient", ambient_color),
         number_property!(LightManagerState, "AmbientBrightness", "Ambient", ambient_brightness, 0.0, 10.0),
+        bool_property!(LightManagerState, "VolumetricsEnabled", "Volumetrics", volumetrics_enabled),
+        int_property!(LightManagerState, "VolumetricSteps", "Volumetrics", volumetric_steps, 4, 256),
+        bool_property!(LightManagerState, "SunVolumetric", "Volumetrics", sun_volumetric),
+        bool_property!(LightManagerState, "ReflectionProbesEnabled", "Reflections", reflection_probes_enabled),
+        bool_property!(LightManagerState, "SkyLightingEnabled", "Reflections", sky_lighting_enabled),
+        bool_property!(LightManagerState, "VolumetricCloudsEnabled", "Sky", volumetric_clouds_enabled),
+        bool_property!(LightManagerState, "GlowEnabled", "Effects", glow_enabled),
+        bool_property!(LightManagerState, "LensFlaresEnabled", "Effects", lens_flares_enabled),
+        bool_property!(LightManagerState, "LightTexturesEnabled", "Effects", light_textures_enabled),
+        bool_property!(LightManagerState, "PostVolumesEnabled", "Effects", post_volumes_enabled),
+        bool_property!(LightManagerState, "TrailsEnabled", "Effects", trails_enabled),
+        bool_property!(LightManagerState, "EffectMediumsEnabled", "Effects", effect_mediums_enabled),
+        bool_property!(LightManagerState, "TransmissionEnabled", "Materials", transmission_enabled),
+        bool_property!(LightManagerState, "OrganicPatternsEnabled", "Materials", organic_patterns_enabled),
+        bool_property!(LightManagerState, "TriplanarMappingEnabled", "Materials", triplanar_mapping_enabled),
     ],
     new_state: || Box::new(LightManagerState::default()),
 };
@@ -393,11 +527,12 @@ pub struct LightState {
     pub cast_shadow: bool,
     pub angle: f32,
     pub face: NormalId,
+    pub volumetric: bool,
 }
 
 impl Default for LightState {
     fn default() -> Self {
-        Self { enabled: true, color: Color3::WHITE, brightness: 1.0, range: 16.0, cast_shadow: false, angle: 90.0, face: NormalId::Front }
+        Self { enabled: true, color: Color3::WHITE, brightness: 1.0, range: 16.0, cast_shadow: false, angle: 90.0, face: NormalId::Front, volumetric: false }
     }
 }
 
@@ -409,14 +544,16 @@ tracked_fields!(LightState {
     cast_shadow => "CastShadow",
     angle => "Angle",
     face => "Face",
+    volumetric => "Volumetric",
 });
 
-const LIGHT_BASE_PROPERTIES: [super::PropertyDescriptor; 5] = [
+const LIGHT_BASE_PROPERTIES: [super::PropertyDescriptor; 6] = [
     bool_property!(LightState, "Enabled", "Light", enabled),
     color_property!(LightState, "Color", "Light", color),
     number_property!(LightState, "Brightness", "Light", brightness, 0.0, 100.0),
     number_property!(LightState, "Range", "Light", range, 0.0, 120.0),
     bool_property!(LightState, "CastShadow", "Light", cast_shadow),
+    bool_property!(LightState, "Volumetric", "Light", volumetric),
 ];
 
 pub static LIGHT: ClassDescriptor = ClassDescriptor {
@@ -582,5 +719,21 @@ mod tests {
         assert!(noon.sun_direction().y > 0.8);
         assert!(midnight.sun_direction().y < -0.8);
         assert!(midnight.moon_direction().y > 0.8);
+    }
+
+    #[test]
+    fn thin_atmospheres_fade_out_smoothly() {
+        let visibility = |density: f32| AtmosphereState { density, ..AtmosphereState::default() }.visibility();
+        let mut previous = f32::INFINITY;
+        for step in 1..=100 {
+            let current = visibility(step as f32 / 100.0);
+            assert!(current < previous, "visibility shrinks as density grows ({step})");
+            previous = current;
+        }
+        assert!(visibility(0.06) > 40_000.0, "a light haze stays far away: {}", visibility(0.06));
+        assert!((visibility(0.3) - 835.2).abs() < 0.5);
+        assert!((visibility(0.8) - 31.2).abs() < 0.5);
+        assert!((visibility(1.0) - 12.0).abs() < 1e-3);
+        assert!(visibility(0.0).is_finite());
     }
 }

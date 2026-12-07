@@ -197,7 +197,7 @@ fn write_if_changed(path: &Path, contents: &[u8]) {
 }
 
 fn install_desktop_entry() {
-    if !cfg!(target_os = "linux") {
+    if !cfg!(target_os = "linux") || crate::PROJECT_BUILD.get().is_some() {
         return;
     }
     shade_core::tasks::spawn_blocking(|| {

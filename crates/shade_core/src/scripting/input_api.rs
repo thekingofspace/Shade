@@ -166,6 +166,10 @@ fn surface(hit: &MouseHit) -> NormalId {
         .unwrap_or(NormalId::Top)
 }
 
+fn input_service(lua: &Lua) -> mlua::Result<Option<Instance>> {
+    Ok(crate::instance::game::get_service(&runtime_handle(lua)?.game, "UserInputService"))
+}
+
 #[derive(Clone, Copy)]
 pub struct LuaMouse;
 
@@ -204,6 +208,25 @@ impl UserData for LuaMouse {
         fields.add_field_function_set("TargetFilter", |lua, _, filter: Option<Instance>| {
             *runtime_handle(lua)?.input.mouse_filter.lock() = filter.map(|instance| instance.downgrade()).unwrap_or_default();
             Ok(())
+        });
+        fields.add_field_function_get("Icon", |lua, _| {
+            let icon = input_service(lua)?.and_then(|service| service.with_state(|state: &crate::instance::classes::InputServiceState| state.mouse_icon.clone())).unwrap_or_default();
+            if icon.is_empty() {
+                return Ok(Value::Nil);
+            }
+            lua.create_userdata(super::asset_api::LuaAssetRef(icon)).map(Value::UserData)
+        });
+        fields.add_field_function_set("Icon", |lua, _, value: Value| {
+            let reference = super::asset_api::asset_reference(&value)?;
+            if let Some(path) = &reference
+                && !crate::instance::AssetFilter::Image.accepts(path)
+            {
+                return Err(mlua::Error::runtime(format!("Mouse.Icon needs an image asset, but {path} is not one")));
+            }
+            let service = input_service(lua)?.ok_or_else(|| mlua::Error::runtime("Mouse.Icon needs UserInputService, which this game doesn't have"))?;
+            service
+                .set_property("MouseIcon", reference.map(crate::instance::Variant::String).unwrap_or(crate::instance::Variant::Nil))
+                .map_err(|error| mlua::Error::runtime(error.to_string()))
         });
         for name in ["Button1Down", "Button1Up", "Button2Down", "Button2Up", "Move", "WheelForward", "WheelBackward"] {
             fields.add_field_function_get(name, move |lua, _| {
@@ -575,6 +598,7 @@ declare extern type Mouse with
 	Target: BasePart?
 	TargetSurface: EnumNormalId
 	TargetFilter: Instance?
+	Icon: AssetRef?
 	UnitRay: Ray
 	X: number
 	Y: number

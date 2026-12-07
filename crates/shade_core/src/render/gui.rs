@@ -98,7 +98,7 @@ impl GuiFonts {
         }
     }
 
-    fn default_face(&self, bold: bool, italic: bool) -> Handle<Font> {
+    pub(crate) fn default_face(&self, bold: bool, italic: bool) -> Handle<Font> {
         match (bold, italic) {
             (false, false) => self.regular.clone(),
             (true, false) => self.bold.clone(),
@@ -481,7 +481,7 @@ fn sync_nodes(context: &mut SyncContext, nodes: &[LayoutNode], parent: Entity, t
         }
         let entity = element.entity;
         match node.kind {
-            ElementKind::Image => sync_image(context, node, child_tint),
+            ElementKind::Image | ElementKind::Video => sync_image(context, node, child_tint),
             ElementKind::Text => sync_text(context, node, child_tint),
             ElementKind::Scrolling => sync_bars(context, node, child_tint),
             ElementKind::Viewport => sync_viewport(context, node, child_tint),
@@ -538,23 +538,33 @@ fn sync_image(context: &mut SyncContext, node: &LayoutNode, tint: Tint) {
         }
         return;
     }
-    let editable = state.image.starts_with(crate::editable::image::PREFIX).then(|| super::editable_images::lookup(&state.image)).flatten();
-    let key = context.root.as_deref().filter(|_| !state.image.trim().is_empty() && !state.image.starts_with(crate::editable::image::PREFIX)).map(|root| TextureKey::Ui {
-        path: root.join(state.image.trim()),
-        pixelated: state.resample_mode == ResamplerMode::Pixelated,
-    });
-    let handle = match &editable {
-        Some((handle, _)) => Some(handle.clone()),
-        None => key.clone().and_then(|key| context.textures.get(key)),
+    let video = node.kind == ElementKind::Video;
+    let (handle, image_size) = if video {
+        crate::video::mark_drawn(&node.instance);
+        match super::videos::lookup(&node.instance) {
+            Some((handle, size)) => (Some(handle), Some(size)),
+            None => (None, None),
+        }
+    } else {
+        let editable = state.image.starts_with(crate::editable::image::PREFIX).then(|| super::editable_images::lookup(&state.image)).flatten();
+        let key = context.root.as_deref().filter(|_| !state.image.trim().is_empty() && !state.image.starts_with(crate::editable::image::PREFIX)).map(|root| TextureKey::Ui {
+            path: root.join(state.image.trim()),
+            pixelated: state.resample_mode == ResamplerMode::Pixelated,
+        });
+        let handle = match &editable {
+            Some((handle, _)) => Some(handle.clone()),
+            None => key.clone().and_then(|key| context.textures.get(key)),
+        };
+        let image_size = match &editable {
+            Some((_, size)) => Some(*size),
+            None => key.as_ref().and_then(|key| context.textures.size(key)),
+        };
+        let loaded = handle.is_some();
+        if state.is_loaded != loaded {
+            node.instance.update_state(|current: &mut GuiObjectState| current.is_loaded = loaded);
+        }
+        (handle, image_size)
     };
-    let image_size = match &editable {
-        Some((_, size)) => Some(*size),
-        None => key.as_ref().and_then(|key| context.textures.size(key)),
-    };
-    let loaded = handle.is_some();
-    if state.is_loaded != loaded {
-        node.instance.update_state(|current: &mut GuiObjectState| current.is_loaded = loaded);
-    }
     let Some(handle) = handle else {
         if let Some((entity, look)) = &mut element.image
             && look.is_some()
@@ -671,6 +681,7 @@ fn sync_shadables(context: &mut SyncContext, node: &LayoutNode, tint: Tint) {
                 color: Vec4::new(color.red, color.green, color.blue, (1.0 - state.medium_transparency).clamp(0.0, 1.0) * tint.alpha),
                 surface: Vec4::new(state.medium_steps.clamp(1, 256) as f32, state.medium_density.max(0.0), 0.0, super::parts::texture_mask(&images)),
                 emissive: Vec4::new(width, height, depth, 0.0),
+                extra: Vec4::ZERO,
                 params: super::parts::shader_parameters(&compiled, Some(&state.parameters)),
             };
             let mut overlay_node = absolute(0.0, 0.0, node.size.x, node.size.y);
@@ -701,6 +712,7 @@ fn sync_shadables(context: &mut SyncContext, node: &LayoutNode, tint: Tint) {
             color: Vec4::new(color.red, color.green, color.blue, (1.0 - shadable.transparency).clamp(0.0, 1.0) * tint.alpha),
             surface: Vec4::new(0.5, 0.0, 0.0, super::parts::texture_mask(&images)),
             emissive: Vec4::ZERO,
+            extra: Vec4::ZERO,
             params: super::parts::shader_parameters(&compiled, Some(&shadable.parameters)),
         };
         let mut overlay_node = absolute(0.0, 0.0, node.size.x, node.size.y);

@@ -22,7 +22,7 @@ Read these before writing code:
 
 | Kind | Location | Loaded by |
 | --- | --- | --- |
-| Project extension | `<project>/extensions/<crate>/` | Compiled games and servers (Compile links every folder there with a `Cargo.toml`), and Studio after **Project > Build Studio with Extensions** + **Restart Studio with Extensions** (a Studio linking the crates is built in `.shade/studio/`). |
+| Project extension | `<project>/extensions/<crate>/` | Compiled games and servers (Compile links every folder there with a `Cargo.toml`), and Studio after **Project > Reload Extensions** (Ctrl+Shift+R or IPC `reload_extensions`: builds `.shade/studio/` in the background and restarts into it, keeping unsaved edits; `runtime/{common,windows,linux}/` and `[package.metadata.shade] runtime` entries are copied next to every binary; `assets/` is mounted read-only as `extensions/<crate>/...`). |
 | Bundled extension | `crates/<crate>/` in the engine workspace | Studio, `shade_player`, `shade_server` and compiled games. |
 
 For a project extension, Studio's **Project > New Extension…** writes a working template

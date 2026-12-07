@@ -21,6 +21,7 @@ use crate::shading::parameters::MAX_PARAMETERS;
 use crate::shading::{MEDIUM_TEMPLATE, compile_code};
 
 const DEFAULT_MEDIUM_SHADER: Handle<Shader> = uuid_handle!("8d41b6c2-0f7e-4a39-95d1-6e2b7c3a9f14");
+const DEFAULT_MEDIUM_OVERLAP_SHADER: Handle<Shader> = uuid_handle!("3e7a1d95-6b20-4c8f-91d4-0a5c7e2b8f63");
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
 pub struct MediumUniform {
@@ -52,19 +53,30 @@ pub struct MediumMaterial {
     #[texture(9)]
     #[sampler(10)]
     pub foam: Option<Handle<Image>>,
+    #[storage(11, read_only)]
+    pub overlap_data: Handle<bevy::render::storage::ShaderBuffer>,
     pub shader: u64,
 }
 
 impl From<&MediumMaterial> for ShadKey {
     fn from(material: &MediumMaterial) -> Self {
-        Self { shader: material.shader }
+        Self { shader: material.shader, overlap: material.uniform.size.w > 0.0, ..ShadKey::default() }
     }
 }
 
 impl MediumMaterial {
     fn new(look: &MediumLook) -> Self {
         let [texture_0, texture_1, texture_2, texture_3] = look.textures.clone();
-        Self { uniform: look.uniform, texture_0, texture_1, texture_2, texture_3, foam: Some(super::water::FOAM_MAP), shader: look.shader }
+        Self {
+            uniform: look.uniform,
+            texture_0,
+            texture_1,
+            texture_2,
+            texture_3,
+            foam: Some(super::water::FOAM_MAP),
+            overlap_data: super::overlap_box::OVERLAP_DATA,
+            shader: look.shader,
+        }
     }
 }
 
@@ -97,10 +109,18 @@ impl Material for MediumMaterial {
         {
             depth.depth_compare = Some(CompareFunction::Always);
         }
-        if let Some(handle) = MEDIUM_SHADERS.read().get(&key.bind_group_data.shader)
-            && let Some(fragment) = descriptor.fragment.as_mut()
-        {
-            fragment.shader = handle.clone();
+        let overlap = key.bind_group_data.overlap;
+        let Some(fragment) = descriptor.fragment.as_mut() else {
+            return Ok(());
+        };
+        if overlap {
+            fragment.shader_defs.push("SHADE_OVERLAP".into());
+        }
+        let table = if overlap { super::shad::MEDIUM_OVERLAP_SHADERS.read() } else { MEDIUM_SHADERS.read() };
+        match table.get(&key.bind_group_data.shader) {
+            Some(handle) => fragment.shader = handle.clone(),
+            None if overlap => fragment.shader = DEFAULT_MEDIUM_OVERLAP_SHADER,
+            None => {}
         }
         Ok(())
     }
@@ -132,10 +152,17 @@ fn collect(game: &Instance) -> Vec<Instance> {
     let Some(workspace) = game.find_first_child_of_class("Workspace") else {
         return Vec::new();
     };
-    workspace.cached_matching("media", |instance| instance.class_name() == "EffectMedium").to_vec()
+    workspace.cached_class_matching("media", &["EffectMedium"], |instance| instance.class_name() == "EffectMedium").to_vec()
 }
 
-fn medium_look(state: &EffectMediumState, cframe: crate::datatypes::CFrame, compiled: &crate::shading::CompiledShader, textures: &mut TextureCache, root: &Path) -> (MediumLook, Transform) {
+fn medium_look(
+    state: &EffectMediumState,
+    cframe: crate::datatypes::CFrame,
+    compiled: &crate::shading::CompiledShader,
+    textures: &mut TextureCache,
+    root: &Path,
+    clip: Option<crate::overlap_box::LayerKey>,
+) -> (MediumLook, Transform) {
     let mut transform = cframe.to_transform();
     transform.scale = state.size.to_vec3().max(Vec3::splat(0.001));
     let local_to_world = transform.to_matrix();
@@ -146,7 +173,7 @@ fn medium_look(state: &EffectMediumState, cframe: crate::datatypes::CFrame, comp
         uniform: MediumUniform {
             color: Vec4::new(color.red, color.green, color.blue, 1.0 - state.transparency.clamp(0.0, 1.0)),
             settings: Vec4::new(state.steps.clamp(1, 256) as f32, state.density.max(0.0), 0.0, texture_mask(&images)),
-            size: transform.scale.extend(0.0),
+            size: transform.scale.extend(super::overlap_box::encode_key(clip)),
             world_to_local: local_to_world.inverse(),
             local_to_world,
             params: shader_parameters(compiled, Some(&state.parameters)),
@@ -160,6 +187,7 @@ fn medium_look(state: &EffectMediumState, cframe: crate::datatypes::CFrame, comp
 pub fn render_media(
     mut commands: Commands,
     game: Res<ActiveGame>,
+    environment: Res<super::environment::Environment>,
     project: Option<Res<ActiveProject>>,
     mut renderer: ResMut<MediumRenderer>,
     mut textures: ResMut<TextureCache>,
@@ -170,15 +198,16 @@ pub fn render_media(
     mut visuals: Query<(&mut Transform, &mut Visibility), With<MediumVisual>>,
     cameras: Query<Entity, (With<super::GameCamera>, Without<DepthPrepass>)>,
 ) {
-    let media = game.0.as_ref().map(collect).unwrap_or_default();
+    let media = game.0.as_ref().filter(|_| environment.manager.effect_mediums_enabled).map(collect).unwrap_or_default();
     let root = project.as_ref().map(|project| project.vfs.root().to_path_buf());
     let renderer = &mut *renderer;
     let mesh = renderer.mesh.get_or_insert_with(|| meshes.add(Cuboid::new(1.0, 1.0, 1.0))).clone();
     let mut seen = HashSet::with_capacity(media.len());
     for instance in media {
-        let Some(state) = instance.with_state(|state: &EffectMediumState| state.clone()) else {
+        let Some(mut state) = instance.with_state(|state: &EffectMediumState| state.clone()) else {
             continue;
         };
+        state.steps = super::quality::cap_medium_steps(state.steps, &environment.quality);
         let key = instance.ptr_id();
         seen.insert(key);
         let compiled = root
@@ -207,7 +236,7 @@ pub fn render_media(
         let shown = match (&compiled, root.as_deref()) {
             (Some(compiled), Some(root)) if state.enabled && state.transparency < 1.0 => {
                 let cframe = crate::instance::medium::world_cframe(&instance, state.cframe);
-                let (look, target) = medium_look(&state, cframe, compiled, &mut textures, root);
+                let (look, target) = medium_look(&state, cframe, compiled, &mut textures, root, crate::overlap_box::part_key(&instance));
                 if *transform != target {
                     *transform = target;
                 }
@@ -246,6 +275,13 @@ pub struct MediumPlugin;
 impl Plugin for MediumPlugin {
     fn build(&self, app: &mut App) {
         let default = compile_code(MEDIUM_TEMPLATE).expect("the medium template compiles");
+        app.world_mut()
+            .resource_mut::<Assets<Shader>>()
+            .insert(
+                DEFAULT_MEDIUM_OVERLAP_SHADER.id(),
+                Shader::from_wesl(format!("{}{}", default.medium_source, super::overlap_box::basic_module(super::overlap_box::MEDIUM_DATA_BINDING)), "shade_graphs/default_medium_overlap.wesl"),
+            )
+            .expect("default medium overlap shader handle is free");
         app.world_mut()
             .resource_mut::<Assets<Shader>>()
             .insert(DEFAULT_MEDIUM_SHADER.id(), Shader::from_wesl(default.medium_source, "shade_graphs/default_medium.wesl"))

@@ -2,7 +2,9 @@
 
 Voxels are smooth, editable terrain built from code. You describe shapes as chunks, connect them with a VoxelGraph, and draw them into [VoxelService](services/VoxelService.md). Drawn voxels are not instances. They live in VoxelService as one shared field, with collision and lighting like parts.
 
-Voxels only exist while the game runs. They are never saved, and Studio has no editor for them. When the scene switches, all voxels are deleted, so scripts in the new scene build their own.
+Voxels only exist while the game runs. They are never saved. When the scene switches, all voxels are deleted, so scripts in the new scene build their own.
+
+To design terrain visually instead, build a node graph in Studio and let a [TerrainGenerator](classes/TerrainGenerator.md) evaluate it into the same field: see [Terrain graphs](../terrain-graphs.md). Generated terrain works with everything on this page.
 
 ## How it works
 

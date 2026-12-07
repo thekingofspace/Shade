@@ -38,6 +38,11 @@ On Wayland the compositor takes window icons from the app's desktop entry, so `W
 | [OpenWindow](#openwindow)`(): ()` | Opens the game window when [LoadingService.DeferWindow](../services/LoadingService.md#deferwindow) kept it closed. |
 | [BulkUpdate](#bulkupdate)`(updates: { [Instance]: { [string]: any } }): number` | Sets many properties on many instances in one call and returns how many properties it set. |
 | [BindToClose](#bindtoclose)`(callback: () -> ()): ()` | Registers a function to run when the game shuts down. |
+| [LaunchSpawnable](#launchspawnable)`(signalName: string, ...: any): ...SpawnedThread` | Server only. |
+| [GetLaunchArguments](#getlauncharguments)`(): ...any` | Returns the arguments a spawned [SpawnableScript](SpawnableScript.md) copy was launched with. |
+| [GetSpawnedThreads](#getspawnedthreads)`(signalName: string?): { SpawnedThread }` | Server only. |
+| [IsServerThread](#isserverthread)`(): boolean` | True in code running in a [ServerScript](ServerScript.md) or a spawned SpawnableScript copy, false in the main client or server runtime. |
+| [GetCurrentThread](#getcurrentthread)`(): SpawnedThread?` | Returns the `SpawnedThread` handle of the thread this code runs in (a ServerScript's thread or a spawned copy), or `nil` on the main client or server runtime. |
 | [GetService](#getservice)`(className: string): Instance` | Returns the service with this class name. |
 
 ### FindService
@@ -108,6 +113,53 @@ game:BindToClose(function()
 end)
 ```
 
+### LaunchSpawnable
+
+```lua
+DataModel:LaunchSpawnable(signalName: string, ...: any): ...SpawnedThread
+```
+
+Server only. Starts a new copy of every enabled [SpawnableScript](SpawnableScript.md) whose `SpawnSignalName` is `signalName`, each on its own thread, and returns a `SpawnedThread` for each copy in tree order. The extra arguments are copied to the new threads, where `GetLaunchArguments` returns them. Raises an error when no SpawnableScript matches, when a value can't be sent (see [MessagingService](../services/MessagingService.md)), or when ServerScriptService's `MaxThreads` or `MaxSpawnables` would be passed. See [Server threads](../../server-threads.md#spawnedthread) for the SpawnedThread members (`Running`, `Finished`, `Wait`, `Stop`).
+
+```lua
+local lobby = game:LaunchSpawnable("Lobby", 1111, "A")
+lobby.Finished:BindAction("log", function(ok, ...)
+	print("lobby ended", ok, ...)
+end)
+```
+
+### GetLaunchArguments
+
+```lua
+DataModel:GetLaunchArguments(): ...any
+```
+
+Returns the arguments a spawned [SpawnableScript](SpawnableScript.md) copy was launched with. Returns nothing anywhere else.
+
+### GetSpawnedThreads
+
+```lua
+DataModel:GetSpawnedThreads(signalName: string?): { SpawnedThread }
+```
+
+Server only. Returns the spawned copies that are still running, optionally only those launched with `signalName`.
+
+### IsServerThread
+
+```lua
+DataModel:IsServerThread(): boolean
+```
+
+True in code running in a [ServerScript](ServerScript.md) or a spawned SpawnableScript copy, false in the main client or server runtime.
+
+### GetCurrentThread
+
+```lua
+DataModel:GetCurrentThread(): SpawnedThread?
+```
+
+Returns the `SpawnedThread` handle of the thread this code runs in (a ServerScript's thread or a spawned copy), or `nil` on the main client or server runtime.
+
 ### GetService
 
 ```lua
@@ -130,6 +182,7 @@ Every service in the tree is also reachable as a field named after its class, su
 | [AssetService](AssetService.md) | Shared | Game and server scripts |
 | [BuildService](BuildService.md) | Server | Server scripts only |
 | [CollectionService](CollectionService.md) | Shared | Game and server scripts |
+| [ConnectionService](ConnectionService.md) | Shared | Game and server scripts |
 | [DataStoreService](DataStoreService.md) | Shared | Game and server scripts |
 | [DebrisService](DebrisService.md) | Shared | Game and server scripts |
 | [EnvironmentService](EnvironmentService.md) | Shared | Game and server scripts |
@@ -138,10 +191,11 @@ Every service in the tree is also reachable as a field named after its class, su
 | [GameScriptService](GameScriptService.md) | Game | Game (client) scripts only |
 | [GameStorage](GameStorage.md) | Game | Game (client) scripts only |
 | [GameUI](GameUI.md) | Game | Game (client) scripts only |
+| [HttpService](HttpService.md) | Shared | Game and server scripts |
 | [LightingService](LightingService.md) | Game | Game (client) scripts only |
 | [LoadingService](LoadingService.md) | Shared | Game and server scripts |
 | [MemoryService](MemoryService.md) | Shared | Game and server scripts |
-| [MessagingService](MessagingService.md) | Game | Game (client) scripts only |
+| [MessagingService](MessagingService.md) | Shared | Game and server scripts |
 | [NetworkingService](NetworkingService.md) | Shared | Game and server scripts |
 | [PhysicsService](PhysicsService.md) | Game | Game (client) scripts only |
 | [PluginGUI](PluginGUI.md) | Studio | Studio plugins only |

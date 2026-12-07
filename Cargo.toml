@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["docs/examples"]
+exclude = ["docs/examples", "packages"]
 
 [workspace.package]
 version = "0.2.2"
@@ -13,8 +13,9 @@ shade_class = { path = "crates/shade_class" }
 shade_tween = { path = "crates/shade_tween" }
 shade_extensions = { path = "crates/shade_extensions" }
 shade_update = { path = "crates/shade_update" }
+shade_net = { path = "crates/shade_net" }
 
-bevy = "0.20.1"
+bevy = { version = "0.20.1", features = ["jpeg", "webp", "bmp", "tga", "gif", "exr", "pbr_light_textures"] }
 bevy_egui = "0.43.1"
 mlua = { version = "0.12.3", features = ["luau", "async", "send"] }
 tokio = { version = "1.54.1", features = ["full"] }
@@ -37,9 +38,15 @@ rayon = "1.12.0"
 ab_glyph = "0.2.32"
 rfd = "0.18.0"
 open = "5.4.5"
+ureq = "3.5.2"
+flate2 = "1.1.11"
 
 [profile.dev]
 opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+
+[profile.dev.package.rav1d]
+debug-assertions = false
+overflow-checks = false

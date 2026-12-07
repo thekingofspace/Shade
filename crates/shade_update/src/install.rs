@@ -22,6 +22,7 @@ pub enum Stage {
     Shortcuts,
     Finishing,
     Removing,
+    Rust,
 }
 
 impl Stage {
@@ -36,6 +37,7 @@ impl Stage {
             Self::Shortcuts => "Shortcuts",
             Self::Finishing => "Finishing",
             Self::Removing => "Removing",
+            Self::Rust => "Rust",
         }
     }
 }

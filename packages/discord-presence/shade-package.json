@@ -1,0 +1,11 @@
+{
+  "name": "discord-presence",
+  "display_name": "Discord Rich Presence",
+  "description": "Show what players are doing on their Discord profile. Adds DiscordService with SetActivity and ClearActivity. Talks to the Discord app on the player's computer, needs no SDK and does nothing on servers.",
+  "author": "Shade",
+  "license": "MIT",
+  "tags": ["discord", "social", "presence"],
+  "homepage": "https://github.com/thekingofspace/Shade/tree/master/packages/discord-presence",
+  "min_shade": "0.2.2",
+  "platforms": ["linux", "windows"]
+}

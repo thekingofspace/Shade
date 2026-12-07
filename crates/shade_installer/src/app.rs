@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use shade_update::layout::{self, FolderCheck, FolderState, check_folder};
 use shade_update::notes::{NoteLine, note_lines};
-use shade_update::{Event, InstallDir, InstallOptions, Outcome, Platform, Release, Repository, ShortcutChoice, ShortcutDirs, format_size};
+use shade_update::toolchain::{Requirement, RustPlan, Toolchain};
+use shade_update::{Event, InstallDir, InstallOptions, Outcome, Platform, Release, Repository, RustOptions, ShortcutChoice, ShortcutDirs, format_size};
 
 use crate::cli::Options;
 
@@ -20,10 +21,14 @@ enum Message {
     Folder { path: PathBuf, check: FolderCheck, present: ShortcutChoice, running: bool },
     Event(Event),
     Finished(Result<Done, String>),
+    Toolchain(Box<Toolchain>),
 }
 
+type RustResult = Option<Result<Vec<String>, String>>;
+
 enum Done {
-    Installed { outcome: Outcome, moved_from: Option<PathBuf> },
+    Installed { outcome: Outcome, moved_from: Option<PathBuf>, rust: RustResult },
+    Rust(Result<Vec<String>, String>),
     Uninstalled(PathBuf),
 }
 
@@ -68,11 +73,29 @@ pub struct InstallerApp {
     confirm_uninstall: bool,
     show_notes: bool,
     icon: Option<egui::TextureHandle>,
+    toolchain: Option<Toolchain>,
+    rust: bool,
+    rust_touched: bool,
 }
 
 fn send(tx: &Sender<Message>, ctx: &egui::Context, message: Message) {
     let _ = tx.send(message);
     ctx.request_repaint();
+}
+
+fn detect_toolchain(tx: &Sender<Message>, ctx: &egui::Context) {
+    let tx = tx.clone();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || send(&tx, &ctx, Message::Toolchain(Box::new(Toolchain::detect()))));
+}
+
+fn setup_rust(plan: &RustPlan, report: &mut dyn FnMut(Event), cancel: &AtomicBool) -> Result<Vec<String>, String> {
+    let options = RustOptions::new().map_err(|error| format!("Rust was not installed: {error}"))?;
+    match shade_update::rustup::setup(plan, &options, report, cancel) {
+        Ok(outcome) => Ok(outcome.notes),
+        Err(error) if error.is_cancelled() => Err(String::from("Rust setup was cancelled. Everything it had added was removed.")),
+        Err(error) => Err(format!("Rust was not installed: {error}")),
+    }
 }
 
 fn icon_data() -> Option<egui::IconData> {
@@ -92,7 +115,7 @@ fn open_window(options: Options, renderer: eframe::Renderer) -> Result<(), Strin
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Shade Installer")
         .with_app_id("shade-installer")
-        .with_inner_size([660.0, 620.0])
+        .with_inner_size([680.0, 720.0])
         .with_min_inner_size([520.0, 460.0]);
     if let Some(icon) = icon_data() {
         viewport = viewport.with_icon(icon);
@@ -152,6 +175,7 @@ impl InstallerApp {
             let ctx = ctx.clone();
             std::thread::spawn(move || send(&tx, &ctx, Message::Dirs(ShortcutDirs::detect())));
         }
+        detect_toolchain(&tx, &ctx);
         let root = options.dir.clone().or_else(InstallDir::preferred_root).unwrap_or_default();
         let existing = layout::remembered_root().map(InstallDir::new).filter(InstallDir::is_installed);
         let icon = icon_data().map(|icon| {
@@ -180,7 +204,15 @@ impl InstallerApp {
             confirm_uninstall: false,
             show_notes: false,
             icon,
+            toolchain: None,
+            rust: options.rust.unwrap_or(false),
+            rust_touched: options.rust.is_some(),
         }
+    }
+
+    fn rust_plan(&self) -> Option<RustPlan> {
+        let plan = self.toolchain.as_ref()?.rust_plan();
+        (self.rust && plan.needs_action()).then_some(plan)
     }
 
     fn chosen_path(&self) -> Option<PathBuf> {
@@ -238,10 +270,16 @@ impl InstallerApp {
                     self.inspected = Some(Inspected { path, check, running });
                 }
                 Message::Event(event) => self.event(event),
+                Message::Toolchain(toolchain) => {
+                    if !self.rust_touched {
+                        self.rust = toolchain.rust_plan().needs_action();
+                    }
+                    self.toolchain = Some(*toolchain);
+                }
                 Message::Finished(result) => {
                     self.busy = None;
                     match result {
-                        Ok(Done::Installed { outcome, moved_from }) => {
+                        Ok(Done::Installed { outcome, moved_from, rust }) => {
                             let root = self.chosen_path().unwrap_or_default();
                             let mut message = if outcome.replaced {
                                 format!("Shade {} is installed in {}.", outcome.version, root.display())
@@ -251,9 +289,22 @@ impl InstallerApp {
                             if let Some(old) = moved_from {
                                 message.push_str(&format!(" The old install in {} was removed.", old.display()));
                             }
+                            match rust {
+                                Some(Ok(notes)) => {
+                                    message.push_str(" Rust is installed.");
+                                    self.log.extend(notes);
+                                }
+                                Some(Err(error)) => self.error = Some(error),
+                                None => {}
+                            }
                             self.success = Some(message);
                             self.existing = Some(InstallDir::new(root));
                         }
+                        Ok(Done::Rust(Ok(notes))) => {
+                            self.success = Some(notes.first().cloned().map_or_else(|| String::from("Rust is installed."), |note| format!("Rust is installed. {note}")));
+                            self.log.extend(notes);
+                        }
+                        Ok(Done::Rust(Err(error))) => self.error = Some(error),
                         Ok(Done::Uninstalled(root)) => {
                             self.success = Some(format!("Shade was removed from {}. Projects and Studio settings were kept.", root.display()));
                             if self.existing.as_ref().is_some_and(|existing| existing.root == root) {
@@ -263,6 +314,9 @@ impl InstallerApp {
                         Err(error) => self.error = Some(error),
                     }
                     self.edited_at = Some(Instant::now() - CHECK_DELAY);
+                    self.toolchain = None;
+                    self.rust_touched = false;
+                    detect_toolchain(&self.tx, &self.ctx);
                 }
             }
         }
@@ -310,6 +364,7 @@ impl InstallerApp {
         options.shortcuts = Some((self.choice, dirs));
         options.force = self.installed_here().flatten().is_some_and(|version| !release.offers_update(&version));
         let retire = (self.relocate == Relocate::Move).then(|| self.moving_from()).flatten();
+        let rust_plan = self.rust_plan();
         let cancel = Arc::new(AtomicBool::new(false));
         self.busy = Some(Busy { title: format!("Installing Shade {}", release.version), stage: String::from("Starting"), progress: None, cancel: cancel.clone() });
         self.log.clear();
@@ -330,9 +385,28 @@ impl InstallerApp {
                 if let Err(error) = layout::remember_root(Some(&install.root)) {
                     report(Event::Note(format!("Could not remember the install folder: {error}")));
                 }
-                Ok(Done::Installed { outcome, moved_from })
+                let rust = rust_plan.map(|plan| setup_rust(&plan, &mut report, &cancel));
+                Ok(Done::Installed { outcome, moved_from, rust })
             });
             send(&tx, &ctx, Message::Finished(result));
+        });
+    }
+
+    fn start_rust(&mut self) {
+        let Some(plan) = self.rust_plan() else {
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.busy = Some(Busy { title: String::from("Installing Rust"), stage: String::from("Starting"), progress: None, cancel: cancel.clone() });
+        self.log.clear();
+        self.error = None;
+        self.success = None;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let mut report = |event: Event| send(&tx, &ctx, Message::Event(event));
+            let result = setup_rust(&plan, &mut report, &cancel);
+            send(&tx, &ctx, Message::Finished(Ok(Done::Rust(result))));
         });
     }
 
@@ -516,6 +590,66 @@ impl InstallerApp {
         ui.end_row();
     }
 
+    fn rust_row(&mut self, ui: &mut egui::Ui, busy: bool) {
+        ui.label("Rust");
+        ui.vertical(|ui| {
+            let Some(toolchain) = &self.toolchain else {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.weak("Looking for Rust and a C compiler...");
+                });
+                return;
+            };
+            let plan = toolchain.rust_plan();
+            let platform = toolchain.platform;
+            let actionable = plan.needs_action();
+            let mut wanted = self.rust && actionable;
+            let toggle = ui.add_enabled(!busy && actionable, egui::Checkbox::new(&mut wanted, "Install Rust (rustup + cargo)"));
+            let reason = match &plan {
+                RustPlan::Ready => Some("Rust is already set up."),
+                RustPlan::Manual(_) => Some("This Rust isn't managed by rustup, so the installer can't change it."),
+                _ => None,
+            };
+            if let Some(reason) = reason {
+                let _ = toggle.on_disabled_hover_text(reason);
+            }
+            if actionable && wanted != self.rust {
+                self.rust = wanted;
+                self.rust_touched = true;
+            }
+            let good = egui::Color32::from_rgb(110, 200, 120);
+            let warn = ui.visuals().warn_fg_color;
+            match (&plan, &toolchain.rust) {
+                (RustPlan::Ready, Some(rust)) => {
+                    let place = if rust.cargo.on_path { String::new() } else { format!(" in {}", rust.cargo.folder()) };
+                    ui.colored_label(good, format!("Detected: {}{place}", rust.cargo.version));
+                }
+                (RustPlan::Manual(message), _) => {
+                    ui.colored_label(warn, message);
+                    link(ui, "rustup.rs", shade_update::toolchain::RUSTUP_SITE);
+                }
+                (_, Some(rust)) => {
+                    ui.weak(format!("Detected: {}.", rust.cargo.version));
+                    ui.weak(plan.describe(platform));
+                }
+                (_, None) => {
+                    let text = if self.rust { "Not found." } else { "Not found. Studio can't compile games until Rust is installed." };
+                    ui.colored_label(warn, text);
+                    ui.weak(format!("Shade compiles games with cargo. {}", plan.describe(platform)));
+                }
+            }
+            let requirements: Vec<Requirement> = toolchain.requirements().into_iter().skip(1).filter(|requirement| !requirement.name.starts_with("Rust target")).collect();
+            let missing = requirements.iter().filter(|requirement| requirement.required && !requirement.ok()).count();
+            let title = if missing == 0 { String::from("Also needed to compile games: all found") } else { format!("Also needed to compile games: {missing} missing") };
+            egui::CollapsingHeader::new(title).id_salt(("requirements", missing)).default_open(missing > 0).show(ui, |ui| {
+                for requirement in &requirements {
+                    requirement_view(ui, requirement, good, warn);
+                }
+            });
+        });
+        ui.end_row();
+    }
+
     fn notes(&self, ui: &mut egui::Ui) {
         let Some(release) = self.release().filter(|_| self.show_notes) else {
             return;
@@ -604,6 +738,9 @@ impl InstallerApp {
             if install.clicked() {
                 self.start_install();
             }
+            if installed.is_some() && self.rust_plan().is_some() && ui.add_enabled(!busy, egui::Button::new("Install Rust only").min_size(egui::vec2(120.0, 32.0))).clicked() {
+                self.start_rust();
+            }
             if installed.is_some() {
                 let studio = self.chosen_path().map(|path| InstallDir::new(path).studio());
                 if let Some(studio) = studio.filter(|studio| studio.is_file())
@@ -640,6 +777,46 @@ impl InstallerApp {
             });
         }
     }
+}
+
+fn link(ui: &mut egui::Ui, label: &str, url: &str) {
+    if ui.link(label).on_hover_text(url).clicked() {
+        let _ = open::that_detached(url);
+    }
+}
+
+fn requirement_view(ui: &mut egui::Ui, requirement: &Requirement, good: egui::Color32, warn: egui::Color32) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(&requirement.name).strong());
+        match &requirement.found {
+            Some(found) => {
+                ui.colored_label(good, found);
+            }
+            None if requirement.required => {
+                ui.colored_label(warn, "missing");
+            }
+            None => {
+                ui.weak("not set up");
+            }
+        }
+    });
+    if requirement.ok() {
+        return;
+    }
+    ui.indent(("requirement", &requirement.name), |ui| {
+        ui.add(egui::Label::new(egui::RichText::new(&requirement.missing).weak()).wrap());
+        for hint in &requirement.hints {
+            ui.horizontal(|ui| {
+                if ui.small_button("Copy").on_hover_text("Copy the command").clicked() {
+                    ui.ctx().copy_text(hint.command.clone());
+                }
+                ui.add(egui::Label::new(egui::RichText::new(&hint.command).monospace().size(12.0)).wrap()).on_hover_text(&hint.label);
+            });
+        }
+        if let Some((label, url)) = requirement.link {
+            link(ui, label, url);
+        }
+    });
 }
 
 fn render_notes(ui: &mut egui::Ui, notes: &str) {
@@ -690,6 +867,7 @@ impl eframe::App for InstallerApp {
                     self.folder_row(ui, busy);
                     self.relocate_row(ui, busy);
                     self.shortcut_row(ui, busy);
+                    self.rust_row(ui, busy);
                 });
                 self.notes(ui);
                 ui.add_space(6.0);

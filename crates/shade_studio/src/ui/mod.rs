@@ -1,5 +1,6 @@
 mod assets;
 mod collision_groups;
+mod compile_window;
 mod expose_section;
 mod roblox_report;
 mod explorer;
@@ -55,6 +56,13 @@ pub struct StudioContext<'w> {
     pub graphs: ResMut<'w, shade_core::render::shad::ShaderGraphs>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeTemplate {
+    Surface,
+    Medium,
+    Post,
+}
+
 #[derive(Clone)]
 pub struct DraggedInstance(pub Instance);
 
@@ -83,12 +91,16 @@ pub enum Action {
     ExportModel(Instance),
     OpenScript(Instance),
     OpenPath(PathBuf),
+    OpenSource { path: PathBuf, line: u32 },
+    OpenUrl(&'static str),
     Save,
     Play,
     Stop,
     Compile,
-    BuildStudio,
-    RestartStudio,
+    CancelCompile,
+    ShowCompile(bool),
+    ReloadExtensions { force: bool },
+    QuitForRestart,
     CompileTo { windows: bool, linux: bool },
     NewProject,
     OpenProject,
@@ -123,6 +135,8 @@ pub enum Action {
     NewShader(PathBuf),
     OpenSoundGraph(PathBuf),
     NewSoundGraph(PathBuf),
+    OpenTerrainGraph(PathBuf),
+    NewTerrainGraph(PathBuf, String),
     NewDataFile { folder: PathBuf, extension: &'static str },
     ImportFiles(PathBuf),
     RequestDeleteAsset(PathBuf),
@@ -137,11 +151,12 @@ pub enum Action {
     ClearExposeInstance { target: Instance, key: String },
     ExposeDraft { key: String, value: Option<shade_core::scripting::expose_source::ExposeValue> },
     ToggleCollisionGroups,
+    OpenPackages,
     EnsurePhysicsService,
     EditCollisionGroups { service: Instance, groups: shade_core::instance::collision::CollisionGroups, retag: Vec<(Instance, String)> },
     AssignCollisionGroup { parts: Vec<Instance>, group: String },
     DeleteAsset(PathBuf),
-    NewCodeShader(PathBuf, bool),
+    NewCodeShader(PathBuf, CodeTemplate),
     InsertModel { path: PathBuf, mesh: Option<String> },
     Reveal(Instance),
     ClearReveal,
@@ -185,10 +200,14 @@ pub fn studio_ui(
     context.state.run_due_relayout();
     crate::script_sync::tick(&mut context, time.delta_secs());
     crate::class_sync::tick(&mut context, time.delta_secs());
+    crate::file_sync::tick(&mut context, time.delta_secs());
+    crate::extension_reload::tick(&ctx, &mut context, time.delta_secs(), &mut actions);
     if !context.state.is_playing() {
-        context.state.command_bar.step(time.delta_secs_f64());
+        let state = &mut *context.state;
+        state.command_bar.step(time.delta_secs_f64(), [&state.edit_game, &state.shared_tree, &state.server_tree]);
     }
     crate::plugins::tick(&mut context, time.delta_secs_f64());
+    crate::packages::tick(&mut context);
     if play::shutdown_requested(&context) {
         actions.push(Action::Stop);
     }
@@ -247,9 +266,13 @@ pub fn studio_ui(
     let viewport = root.available_rect_before_wrap();
     viewport_area(&mut root, &mut context, viewport, &mut actions);
     settings::settings_window(&ctx, &mut context.state, &mut context.settings, &mut actions);
+    settings::support_window(&ctx, &mut context.state, &mut actions);
     shader_windows(&ctx, &mut context);
     sound_graph_windows(&ctx, &mut context);
+    terrain_graph_windows(&ctx, &mut context, &mut actions);
     collision_groups::collision_groups_window(&ctx, &context.state, &mut actions);
+    compile_window::compile_window(&ctx, &context.state, viewport, &mut actions);
+    crate::packages::window(&ctx, &mut context, &mut actions);
     roblox_report::report_window(&ctx, &context.state, &mut actions);
     crate::plugins::widget_windows(&ctx, &mut contexts, &mut context);
     animation_window(&ctx, &mut context);
@@ -257,6 +280,7 @@ pub fn studio_ui(
         actions.push(Action::Navigate(Navigation::Restart(binary)));
     }
     show_modal(&ctx, &mut context.state, &mut actions);
+    restart_modal(&ctx, &context.state);
     let control = context.keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::SuperLeft, KeyCode::SuperRight]);
     let save_pressed = control && context.keys.just_pressed(KeyCode::KeyS);
     shortcuts(&ctx, &context.state, save_pressed, &mut actions);
@@ -288,6 +312,26 @@ pub fn studio_ui(
     Ok(())
 }
 
+pub fn explorer_collapse_id(uuid: uuid::Uuid) -> egui::Id {
+    egui::Id::new(("explorer", uuid))
+}
+
+fn restart_modal(ctx: &egui::Context, state: &StudioState) {
+    let crate::extension_reload::Phase::Restarting { started } = &state.reload.phase else {
+        return;
+    };
+    egui::Modal::new(egui::Id::new("extension_restart")).show(ctx, |ui| {
+        ui.set_min_width(340.0);
+        ui.heading("Reloading extensions");
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(format!("Starting the rebuilt Studio… {} s", started.elapsed().as_secs()));
+        });
+        ui.weak("Unsaved changes, the camera, selection and layout move over to it. This window closes once it is running.");
+    });
+    ctx.request_repaint_after(std::time::Duration::from_millis(250));
+}
+
 const SOURCEMAP_INTERVAL: f32 = 1.0;
 const IPC_REQUESTS_PER_FRAME: usize = 64;
 
@@ -299,6 +343,10 @@ fn service_ipc(context: &mut StudioContext, actions: &mut Vec<Action>) {
         let Some(request) = context.state.ipc.as_ref().and_then(crate::ipc::IpcServer::next) else {
             break;
         };
+        if request.action.starts_with("packages_") && !context.state.reload.restarting() {
+            crate::packages::ipc(context, &request.action, &request.args, request.reply);
+            continue;
+        }
         let result = crate::ipc::handle(context, actions, &request.action, &request.args);
         let _ = request.reply.send(result);
     }
@@ -372,6 +420,9 @@ fn shortcuts(ctx: &egui::Context, state: &StudioState, save_pressed: bool, actio
     }
     crate::modelling::shortcuts(ctx, actions);
     let pressed = |modifiers: Modifiers, key: Key| ctx.input_mut(|input| input.consume_shortcut(&KeyboardShortcut::new(modifiers, key)));
+    if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::R) {
+        actions.push(Action::ReloadExtensions { force: false });
+    }
     if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || pressed(Modifiers::COMMAND, Key::Y) {
         actions.push(Action::Redo);
     } else if pressed(Modifiers::COMMAND, Key::Z) {
@@ -549,28 +600,18 @@ fn poll_events(context: &mut StudioContext, actions: &mut Vec<Action>) {
             }
             StudioEvent::Compiled(result) => {
                 context.state.compiling = false;
+                let cancelled = context.state.compile_job.as_ref().is_some_and(|job| job.is_cancelled());
                 context.state.status = match result {
                     Ok(count) => format!("Compiled {count} build(s)"),
-                    Err(message) => {
-                        context.state.modal = Some(StudioModal::Error(message));
-                        String::from("Compile failed")
-                    }
+                    Err(_) if cancelled => String::from(crate::compile::CANCELLED),
+                    Err(_) => String::from("Compile failed (see the Compile window and the Output)"),
                 };
+                context.state.compile_window = true;
                 context.state.refresh_assets();
             }
-            StudioEvent::StudioBuilt(result) => {
-                context.state.building_studio = false;
-                match result {
-                    Ok(binary) => {
-                        context.state.studio_build = Some(binary);
-                        context.state.status = String::from("Studio with extensions is ready: Project > Restart Studio with Extensions");
-                    }
-                    Err(message) => {
-                        context.state.modal = Some(StudioModal::Error(message));
-                        context.state.status = String::from("Studio build failed");
-                    }
-                }
-            }
+            StudioEvent::ExtensionBuild(event) => crate::extension_reload::event(context, event),
+            StudioEvent::ExtensionsWatched(hash) => crate::extension_reload::watched(context, hash),
+            StudioEvent::Restarted(result) => crate::extension_reload::restart_result(context, result, actions),
             StudioEvent::Status(message) => context.state.status = message,
             StudioEvent::RobloxImported(result) => crate::roblox_studio::finish_import(context, result),
             StudioEvent::ExposeLoaded { source_path, result, modified } => crate::expose_panel::loaded(context, source_path, result, modified),
@@ -580,6 +621,7 @@ fn poll_events(context: &mut StudioContext, actions: &mut Vec<Action>) {
             StudioEvent::ScriptFolders(scans) => crate::script_sync::apply(context, scans),
             StudioEvent::ClassesScanned(scan) => crate::class_sync::apply(context, scan),
             StudioEvent::ClassIcons(images) => icons::set_class_icons(images),
+            StudioEvent::FilesSynced(scan) => crate::file_sync::apply(context, scan),
             StudioEvent::AssetsChanged(message) => {
                 context.state.status = message;
                 context.state.refresh_assets();
@@ -596,6 +638,13 @@ fn poll_events(context: &mut StudioContext, actions: &mut Vec<Action>) {
                 context.state.sound_graph_editors.push(crate::sound_graph_editor::SoundGraphEditor::open(path, root, graph));
             }
             StudioEvent::SoundGraphOpened { result: Err(message), .. } => context.state.modal = Some(StudioModal::Error(message)),
+            StudioEvent::TerrainGraphOpened { path, result: Ok(graph) } => {
+                if let Some(mut previous) = context.state.terrain_graph_editors.iter().position(|editor| editor.path == path).map(|index| context.state.terrain_graph_editors.remove(index)) {
+                    previous.close();
+                }
+                context.state.terrain_graph_editors.push(crate::terrain_graph_editor::TerrainGraphEditor::open(path, graph));
+            }
+            StudioEvent::TerrainGraphOpened { result: Err(message), .. } => context.state.modal = Some(StudioModal::Error(message)),
             StudioEvent::ModelLoaded { relative, mesh, result: Ok(model) } => insert_model(context, &relative, mesh.as_deref(), &model),
             StudioEvent::ModelLoaded { result: Err(message), .. } => context.state.modal = Some(StudioModal::Error(message)),
             StudioEvent::AnimationOpened { name, result: Ok(data) } => {
@@ -633,6 +682,7 @@ pub(crate) fn default_parent(state: &StudioState, class: &'static ClassDescripto
     match class.name {
         "Script" => game.script_service().map(ClassHandle::into_instance),
         "ModuleScript" => state.displayed_shared().find_first_child_of_class("GameModuleService"),
+        "ServerScript" | "SpawnableScript" => state.displayed_server().and_then(|server| server.find_first_child_of_class("ServerScriptService")),
         "Skybox" => game.lighting().map(ClassHandle::into_instance),
         _ => game.workspace().map(ClassHandle::into_instance),
     }
@@ -686,24 +736,51 @@ fn take_pending(context: &mut StudioContext) -> Option<Navigation> {
     }
 }
 
-pub(crate) fn create_script_file(context: &mut StudioContext, instance: &Instance) {
-    let Some(path) = desired_script_path(instance, &context.state.scene) else {
+pub(crate) fn create_script_file(state: &mut StudioState, instance: &Instance) {
+    let Some(path) = desired_script_path(instance, &state.scene) else {
         return;
     };
     let _ = instance.set_property("SourcePath", Variant::String(path.clone()));
-    context.state.remember_script_tree(instance);
-    let tree = context.state.script_tree(instance);
-    let sender = context.state.emitter();
-    let state = &context.state;
+    state.remember_script_tree(instance);
+    let tree = state.script_tree(instance);
+    let sender = state.emitter();
     state.script_files.create(state.project.root(), &path, template_for(instance), tree, sender);
 }
 
 pub(crate) fn record(context: &mut StudioContext, edit: Edit) {
-    if !context.state.is_playing() {
-        context.state.history.record(edit);
-        context.state.last_edit_serial = crate::state::next_edit_serial();
-        context.state.redo_in_animator = false;
+    context.state.record(edit);
+}
+
+pub(crate) enum InsertFailure {
+    NeedsParent(String),
+    Refused(String),
+}
+
+pub(crate) fn insert_instance(state: &mut StudioState, class: &'static ClassDescriptor, parent: Option<Instance>) -> Result<Instance, InsertFailure> {
+    let parent = parent.filter(|parent| class.accepts_parent(parent)).or_else(|| default_parent(state, class));
+    let Some(parent) = parent else {
+        return Err(InsertFailure::NeedsParent(format!("{} must be inserted into a {}", class.name, class.required_parents().join(" or "))));
+    };
+    let instance = Instance::new(class.name).map_err(|error| InsertFailure::Refused(error.to_string()))?;
+    instance.set_parent(Some(&parent)).map_err(|error| InsertFailure::Refused(error.to_string()))?;
+    if instance.is_a("BaseScript") {
+        create_script_file(state, &instance);
     }
+    if let Some(camera) = state.data_model().and_then(|game| game.current_camera()) {
+        let cframe = camera.cframe();
+        if let Some(part) = instance.cast::<shade_core::instance::BasePart>() {
+            part.set_position(cframe.position() + cframe.look_vector() * 12.0);
+        }
+        use shade_core::instance::overlap;
+        let target = (cframe.position() + cframe.look_vector() * 24.0).to_vec3();
+        let layers = if overlap::is_layer(&instance) { vec![instance.clone()] } else { overlap::layers(&instance) };
+        for layer in layers.iter().filter(|layer| !overlap::is_base_layer(layer)) {
+            overlap::set_region(layer, shade_core::datatypes::CFrame::from_parts(target, bevy::math::Mat3::IDENTITY));
+        }
+    }
+    state.record(Edit::parent(&instance, None, None));
+    state.mark_dirty();
+    Ok(instance)
 }
 
 pub(crate) fn record_group(context: &mut StudioContext, label: &str, mut edits: Vec<Edit>) {
@@ -772,6 +849,7 @@ pub(crate) fn start_compile(context: &mut StudioContext, platforms: Option<(bool
     }
     context.state.save_in_background();
     context.state.compiling = true;
+    context.state.compile_window = true;
     context.state.status = String::from("Compiling…");
     let mut project = context.state.project.clone();
     if let Some((windows, linux)) = platforms {
@@ -780,7 +858,15 @@ pub(crate) fn start_compile(context: &mut StudioContext, platforms: Option<(bool
         settings.compile.linux = linux;
         project = project.with_settings(settings);
     }
-    compile::start(project, context.settings.engine_root(), context.output.clone(), context.state.emitter());
+    context.state.compile_job = Some(compile::start(project, context.settings.engine_root(), context.output.clone(), context.state.emitter()));
+}
+
+pub(crate) fn cancel_compile(context: &mut StudioContext) -> bool {
+    let cancelled = context.state.compile_job.as_ref().is_some_and(|job| job.cancel());
+    if cancelled {
+        context.state.status = String::from("Cancelling the compile…");
+    }
+    cancelled
 }
 
 fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
@@ -812,6 +898,10 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
             };
             context.state.shader_editors.retain(|editor| !editor.path.starts_with(&path));
             context.state.sound_graph_editors.retain(|editor| !editor.path.starts_with(&path));
+            for editor in context.state.terrain_graph_editors.iter_mut().filter(|editor| editor.path.starts_with(&path)) {
+                editor.close();
+            }
+            context.state.terrain_graph_editors.retain(|editor| !editor.path.starts_with(&path));
             let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|elapsed| elapsed.as_secs()).unwrap_or_default();
             let trash = root.join(crate::script_files::TRASH_DIR).join("assets").join(stamp.to_string()).join(&relative);
             let sender = context.state.emitter();
@@ -888,6 +978,42 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
                 let _ = sender.send(StudioEvent::FilesAdded { message, opened: None });
             });
         }
+        Action::OpenTerrainGraph(path) => {
+            if let Some(editor) = context.state.terrain_graph_editors.iter_mut().find(|editor| editor.path == path) {
+                editor.open = true;
+                return;
+            }
+            let sender = context.state.emitter();
+            spawn_blocking(move || {
+                let result = std::fs::read(&path)
+                    .map_err(|error| format!("{}: {error}", path.display()))
+                    .and_then(|bytes| shade_core::voxel::terrain::TerrainGraph::parse(&bytes));
+                let _ = sender.send(StudioEvent::TerrainGraphOpened { path, result });
+            });
+        }
+        Action::NewTerrainGraph(folder, template) => {
+            let sender = context.state.emitter();
+            spawn_blocking(move || {
+                let extension = shade_core::voxel::terrain::TERRAIN_GRAPH_EXTENSION;
+                let stem: String = if template == "Blank" { String::from("NewTerrain") } else { template.chars().filter(|character| character.is_alphanumeric()).collect() };
+                let mut index = 0;
+                let path = loop {
+                    let name = if index == 0 { format!("{stem}.{extension}") } else { format!("{stem}{index}.{extension}") };
+                    let candidate = folder.join(name);
+                    if !candidate.exists() {
+                        break candidate;
+                    }
+                    index += 1;
+                };
+                let graph = shade_core::voxel::terrain::templates::template(&template);
+                let result = std::fs::create_dir_all(&folder)
+                    .and_then(|_| shade_core::project::write_atomic(&path, graph.to_json().as_bytes()))
+                    .map(|_| graph)
+                    .map_err(|error| format!("{}: {error}", path.display()));
+                let _ = sender.send(StudioEvent::TerrainGraphOpened { path, result });
+            });
+            context.state.refresh_assets();
+        }
         Action::NewSoundGraph(folder) => {
             let sender = context.state.emitter();
             spawn_blocking(move || {
@@ -920,9 +1046,13 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
                 let _ = sender.send(StudioEvent::ModelLoaded { relative, mesh, result });
             });
         }
-        Action::NewCodeShader(folder, medium) => {
+        Action::NewCodeShader(folder, kind) => {
             let sender = context.state.emitter();
-            let (stem, template) = if medium { ("NewMedium", shade_core::shading::MEDIUM_TEMPLATE) } else { ("NewShader", shade_core::shading::CODE_TEMPLATE) };
+            let (stem, template) = match kind {
+                CodeTemplate::Surface => ("NewShader", shade_core::shading::CODE_TEMPLATE),
+                CodeTemplate::Medium => ("NewMedium", shade_core::shading::MEDIUM_TEMPLATE),
+                CodeTemplate::Post => ("NewPostShader", shade_core::shading::post::TEMPLATE),
+            };
             spawn_blocking(move || {
                 let mut index = 0;
                 let path = loop {
@@ -1017,33 +1147,17 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
                 context.state.status = String::from("Ready");
             }
         }
-        Action::Insert { class, parent } => {
-            let parent = parent.filter(|parent| class.accepts_parent(parent)).or_else(|| default_parent(&context.state, class));
-            let Some(parent) = parent else {
-                context.state.status = format!("{} must be inserted into a {}", class.name, class.required_parents().join(" or "));
-                return;
-            };
-            let Ok(instance) = Instance::new(class.name) else {
-                return;
-            };
-            if let Err(error) = instance.set_parent(Some(&parent)) {
-                context.state.modal = Some(StudioModal::Error(error.to_string()));
-                return;
-            }
-            if instance.is_a("BaseScript") {
-                create_script_file(context, &instance);
-            }
-            if let (Some(part), Some(camera)) =
-                (instance.cast::<shade_core::instance::BasePart>(), context.state.data_model().and_then(|game| game.current_camera()))
-            {
-                let cframe = camera.cframe();
-                part.set_position(cframe.position() + cframe.look_vector() * 12.0);
-            }
-            record(context, Edit::Parent { instance: instance.clone(), from: None, to: Some(parent) });
-            context.state.select(Some(instance));
-            context.state.mark_dirty();
-        }
+        Action::Insert { class, parent } => match insert_instance(&mut context.state, class, parent) {
+            Ok(instance) => context.state.status = format!("Inserted {} into {}", instance.name(), instance.parent().map(|parent| parent.name()).unwrap_or_default()),
+            Err(InsertFailure::NeedsParent(message)) => context.state.status = message,
+            Err(InsertFailure::Refused(message)) => context.state.modal = Some(StudioModal::Error(message)),
+        },
         Action::BeginRename(instance) => {
+            if let Some(reason) = shade_core::instance::overlap::locked_reason(&instance) {
+                context.state.status = reason.clone();
+                context.output.warn(reason);
+                return;
+            }
             let name = instance.name();
             context.state.renaming = Some((instance, name));
         }
@@ -1065,7 +1179,7 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
                 if let Ok(copy) = instance.clone_instance()
                     && copy.set_parent(parent.as_ref()).is_ok()
                 {
-                    edits.push(Edit::Parent { instance: copy.clone(), from: None, to: parent });
+                    edits.push(Edit::parent(&copy, None, None));
                     copies.push(copy);
                 }
             }
@@ -1084,10 +1198,16 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
                 if instance.is_identity_locked() || parent.is_none() {
                     continue;
                 }
+                if let Some(reason) = shade_core::instance::overlap::locked_reason(&instance) {
+                    context.state.status = reason.clone();
+                    context.output.warn(reason);
+                    continue;
+                }
                 context.state.remember_script_tree(&instance);
+                let index = instance.child_index();
                 if instance.set_parent(None).is_ok() {
                     context.state.detach_script_files(&instance);
-                    edits.push(Edit::Parent { instance: instance.clone(), from: parent, to: None });
+                    edits.push(Edit::parent(&instance, parent, index));
                 }
             }
             if !edits.is_empty() {
@@ -1111,8 +1231,9 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
                 if previous.as_ref() == Some(&parent) {
                     continue;
                 }
+                let index = target.child_index();
                 match target.set_parent(Some(&parent)) {
-                    Ok(()) => edits.push(Edit::Parent { instance: target.clone(), from: previous, to: Some(parent.clone()) }),
+                    Ok(()) => edits.push(Edit::parent(target, previous, index)),
                     Err(error) => failures.push(error.to_string()),
                 }
             }
@@ -1129,6 +1250,10 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
         }
         Action::SetProperty { instance, property, value } => set_property_recorded(context, instance, property, value),
         Action::ToggleCollisionGroups => context.state.collision_groups_open = !context.state.collision_groups_open,
+        Action::OpenPackages => {
+            let state = &mut *context.state;
+            state.packages.open_window(&context.settings, &state.project);
+        }
         Action::ImportRoblox => crate::roblox_studio::begin_import(context),
         Action::ExportRoblox => crate::roblox_studio::begin_export(context),
         Action::CloseRobloxReport => context.state.roblox_report = None,
@@ -1279,6 +1404,7 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
         Action::ExportModel(instance) => match encode_model(&instance) {
             Ok(bytes) => {
                 let path = context.state.project.assets_dir().join(format!("{}.{MODEL_EXTENSION}", instance.name()));
+                context.state.file_sync.own.expect(&path, &bytes);
                 let sender = context.state.emitter();
                 spawn_blocking(move || {
                     let message = match shade_core::project::write_atomic(&path, &bytes) {
@@ -1302,6 +1428,11 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
             }
         }
         Action::OpenPath(path) => context.state.open_path(path),
+        Action::OpenSource { path, line } => {
+            let command = context.settings.output.editor_command.trim().to_string();
+            context.state.open_in_editor(&command, path, line);
+        }
+        Action::OpenUrl(url) => context.state.open_url(url),
         Action::Save => {
             context.state.animation_editor.restore();
             context.state.save_in_background();
@@ -1310,18 +1441,16 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
         Action::Play => play::start(context),
         Action::Stop => play::stop(context),
         Action::Compile => start_compile(context, None),
-        Action::BuildStudio => {
-            if !context.state.building_studio {
-                context.state.building_studio = true;
-                context.state.status = String::from("Building Studio with extensions…");
-                crate::compile::start_studio_build(context.state.project.clone(), context.settings.engine_root(), context.output.clone(), context.state.emitter());
+        Action::CancelCompile => {
+            cancel_compile(context);
+        }
+        Action::ShowCompile(open) => context.state.compile_window = open,
+        Action::ReloadExtensions { force } => {
+            if let Err(message) = crate::extension_reload::request(context, force, false) {
+                context.state.status = message;
             }
         }
-        Action::RestartStudio => {
-            if let Some(binary) = context.state.studio_build.clone() {
-                guarded(context, Navigation::Restart(binary), commands);
-            }
-        }
+        Action::QuitForRestart => navigate(context, Navigation::Exit, commands),
         Action::CompileTo { windows, linux } => start_compile(context, Some((windows, linux))),
         Action::NewProject => context.state.pick_folder(FolderPurpose::NewProject),
         Action::OpenProject => context.state.pick_folder(FolderPurpose::OpenProject),
@@ -1399,12 +1528,9 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
             Err(error) => context.state.modal = Some(StudioModal::NewExtension { name, error: Some(error) }),
         },
         Action::RefreshAssets => context.state.refresh_assets(),
-        Action::OpenSettings => {
-            context.state.settings.draft = context.state.project.settings().clone();
-            context.state.settings.project_name = context.state.project.name().to_string();
-            context.state.settings.open = true;
-        }
+        Action::OpenSettings => context.state.open_settings(),
         Action::SaveProjectSettings(name, settings) => {
+            let splash_switched_off = context.state.project.settings().show_splash && !settings.show_splash;
             let result = context
                 .state
                 .project
@@ -1415,6 +1541,9 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
                     context.project.project = context.state.project.clone();
                     context.settings.remember(&context.state.project);
                     context.state.status = String::from("Project settings saved");
+                    if splash_switched_off {
+                        context.state.settings.support = true;
+                    }
                 }
                 Err(error) => context.state.modal = Some(StudioModal::Error(error.to_string())),
             }
@@ -1674,6 +1803,96 @@ fn sound_graph_windows(ctx: &egui::Context, context: &mut StudioContext) {
     }
 }
 
+fn terrain_generators(game: &Instance, root: &Path, path: &Path) -> Vec<Instance> {
+    game.cached_descendants()
+        .iter()
+        .filter(|instance| instance.class_name() == "TerrainGenerator")
+        .filter(|instance| instance.with_state(|state: &shade_core::instance::voxel::TerrainGeneratorState| !state.graph.is_empty() && root.join(&state.graph) == path).unwrap_or(false))
+        .cloned()
+        .collect()
+}
+
+fn terrain_graph_windows(ctx: &egui::Context, context: &mut StudioContext, actions: &mut Vec<Action>) {
+    use crate::terrain_graph_editor::EditorRequest;
+    use shade_core::voxel::terrain::eval::ParamValue;
+    if context.state.terrain_graph_editors.is_empty() {
+        return;
+    }
+    let root = context.state.vfs.root().to_path_buf();
+    let images = context.state.assets.assets.files_matching(&root, shade_core::instance::AssetFilter::Image);
+    let mut materials: Vec<String> = context.state.edit_game.cached_descendants().iter().filter(|instance| instance.class_name() == "Material").map(|instance| instance.name()).collect();
+    materials.sort();
+    materials.dedup();
+    let game = context.state.edit_game.clone();
+    let mut requests = Vec::new();
+    for editor in &mut context.state.terrain_graph_editors {
+        editor.root = Some(root.clone());
+        if let Some(first) = terrain_generators(&game, &root, &editor.path).first()
+            && let Some(state) = first.with_state(|state: &shade_core::instance::voxel::TerrainGeneratorState| state.clone())
+        {
+            editor.region = (state.seed, state.size.to_vec3());
+            editor.set_parameter_values(shade_core::scripting::terrain_api::parameter_values(&state));
+        }
+        requests.extend(editor.show(ctx, &images, &materials));
+    }
+    for editor in context.state.terrain_graph_editors.iter_mut().filter(|editor| !editor.open && !editor.dirty) {
+        editor.close();
+    }
+    context.state.terrain_graph_editors.retain(|editor| editor.open || editor.dirty);
+    for request in requests {
+        match request {
+            EditorRequest::Save(path, json) => {
+                let sender = context.state.emitter();
+                spawn_blocking(move || {
+                    let message = match shade_core::project::write_atomic(&path, json.as_bytes()) {
+                        Ok(()) => {
+                            shade_core::voxel::terrain::plans::reload(&path);
+                            format!("Saved {}", path.display())
+                        }
+                        Err(error) => format!("Could not save {}: {error}", path.display()),
+                    };
+                    let _ = sender.send(StudioEvent::Status(message));
+                });
+            }
+            EditorRequest::Generate(path) => {
+                let generators = terrain_generators(&game, &root, &path);
+                context.state.status = if generators.is_empty() { String::from("No TerrainGenerator uses this graph yet; set one's Graph property to it") } else { format!("Regenerating {} terrain generator(s)", generators.len()) };
+                for generator in generators {
+                    shade_core::render::terrain::request_regenerate(&generator);
+                }
+            }
+            EditorRequest::Clear(path) => {
+                for generator in terrain_generators(&game, &root, &path) {
+                    shade_core::render::terrain::clear_generator(&generator);
+                }
+            }
+            EditorRequest::SetParameter(path, name, kind, value) => {
+                for generator in terrain_generators(&game, &root, &path) {
+                    match &value {
+                        ParamValue::Unset => {
+                            actions.push(Action::SetShaderParameter { instance: generator.clone(), name: name.clone(), value: None });
+                            actions.push(Action::SetShaderTexture { instance: generator.clone(), name: name.clone(), path: None });
+                        }
+                        ParamValue::Material(material) => {
+                            actions.push(Action::SetShaderTexture { instance: generator.clone(), name: name.clone(), path: Some(format!("{}{material}", shade_core::scripting::terrain_api::MATERIAL_PREFIX)) });
+                        }
+                        ParamValue::Values(values) => {
+                            let kind = match kind {
+                                shade_core::voxel::terrain::plan::ParamKind::Bool => shade_core::shading::parameters::ParameterKind::Bool,
+                                shade_core::voxel::terrain::plan::ParamKind::Vector => shade_core::shading::parameters::ParameterKind::Vector3,
+                                shade_core::voxel::terrain::plan::ParamKind::Color => shade_core::shading::parameters::ParameterKind::Color3,
+                                _ => shade_core::shading::parameters::ParameterKind::Number,
+                            };
+                            let parameter = shade_core::shading::parameters::ShaderParameter::new(kind, [values[0], values[1], values[2], 0.0]);
+                            actions.push(Action::SetShaderParameter { instance: generator.clone(), name: name.clone(), value: Some(parameter) });
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn open_animation(context: &mut StudioContext, path: PathBuf) {
     let sender = context.state.emitter();
     spawn_blocking(move || {
@@ -1768,9 +1987,8 @@ fn insert_model(context: &mut StudioContext, relative: &str, mesh: Option<&str>,
         context.state.modal = Some(StudioModal::Error(error.to_string()));
         return;
     }
-    record(context, Edit::Parent { instance: instance.clone(), from: None, to: Some(workspace.instance().clone()) });
+    record(context, Edit::parent(&instance, None, None));
     context.state.status = format!("Inserted {}", instance.name());
-    context.state.select(Some(instance));
     context.state.mark_dirty();
 }
 
@@ -1800,6 +2018,30 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn inserting_keeps_the_selection_and_the_explorer_as_they_were() {
+        let root = std::env::temp_dir().join(format!("shade-insert-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut state = StudioState::new(crate::state::load_project(&root.join("Game"), true).unwrap());
+        let workspace = state.edit_game.find_first_child_of_class("Workspace").unwrap();
+        let part = Instance::new("Part").unwrap();
+        part.set_parent(Some(&workspace)).unwrap();
+        state.select(Some(part.clone()));
+        let folder = shade_core::instance::class_registry().get("Folder").unwrap();
+        let inserted = insert_instance(&mut state, folder, Some(part.clone())).ok().expect("the folder is inserted");
+        assert_eq!(inserted.parent().as_ref(), Some(&part));
+        assert_eq!(state.selected_instances(), vec![part.clone()], "the selection stays on what the user picked");
+        assert!(state.reveal.is_none(), "nothing asks the Explorer to expand the parent");
+        assert!(state.dirty);
+        let current = state.selection.clone();
+        let second = insert_instance(&mut state, folder, current).ok().expect("a second insert goes into the same parent");
+        assert_eq!(second.parent().as_ref(), Some(&part));
+        state.history.undo().unwrap().0.unwrap();
+        assert!(second.parent().is_none(), "each insert is its own undo step");
+        assert_eq!(inserted.parent().as_ref(), Some(&part));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

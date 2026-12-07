@@ -1,6 +1,6 @@
 The abstract base of every visible GUI object.
 
-Frame, TextLabel, ImageLabel, ScrollingFrame, CanvasGroup and ViewportFrame all share these properties.
+Frame, TextLabel, ImageLabel, ScrollingFrame, CanvasGroup, ViewportFrame and VideoFrame all share these properties.
 
 Children of a GuiObject are laid out inside the area left after its [UIPadding](UIPadding.md). A [Shadable](Shadable.md) child draws its shader over the object, with the object's rounded corners.
 

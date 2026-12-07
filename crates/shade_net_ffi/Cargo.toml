@@ -1,0 +1,15 @@
+[package]
+name = "shade_net_ffi"
+version.workspace = true
+edition.workspace = true
+description = "C ABI for the Shade connection protocol (shade_net): connect to or host ConnectionService endpoints from C, C++, C#, Python and other languages."
+
+[lib]
+name = "shade_net_c"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+shade_net.workspace = true
+tokio.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true

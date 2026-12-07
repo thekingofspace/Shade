@@ -11,7 +11,8 @@ const WEIGHT_SCAN_LIMIT: usize = 1_000_000;
 const MERGE_WINDOW: Duration = Duration::from_millis(600);
 
 pub enum Edit {
-    Parent { instance: Instance, from: Option<Instance>, to: Option<Instance> },
+    Parent { instance: Instance, from: Option<Instance>, to: Option<Instance>, from_index: Option<usize>, to_index: Option<usize> },
+    Order { parent: Instance, from: Vec<Instance>, to: Vec<Instance> },
     Property { instance: Instance, property: &'static str, from: Variant, to: Variant },
     Attribute { instance: Instance, name: String, from: Option<Variant>, to: Option<Variant> },
     Tag { instance: Instance, tag: String, added: bool },
@@ -22,11 +23,16 @@ pub enum Edit {
 }
 
 impl Edit {
+    pub fn parent(instance: &Instance, from: Option<Instance>, from_index: Option<usize>) -> Edit {
+        Edit::Parent { instance: instance.clone(), from, to: instance.parent(), from_index, to_index: instance.child_index() }
+    }
+
     fn describe(&self) -> String {
         match self {
             Self::Parent { instance, from: None, .. } => format!("insert {}", instance.name()),
             Self::Parent { instance, to: None, .. } => format!("delete {}", instance.name()),
             Self::Parent { instance, .. } => format!("move {}", instance.name()),
+            Self::Order { parent, .. } => format!("reorder {}", parent.name()),
             Self::Property { instance, property, .. } => format!("{property} of {}", instance.name()),
             Self::Attribute { instance, name, .. } => format!("attribute {name} of {}", instance.name()),
             Self::Tag { instance, tag, added: true } => format!("add tag {tag} to {}", instance.name()),
@@ -41,7 +47,8 @@ impl Edit {
     fn weight(&self) -> usize {
         EDIT_OVERHEAD
             + match self {
-                Self::Parent { instance, from, to } if from.is_none() || to.is_none() => instance.subtree_size(WEIGHT_SCAN_LIMIT) * INSTANCE_WEIGHT,
+                Self::Parent { instance, from, to, .. } if from.is_none() || to.is_none() => instance.subtree_size(WEIGHT_SCAN_LIMIT) * INSTANCE_WEIGHT,
+                Self::Order { from, to, .. } => (from.len() + to.len()) * std::mem::size_of::<Instance>(),
                 Self::Parent { .. } | Self::Property { .. } | Self::Attribute { .. } | Self::Tag { .. } | Self::ShaderParameter { .. } | Self::ShaderTexture { .. } => 0,
                 Self::ScriptFile { before, after, .. } => before.len() + after.len(),
                 Self::Group { edits, .. } => edits.iter().map(Edit::weight).sum(),
@@ -50,7 +57,7 @@ impl Edit {
 
     fn attachments(&self, forward: bool, found: &mut Vec<(Instance, bool)>) {
         match self {
-            Self::Parent { instance, from, to } => {
+            Self::Parent { instance, from, to, .. } => {
                 let (source, target) = if forward { (from, to) } else { (to, from) };
                 match (source.is_some(), target.is_some()) {
                     (true, false) => found.push((instance.clone(), false)),
@@ -58,7 +65,7 @@ impl Edit {
                     _ => {}
                 }
             }
-            Self::Property { .. } | Self::Attribute { .. } | Self::Tag { .. } | Self::ScriptFile { .. } | Self::ShaderParameter { .. } | Self::ShaderTexture { .. } => {}
+            Self::Order { .. } | Self::Property { .. } | Self::Attribute { .. } | Self::Tag { .. } | Self::ScriptFile { .. } | Self::ShaderParameter { .. } | Self::ShaderTexture { .. } => {}
             Self::Group { edits, .. } => {
                 for edit in edits {
                     edit.attachments(forward, found);
@@ -69,9 +76,17 @@ impl Edit {
 
     fn apply(&self, forward: bool) -> Result<(), String> {
         match self {
-            Self::Parent { instance, from, to } => {
-                let target = if forward { to } else { from };
-                instance.set_parent(target.as_ref()).map_err(|error| error.to_string())
+            Self::Parent { instance, from, to, from_index, to_index } => {
+                let (target, index) = if forward { (to, to_index) } else { (from, from_index) };
+                match (target, index) {
+                    (Some(target), Some(index)) => instance.set_parent_at(Some(target), *index),
+                    _ => instance.set_parent(target.as_ref()),
+                }
+                .map_err(|error| error.to_string())
+            }
+            Self::Order { parent, from, to } => {
+                parent.reorder_children(if forward { to } else { from });
+                Ok(())
             }
             Self::Property { instance, property, from, to } => {
                 let value = if forward { to } else { from };
@@ -188,6 +203,10 @@ impl History {
     }
 
 
+    pub fn steps(&self) -> usize {
+        self.undo.len() + self.redo.len()
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -219,5 +238,63 @@ impl History {
         self.undo.clear();
         self.redo.clear();
         self.bytes = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(parent: &Instance) -> Vec<String> {
+        parent.children().iter().map(Instance::name).collect()
+    }
+
+    fn folder(name: &str, parent: Option<&Instance>) -> Instance {
+        let instance = Instance::new("Folder").unwrap();
+        instance.set_name(name).unwrap();
+        instance.set_parent(parent).unwrap();
+        instance
+    }
+
+    #[test]
+    fn undoing_a_delete_or_move_restores_the_child_position() {
+        let parent = folder("Parent", None);
+        let other = folder("Other", None);
+        let [_, middle, last] = ["A", "B", "C"].map(|name| folder(name, Some(&parent)));
+        let mut history = History::default();
+        let index = middle.child_index();
+        middle.set_parent(None).unwrap();
+        history.record(Edit::parent(&middle, Some(parent.clone()), index));
+        assert_eq!(names(&parent), ["A", "C"]);
+        history.undo().unwrap().0.unwrap();
+        assert_eq!(names(&parent), ["A", "B", "C"], "undo puts the deleted child back where it was");
+        history.redo().unwrap().0.unwrap();
+        history.undo().unwrap().0.unwrap();
+        assert_eq!(names(&parent), ["A", "B", "C"]);
+        let index = last.child_index();
+        folder("Z", Some(&other));
+        last.set_parent(Some(&other)).unwrap();
+        history.record(Edit::Group { label: String::from("reparent"), edits: vec![Edit::parent(&last, Some(parent.clone()), index)] });
+        let moved_to = last.child_index();
+        history.undo().unwrap().0.unwrap();
+        assert_eq!(names(&parent), ["A", "B", "C"]);
+        history.redo().unwrap().0.unwrap();
+        assert_eq!(last.child_index(), moved_to);
+        assert_eq!(names(&other), ["Z", "C"]);
+    }
+
+    #[test]
+    fn order_edits_undo_and_redo() {
+        let parent = folder("Parent", None);
+        let children = ["A", "B", "C"].map(|name| folder(name, Some(&parent)));
+        let from = parent.children();
+        let to = vec![children[2].clone(), children[0].clone(), children[1].clone()];
+        assert!(parent.reorder_children(&to));
+        let mut history = History::default();
+        history.record(Edit::Order { parent: parent.clone(), from, to });
+        history.undo().unwrap().0.unwrap();
+        assert_eq!(names(&parent), ["A", "B", "C"]);
+        history.redo().unwrap().0.unwrap();
+        assert_eq!(names(&parent), ["C", "A", "B"]);
     }
 }

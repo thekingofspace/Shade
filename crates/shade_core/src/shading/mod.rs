@@ -2,6 +2,7 @@ pub mod compile;
 pub mod graph;
 pub mod nodes;
 pub mod parameters;
+pub mod post;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -56,7 +57,7 @@ impl Default for ShaderLibrary {
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok()
+    crate::vfs::modified(path)
 }
 
 impl ShaderLibrary {

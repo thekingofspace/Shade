@@ -25,6 +25,7 @@ These inherited properties start with a different value on CanvasGroup than the 
 | Property | Declared by | Default here |
 | --- | --- | --- |
 | Active | [GuiObject](GuiObject.md) | `false` |
+| BackgroundColor3 | [GuiObject](GuiObject.md) | `Color3.fromRGB(255, 255, 255)` |
 | BackgroundTransparency | [GuiObject](GuiObject.md) | `0` |
 | ClipsDescendants | [GuiObject](GuiObject.md) | `true` |
 | Size | [GuiObject](GuiObject.md) | `UDim2.new(0, 100, 0, 100)` |

@@ -160,13 +160,16 @@ pub fn finish_import(context: &mut StudioContext, result: Result<Imported, Strin
     let imported = match result {
         Ok(imported) => imported,
         Err(message) => {
+            context.output.error(format!("Import failed: {message}"));
             context.state.status = String::from("Import failed");
             context.state.modal = Some(crate::state::StudioModal::Error(message));
             return;
         }
     };
     if imported.roots.is_empty() {
-        context.state.roblox_report = Some(RobloxReport { title: imported.title, summary: format!("Nothing in {} could be imported.", imported.file), notes: imported.notes });
+        let summary = format!("Nothing in {} could be imported.", imported.file);
+        context.output.warn(summary.clone());
+        context.state.roblox_report = Some(RobloxReport { title: imported.title, summary, notes: imported.notes });
         return;
     }
     let mut edits = Vec::new();
@@ -176,7 +179,7 @@ pub fn finish_import(context: &mut StudioContext, result: Result<Imported, Strin
             continue;
         };
         if root.instance.set_parent(Some(&target)).is_ok() {
-            edits.push(Edit::Parent { instance: root.instance.clone(), from: None, to: Some(target) });
+            edits.push(Edit::parent(&root.instance, None, None));
             placed.push(root.instance.clone());
         }
     }
@@ -227,6 +230,7 @@ pub fn finish_import(context: &mut StudioContext, result: Result<Imported, Strin
         imported.file,
         if scripts > 0 { format!(", including {scripts} script(s) that may not function") } else { String::new() }
     );
+    context.output.info(summary.clone());
     context.state.status = summary.clone();
     context.state.roblox_report = Some(RobloxReport { title: imported.title, summary, notes: imported.notes });
     context.state.refresh_assets();
@@ -290,12 +294,14 @@ pub fn begin_export(context: &mut StudioContext) {
 pub fn finish_export(context: &mut StudioContext, result: Result<(String, Vec<Note>), String>) {
     match result {
         Ok((summary, notes)) => {
+            context.output.info(if notes.is_empty() { summary.clone() } else { format!("{summary} {} note(s) in the report window.", notes.len()) });
             context.state.status = summary.clone();
             if !notes.is_empty() {
                 context.state.roblox_report = Some(RobloxReport { title: String::from("Export"), summary, notes });
             }
         }
         Err(message) => {
+            context.output.error(format!("Export failed: {message}"));
             context.state.status = String::from("Export failed");
             context.state.modal = Some(crate::state::StudioModal::Error(message));
         }

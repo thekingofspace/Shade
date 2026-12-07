@@ -85,6 +85,33 @@ task.wait(2)
 game:OpenWindow()
 ```
 
+### LaunchSpawnable
+
+Server only. Starts a new copy of every enabled [SpawnableScript](SpawnableScript.md) whose `SpawnSignalName` is `signalName`, each on its own thread, and returns a `SpawnedThread` for each copy in tree order. The extra arguments are copied to the new threads, where `GetLaunchArguments` returns them. Raises an error when no SpawnableScript matches, when a value can't be sent (see [MessagingService](../services/MessagingService.md)), or when ServerScriptService's `MaxThreads` or `MaxSpawnables` would be passed. See [Server threads](../../server-threads.md#spawnedthread) for the SpawnedThread members (`Running`, `Finished`, `Wait`, `Stop`).
+
+```lua
+local lobby = game:LaunchSpawnable("Lobby", 1111, "A")
+lobby.Finished:BindAction("log", function(ok, ...)
+	print("lobby ended", ok, ...)
+end)
+```
+
+### GetLaunchArguments
+
+Returns the arguments a spawned [SpawnableScript](SpawnableScript.md) copy was launched with. Returns nothing anywhere else.
+
+### GetSpawnedThreads
+
+Server only. Returns the spawned copies that are still running, optionally only those launched with `signalName`.
+
+### IsServerThread
+
+True in code running in a [ServerScript](ServerScript.md) or a spawned SpawnableScript copy, false in the main client or server runtime.
+
+### GetCurrentThread
+
+Returns the `SpawnedThread` handle of the thread this code runs in (a ServerScript's thread or a spawned copy), or `nil` on the main client or server runtime.
+
 ## Example
 
 ```lua

@@ -1,4 +1,9 @@
 pub mod environment;
+pub mod glow;
+pub mod cloud_layers;
+pub mod sky_image;
+pub mod cloud_noise;
+pub mod volumetric_clouds;
 pub mod gui;
 pub mod gui_world;
 pub mod viewport_frames;
@@ -14,16 +19,34 @@ pub mod popups;
 mod voxel_shaders;
 pub mod blades;
 pub mod editable_images;
+pub mod videos;
 mod blade_shaders;
 pub mod batches;
 pub mod nanite;
 pub mod nanite_shapes;
+pub mod overlap_box;
 pub mod parts;
+mod part_tracking;
 pub mod preload;
 pub mod shad;
 pub mod shadow_dither;
 pub mod display;
+pub mod splash;
 pub mod textures;
+pub mod fog_masks;
+pub mod fog_volumes;
+pub mod light_textures;
+pub mod lens_flare;
+pub mod post_extras;
+pub mod reflection_probes;
+pub mod light_effects;
+pub mod trails;
+pub mod post_volumes;
+pub mod terrain;
+pub mod timings;
+pub mod quality;
+pub mod view_caches;
+pub mod view_gate;
 
 use bevy::camera::Exposure;
 use bevy::core_pipeline::tonemapping::Tonemapping;
@@ -61,6 +84,10 @@ impl ActiveGame {
 
 #[derive(Component)]
 pub struct GameCamera;
+
+pub fn mask_output() -> bevy::camera::CameraOutputMode {
+    bevy::camera::CameraOutputMode::Write { blend_state: None, clear_color: ClearColorConfig::Custom(Color::NONE) }
+}
 
 #[derive(Component)]
 pub struct SunLight;
@@ -123,12 +150,21 @@ impl Plugin for ShadeCorePlugin {
             .init_resource::<viewport_frames::ViewportRenderer>()
             .init_resource::<medium::MediumRenderer>()
             .init_resource::<editable_images::EditableTextures>()
+            .init_resource::<videos::VideoTextures>()
             .init_resource::<crate::input::InputCapture>()
             .init_resource::<crate::input::InputQueue>()
             .init_resource::<hooks::CameraOffset>()
             .init_resource::<hooks::GameCameraRig>()
             .init_resource::<display::DisplayControl>()
-            .add_plugins((crate::physics::ShadePhysicsPlugin, environment::EnvironmentPlugin, shad::ShadPlugin, medium::MediumPlugin, voxels::VoxelPlugin, blades::BladePlugin, shadow_dither::ShadowDitherPlugin, highlight::HighlightPlugin, water::WaterPlugin, queries::AreaQueryPlugin, ray_queries::RayQueryPlugin, popups::PopupPlugin))
+            .init_resource::<terrain::TerrainStreamer>()
+            .add_plugins((crate::physics::ShadePhysicsPlugin, environment::EnvironmentPlugin, shad::ShadPlugin, medium::MediumPlugin, voxels::VoxelPlugin, blades::BladePlugin, shadow_dither::ShadowDitherPlugin, highlight::HighlightPlugin, glow::GlowPlugin, water::WaterPlugin, queries::AreaQueryPlugin, ray_queries::RayQueryPlugin, popups::PopupPlugin, light_effects::LightEffectsPlugin))
+            .add_plugins((sky_image::SkyImagePlugin, volumetric_clouds::VolumetricCloudsPlugin))
+            .add_plugins(overlap_box::OverlapRenderPlugin)
+            .add_plugins(trails::TrailPlugin)
+            .add_plugins(post_volumes::PostVolumePlugin)
+            .add_plugins(timings::FrameTimingsPlugin)
+            .add_plugins(view_caches::ViewCachePlugin)
+            .add_plugins(view_gate::ViewGatePlugin)
             .insert_resource(ClearColor(Color::srgb(0.09, 0.09, 0.10)))
             .add_systems(Startup, spawn_render_world)
             .add_systems(Update, report_class_diagnostics)
@@ -161,24 +197,25 @@ impl Plugin for ShadeCorePlugin {
                         environment::gather_environment,
                         shad::poll_shader_graphs,
                         viewport_frames::prepare_viewport_frames,
-                        (nanite::evaluate_nanite, parts::render_parts).chain(),
-                        medium::render_media,
-                        voxels::render_voxels,
+                        (nanite::evaluate_nanite, overlap_box::upload_overlap, parts::render_parts).chain(),
+                        (medium::render_media, trails::render_trails).chain(),
+                        (terrain::stream_terrain, voxels::render_voxels).chain(),
                         voxels::stamp_shores,
                         blades::render_blades,
-                        editable_images::sync_editable_images,
+                        (editable_images::sync_editable_images, videos::step_videos),
                         (gui_world::prepare_world_gui, popups::sync_popups, gui::render_gui, preload::prepare_preloads).chain(),
-                        highlight::render_highlights,
+                        (highlight::render_highlights, post_volumes::render_post_volumes),
+                        glow::apply_glow,
                         lights::render_lights,
                         environment::apply_atmosphere,
                         environment::apply_sun,
                         environment::apply_sky,
                         environment::apply_camera_effects,
-                        crate::input::apply_mouse_behavior,
+                        (crate::input::apply_mouse_behavior, crate::cursor::apply_cursor).chain(),
                         exit_when_requested,
                     )
                         .chain(),
-                    (display::measure_frame_rate, display::apply_anti_aliasing, display::apply_window_settings, display::apply_window_look, display::apply_render_scale, hooks::follow_game_views, hooks::request_frame_captures, queries::dispatch_queries, display::open_window_when_requested, publish_memory_gauges, release_idle_meshes, ray_queries::dispatch_ray_batches),
+                    (display::measure_frame_rate, display::apply_anti_aliasing, display::apply_window_settings, display::apply_window_look, display::apply_render_scale, hooks::follow_game_views, hooks::request_frame_captures, queries::dispatch_queries, display::open_window_when_requested, publish_memory_gauges, release_idle_meshes, ray_queries::dispatch_ray_batches, view_gate::gate_view),
                 )
                     .chain(),
             )
@@ -304,6 +341,7 @@ fn publish_memory_gauges(
     images: Res<Assets<Image>>,
     textures: Res<textures::TextureCache>,
     gui: Res<gui::GuiRenderer>,
+    entities: &bevy::ecs::entity::Entities,
 ) {
     *elapsed += time.delta_secs();
     if *elapsed < 0.5 {
@@ -318,6 +356,7 @@ fn publish_memory_gauges(
     set_gauge(Gauge::GpuImages, images.len());
     set_gauge(Gauge::Textures, textures.resident());
     set_gauge(Gauge::GuiElements, gui.element_count());
+    set_gauge(Gauge::Entities, entities.count_spawned() as usize);
 }
 
 fn release_idle_meshes(time: Res<Time>, mut elapsed: Local<f32>, game: Res<ActiveGame>) {

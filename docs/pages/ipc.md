@@ -154,7 +154,7 @@ During Play, the scene is the running client game and `Server` is the running lo
 
 | Action | Arguments | Result |
 | --- | --- | --- |
-| [`ping`](#ping) | none | Studio version, project, scene, play and dirty state |
+| [`ping`](#ping) | none | Studio version, project, scene, play and dirty state, process id, loaded extensions, compile progress |
 | [`help`](#help) | none | Every action and its arguments |
 | [`scenes`](#scenes) | none | Scene names, the current scene and the start scene |
 | [`open_scene`](#open-scene) | `name` | Switches the edited scene |
@@ -177,10 +177,16 @@ During Play, the scene is the running client game and `Server` is the running lo
 | [`classes`](#classes) | none | Creatable class names |
 | [`sourcemap`](#sourcemap) | none | Rewrites `sourcemap.json` |
 | [`run`](#run) | `source`, `target?` | Runs Luau like the command bar |
-| [`screenshot`](#screenshot) | `path` | Saves a PNG of the Studio window |
-| [`open_window`](#open-window) | `name` | Opens a Studio window |
+| [`screenshot`](#screenshot) | `path`, `viewport` | Saves a PNG of the Studio window or only the 3D viewport |
+| [`open_window`](#open-window) | `name`, `tab` | Opens a Studio window |
 | [`import_model`](#import-model) | `file` | Imports a `.ssmf` or Roblox file |
 | [`export_model`](#export-model) | `paths`, `file` | Exports instances to `.ssmf`, `.rbxm` or `.rbxmx` |
+| [`reload_extensions`](#reload-extensions) | `force?` | Rebuilds Studio with `extensions/` and restarts into it |
+| [`compile`](#compile) | none | Starts a compile in the background |
+| [`compile_cancel`](#compile-cancel) | none | Cancels the running compile |
+| [`packages_list`](#packages-list) | `refresh?` | Packages in the index, with installed version and local changes |
+| [`packages_install`](#packages-install) | `name`, `version?`, `overwrite?`, `prompt?` | Installs or updates a package into `extensions/<name>` |
+| [`packages_remove`](#packages-remove) | `name` | Removes an installed package |
 
 Edits made through IPC are recorded in Studio's undo history and mark the project as unsaved, just like edits in the interface. During Play they change the running game only, are not undoable, and are not saved.
 
@@ -194,7 +200,11 @@ shade_studio ipc MyGame ping
 
 ```json
 {
+  "compile": { "phase": "idle", "running": false },
   "dirty": false,
+  "extensions": { "fingerprint": "5f1c0e9a7b2d4c11", "linked": ["radar"], "phase": "idle" },
+  "file_sync": { "pending": 0 },
+  "pid": 41873,
   "playing": false,
   "project": "MyGame",
   "root": "/path/to/MyGame",
@@ -203,7 +213,7 @@ shade_studio ipc MyGame ping
 }
 ```
 
-`dirty` is true when there are unsaved changes. `studio` is the Studio version.
+`dirty` is true when there are unsaved changes. `studio` is the Studio version. `compile` describes the last compile, see [`compile`](#compile). `file_sync.pending` counts project files changed by other programs during Play that Studio applies when Play stops (see [Editing project files outside Studio](studio.md#editing-project-files-outside-studio)). `pid` is Studio's process id, which changes when [`reload_extensions`](#reload-extensions) restarts Studio. `extensions.linked` lists the extension crates this Studio was built with, `fingerprint` is the hash of their sources it was built from (`null` for the Studio you downloaded), and `phase` is `idle`, `building …` (seconds and cargo progress), `built, …` (waiting for Play to stop) or `restarting …`.
 
 ### help
 
@@ -376,7 +386,7 @@ Creates an instance.
 
 Without `parent`, Studio picks the same default as the Insert menu: GameScriptService for a Script, GameModuleService for a ModuleScript, the Skybox or LightingService for classes that belong there, and Workspace for everything else. A class that needs a specific parent, such as a PointLight, fails without a valid `parent`. A new Script or ModuleScript gets its file from a template.
 
-The result is the new instance's path. Creating it is one undo step, and each property in `properties` is one more.
+The result is the new instance's path. Creating it is one undo step, and each property in `properties` is one more. Creating does not change Studio's selection or expand anything in the Explorer.
 
 ```bash
 shade_studio ipc MyGame create '{"className": "Part", "name": "Crate", "properties": {"Position": [0, 5, 0], "Anchored": true}}'
@@ -540,25 +550,27 @@ shade_studio ipc MyGame run '{"source": "workspace.Level.Baseplate.Transparency 
 
 ### screenshot
 
-Saves a PNG of the whole Studio window.
+Saves a PNG of the whole Studio window, or only the 3D viewport.
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
 | `path` | string | Where to save the PNG. Use an absolute path; a relative path is relative to Studio's working folder. |
+| `viewport` | boolean | Optional. `true` crops the PNG to the 3D viewport, without Studio's panels. |
 
-The file is written a frame or two later.
+The file is written a frame or two later. The viewport shows `Workspace.CurrentCamera`, in edit mode as well as during Play, so to frame a shot, set the camera first:
 
 ```bash
-shade_studio ipc MyGame screenshot '{"path": "/tmp/studio.png"}'
+shade_studio ipc MyGame run '{"source": "workspace.CurrentCamera.CFrame = CFrame.lookAt(Vector3.new(30, 20, 30), Vector3.zero)"}'
+shade_studio ipc MyGame screenshot '{"path": "/tmp/view.png", "viewport": true}'
 ```
 
 ```json
-{ "queued": "/tmp/studio.png" }
+{ "queued": "/tmp/view.png", "viewport": true }
 ```
 
 ### import_model
 
-Imports a Shade model (`.ssmf`) or a Roblox model or place (`.rbxm`, `.rbxmx`, `.rbxl`, `.rbxlx`), like the Import button. The file is read and converted in the background; the instances then land in the scene as one undo step, are selected, and the report window opens. See [Importing and exporting models](models.md).
+Imports a Shade model (`.ssmf`) or a Roblox model or place (`.rbxm`, `.rbxmx`, `.rbxl`, `.rbxlx`), like the Import button. The file is read and converted in the background; the instances then land in the scene as one undo step, are selected, and the report window opens. When it finishes, the Output gets an `Imported ...` line, or `Import failed: ...` (read it with [`output`](#output)). See [Importing and exporting models](models.md).
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
@@ -574,7 +586,7 @@ shade_studio ipc MyGame import_model '{"file": "/home/me/Downloads/Car.rbxm"}'
 
 ### export_model
 
-Exports instances like the Export button. The extension picks the format: `.ssmf` includes the scripts and every asset the instances use; `.rbxm` and `.rbxmx` write a Roblox model.
+Exports instances like the Export button. The extension picks the format: `.ssmf` includes the scripts and every asset the instances use; `.rbxm` and `.rbxmx` write a Roblox model. The file is written in the background. When it is done, the Output gets an `Exported ...` line with the counts and size, or `Export failed: ...` (read it with [`output`](#output)).
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
@@ -591,12 +603,155 @@ Opens a Studio window.
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
-| `name` | string | `collision_groups` is the only window so far. |
+| `name` | string | `collision_groups`, `settings`, `support` (the Support Shade note) or `packages`. |
+| `tab` | string | Optional, for `settings`: `studio`, `project`, `compile`, `environment` or `plugins`. |
 
 ```bash
 shade_studio ipc MyGame open_window '{"name": "collision_groups"}'
+shade_studio ipc MyGame open_window '{"name": "settings", "tab": "project"}'
 ```
 
 ```json
 { "opened": "collision_groups" }
+```
+
+### reload_extensions
+
+Does what **Project > Reload Extensions** does: builds a Studio that links every crate in `extensions/` in the background, then restarts into it, keeping unsaved edits, the camera, the selection and the layout. See [Reloading extensions in Studio](extensions.md#reloading-extensions-in-studio).
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `force` | bool | Optional. Build and restart even when no extension source changed. |
+
+```bash
+shade_studio ipc MyGame reload_extensions
+```
+
+```json
+{ "force": false, "message": "building in the background; Studio restarts when the build succeeds (watch the Output)", "pid": 41873, "queued": "reload_extensions" }
+```
+
+The answer comes back at once. The build's progress, its errors, and an "unchanged" note go to the Output (read them with [`output`](#output)). It fails when Play is running or a reload is already under way. While the new Studio starts, the old one answers only read-only actions such as `ping`, `tree`, `get` and `output`. The new Studio writes a fresh `.shade/ipc.json`, so the CLI client talks to it as soon as `ping` shows a new `pid`.
+
+### compile
+
+Does what the **Compile** button does: saves, then builds the project with Settings > Compile in the background and opens the Compile window. It fails during Play or while another compile runs.
+
+```bash
+shade_studio ipc MyGame compile
+```
+
+```json
+{ "queued": "compile" }
+```
+
+Watch it with `ping`. While it runs, `compile` looks like this:
+
+```json
+{
+  "crate": "shade_core, bevy_pbr",
+  "detail": "Linux executables (release)",
+  "elapsed": 84.2,
+  "errors": 0,
+  "folders": [],
+  "fraction": 0.41,
+  "message": null,
+  "phase": "building",
+  "progress": [212, 431],
+  "running": true,
+  "step": 2,
+  "steps": 3,
+  "warnings": 1
+}
+```
+
+`phase` is `preparing`, `building`, `packaging`, then `finished`, `failed` or `cancelled` (`idle` before the first compile). `progress` is cargo's crate count for the current build and `fraction` the share of the whole compile (`null` while it can't be measured). `step` counts the build and packaging steps out of `steps`. When the compile ends, `folders` lists the built folders, or `message` holds the error. Errors and warnings also go to the Output with their `file:line`.
+
+### compile_cancel
+
+Cancels the running compile, like **Cancel** in the Compile window. Studio stops cargo and every process it started, and keeps the previous build output: new builds are written to a hidden `.<Name>.partial` folder and only replace the old one when they are complete.
+
+```bash
+shade_studio ipc MyGame compile_cancel
+```
+
+```json
+{ "cancelling": true }
+```
+
+It fails when no compile is running. `ping` shows `"phase": "cancelled"` once everything has stopped, usually within a second and at most a few seconds later.
+
+### packages_list
+
+Lists the packages in the [package index](packages.md) the Packages window uses, together with what this project has installed. It answers once the index is loaded, so the first call may take a moment.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `refresh` | bool | Optional. Download the index again instead of answering from the copy Studio already has. |
+
+```bash
+shade_studio ipc MyGame packages_list
+```
+
+```json
+{
+  "source": "https://raw.githubusercontent.com/thekingofspace/Shade/HEAD/packages",
+  "origin": "default",
+  "stale": null,
+  "error": null,
+  "shade": "0.2.2",
+  "packages": [
+    {
+      "name": "discord-presence",
+      "display_name": "Discord Rich Presence",
+      "latest": "0.1.0",
+      "versions": ["0.1.0"],
+      "installed": "0.1.0",
+      "update": false,
+      "modified": [],
+      "missing": [],
+      "compatible": true,
+      "incompatibility": null,
+      "folder": "extensions/discord-presence"
+    }
+  ],
+  "unindexed": []
+}
+```
+
+`origin` says where the index address came from (`default`, `Studio setting` or `SHADE_PACKAGES_INDEX`). `stale` holds the network error when Studio couldn't reach the index and answered from its cache. `modified` and `missing` list package files that differ from what was installed. `unindexed` lists installed packages the index no longer has.
+
+### packages_install
+
+Downloads a package version, checks every file's size and SHA-256 against the index, and installs it into `extensions/<name>`, like **Install** or **Update** in the Packages window. The answer comes when the install has finished (or failed). It doesn't rebuild Studio: call [`reload_extensions`](#reload-extensions) afterwards.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `name` | string | The package name, for example `discord-presence`. |
+| `version` | string | Optional. A version from the index's list. The latest by default. |
+| `overwrite` | bool | Optional. Replace package files you changed, or an `extensions/<name>` folder that wasn't installed from the index. Without it, those cases fail and nothing changes. The old folder always moves to `.shade/trash/packages/`. |
+| `prompt` | bool | Optional. Open the Packages window with the install confirmation instead of installing, and answer at once with `{"prompted": name}`. Use it when a person should confirm. |
+
+IPC installs don't show the one-time trust confirmation: the caller has the project's IPC token, so it already runs with your permissions.
+
+```bash
+shade_studio ipc MyGame packages_install '{"name": "discord-presence"}'
+```
+
+```json
+{ "folder": "extensions/discord-presence", "kept": [], "name": "discord-presence", "next": "run reload_extensions to build the package into Studio", "previous": null, "trashed": null, "version": "0.1.0" }
+```
+
+`previous` is the version that was installed before, `trashed` where the old folder went, and `kept` the files you had added to the package folder, which carry over to the new version. Errors are clear messages: an unknown package or version, an incompatible Shade version or platform, a network failure, a checksum mismatch ("failed its checksum … nothing was installed"), local changes without `overwrite`, or another package operation that is still running.
+
+### packages_remove
+
+Moves `extensions/<name>` to `.shade/trash/packages/<time>/` and drops it from `extensions/packages.lock.json`. Only packages installed from the index can be removed this way.
+
+```bash
+shade_studio ipc MyGame packages_remove '{"name": "discord-presence"}'
+```
+
+```json
+{ "name": "discord-presence", "next": "run reload_extensions to rebuild Studio without it", "trashed": "/home/me/MyGame/.shade/trash/packages/1765102345123/discord-presence", "version": "0.1.0" }
 ```

@@ -82,7 +82,8 @@ impl CommandBar {
         self.source = self.recall.map(|index| self.history[index].clone()).unwrap_or_default();
     }
 
-    pub fn step(&self, delta: f64) {
+    pub fn step(&mut self, delta: f64, roots: [&Instance; 3]) {
+        self.runtimes.retain(|(game, _)| !game.is_destroyed() && roots.contains(&game));
         for (_, runtime) in &self.runtimes {
             runtime.step();
             runtime.fire_frame_event(FrameEvent::Heartbeat, delta);
@@ -93,6 +94,7 @@ impl CommandBar {
 struct Captured {
     instance: Instance,
     parent: Option<Instance>,
+    index: Option<usize>,
     properties: Vec<(&'static str, Variant)>,
     attributes: Vec<(String, Variant)>,
     tags: Vec<String>,
@@ -123,7 +125,7 @@ fn capture(root: &Instance) -> (Vec<Captured>, HashMap<Instance, usize>) {
                 .filter(|property| property.is_writable() && property.name != "Parent")
                 .filter_map(|property| instance.get_property(property.name).ok().map(|value| (property.name, value)))
                 .collect();
-            Captured { parent: instance.parent(), attributes: instance.attributes(), tags: instance.tags(), shader: shader_data(&instance), instance, properties }
+            Captured { parent: instance.parent(), index: instance.child_index(), attributes: instance.attributes(), tags: instance.tags(), shader: shader_data(&instance), instance, properties }
         })
         .collect();
     let index = items.iter().enumerate().map(|(position, item)| (item.instance.clone(), position)).collect();
@@ -141,7 +143,7 @@ fn diff(root: &Instance, before: &[Captured], known: &HashMap<Instance, usize>) 
         }
         let parent = instance.parent();
         if parent != captured.parent {
-            edits.push(Edit::Parent { instance: instance.clone(), from: captured.parent.clone(), to: parent });
+            edits.push(Edit::parent(instance, captured.parent.clone(), captured.index));
         }
         let tags = instance.tags();
         for tag in captured.tags.iter().filter(|tag| !tags.contains(tag)) {
@@ -184,7 +186,7 @@ fn diff(root: &Instance, before: &[Captured], known: &HashMap<Instance, usize>) 
         if let Some(parent) = instance.parent()
             && known.contains_key(&parent)
         {
-            edits.push(Edit::Parent { instance, from: None, to: Some(parent) });
+            edits.push(Edit::parent(&instance, None, None));
         }
     }
     (edits, destroyed)
@@ -292,5 +294,36 @@ pub fn execute(context: &mut StudioContext, target: CommandTarget, source: &str)
     if !edits.is_empty() {
         crate::ui::record_group(context, "Command", edits);
         context.state.mark_dirty();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shade_core::instance::{ClassHandle, DataModel, game};
+    use shade_core::output::OutputSink;
+    use shade_core::scene::SceneDirector;
+
+    fn runtime(root: &Instance) -> ScriptRuntime {
+        let config = RuntimeConfig::new(std::env::temp_dir(), OutputSink::new(), SceneDirector::default()).in_studio(true).without_behaviours();
+        ScriptRuntime::new(root.clone(), config).expect("runtime")
+    }
+
+    #[test]
+    fn runtimes_of_trees_that_are_no_longer_edited_are_dropped() {
+        let old_scene = DataModel::new(None).into_instance();
+        let scene = DataModel::new(None).into_instance();
+        let shared = game::new_shared_tree();
+        let server = game::new_server_game();
+        let mut bar = CommandBar::default();
+        for root in [&old_scene, &scene, &shared] {
+            bar.runtimes.push((root.clone(), runtime(root)));
+        }
+        let old = old_scene.downgrade();
+        drop(old_scene);
+        bar.step(0.016, [&scene, &shared, &server]);
+        assert_eq!(bar.runtimes.len(), 2);
+        assert!(bar.runtimes.iter().all(|(root, _)| *root == scene || *root == shared));
+        assert!(old.upgrade().is_none(), "the previous scene is freed once its command runtime is dropped");
     }
 }

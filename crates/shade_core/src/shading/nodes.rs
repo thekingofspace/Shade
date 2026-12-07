@@ -79,6 +79,8 @@ pub struct NodeDef {
     pub unlit: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub parameter: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub post: bool,
 }
 
 fn custom_category() -> String {
@@ -120,6 +122,7 @@ fn node(name: &str, category: &str, description: &str, inputs: &[In], outputs: &
         output: false,
         unlit: false,
         parameter: false,
+        post: false,
     }
 }
 
@@ -139,6 +142,10 @@ fn with_color(mut def: NodeDef, ports: &[&str]) -> NodeDef {
     def
 }
 
+fn post_node(def: NodeDef) -> NodeDef {
+    NodeDef { post: true, ..def }
+}
+
 fn unary(name: &str, description: &str, expression: &str) -> NodeDef {
     node(name, "Math", description, &[("In", D, &[0.0])], &[("Out", D)], &format!("{{out.Out}} = {expression};"))
 }
@@ -148,6 +155,26 @@ fn binary(name: &str, description: &str, expression: &str, a: f32, b: f32) -> No
 }
 
 pub const HELPERS: &str = r#"
+struct EdgeInfo {
+    distance: f32,
+    signed: f32,
+    inside: f32,
+    cut_out: f32,
+    claim: f32,
+    center: vec3<f32>,
+    size: vec3<f32>,
+    shape: f32,
+    local: vec3<f32>,
+    color: vec3<f32>,
+    glow: f32,
+};
+
+var<private> shade_edge: EdgeInfo;
+
+fn edge_info() -> EdgeInfo {
+    return shade_edge;
+}
+
 fn shade_hash2(p: vec2<f32>) -> f32 {
     var q = fract(vec3<f32>(p.x, p.y, p.x) * 0.1031);
     q += dot(q, q.yzx + 33.33);
@@ -300,9 +327,76 @@ pub fn builtin_nodes() -> Vec<NodeDef> {
             "{out.Value} = {parameter}.x;\n{out.Vector} = {parameter}.xyz;\n{out.Color} = {parameter};",
         )
     };
+    let post_output = NodeDef {
+        output: true,
+        post: true,
+        ..node(
+            "PostOutput",
+            "Output",
+            "Final colour of a post shader used by a ShaderEffect in a PostProcessingVolume. Color replaces the scene colour where Alpha is 1; unconnected Color keeps the scene colour.",
+            &[("Color", V3, &[]), ("Alpha", F, &[1.0])],
+            &[],
+            "",
+        )
+    };
+    let post_output = with_color(with_expr(post_output, "Color", "{color}"), &["Color"]);
+    let scene_color = post_node(with_expr(
+        node(
+            "SceneColor",
+            "Post",
+            "Post shaders only: the rendered scene at a screen UV, moved by Offset pixels. UV defaults to this pixel.",
+            &[("UV", V2, &[]), ("Offset", V2, &[0.0, 0.0])],
+            &[("Color", V4), ("RGB", V3)],
+            "let sample = scene_color({in.UV} + {in.Offset} * shade_post_texel());\n{out.Color} = sample;\n{out.RGB} = sample.rgb;",
+        ),
+        "UV",
+        "{uv}",
+    ));
     vec![
         surface,
         unlit,
+        post_output,
+        scene_color,
+        post_node(node(
+            "SceneDepth",
+            "Post",
+            "Post shaders only: distance from the camera in studs at this pixel moved by Offset pixels. The sky is 1000000000.",
+            &[("Offset", V2, &[0.0, 0.0])],
+            &[("Depth", F)],
+            "{out.Depth} = scene_depth_at({in.Offset});",
+        )),
+        post_node(node(
+            "SceneNormal",
+            "Post",
+            "Post shaders only: world normal of the volume's own surface at this pixel moved by Offset pixels; zero where another object is drawn.",
+            &[("Offset", V2, &[0.0, 0.0])],
+            &[("Normal", V3)],
+            "{out.Normal} = scene_normal_at({in.Offset});",
+        )),
+        post_node(node(
+            "VolumeMask",
+            "Post",
+            "Post shaders only: 1 where the pixel moved by Offset pixels shows an object of this volume, 0 elsewhere.",
+            &[("Offset", V2, &[0.0, 0.0])],
+            &[("Mask", F)],
+            "{out.Mask} = volume_mask_at({in.Offset});",
+        )),
+        post_node(node(
+            "ScreenPosition",
+            "Post",
+            "Post shaders only: UV runs 0 to 1 across the view; Pixel is the position in pixels from its top left corner.",
+            &[],
+            &[("UV", V2), ("Pixel", V2)],
+            "{out.UV} = shade_post_uv();\n{out.Pixel} = shade_post_pixel_position();",
+        )),
+        post_node(node(
+            "PixelSize",
+            "Post",
+            "Post shaders only: Texel is the size of one pixel in UV units; Resolution is the view size in pixels.",
+            &[],
+            &[("Texel", V2), ("Resolution", V2)],
+            "{out.Texel} = shade_post_texel();\n{out.Resolution} = shade_post_resolution();",
+        )),
         parameter,
         node("Float", "Input", "A constant number.", &[("Value", F, &[1.0])], &[("Value", F)], "{out.Value} = {in.Value};"),
         node("Vector2", "Input", "A constant 2D vector.", &[("Value", V2, &[0.0, 0.0])], &[("Value", V2)], "{out.Value} = {in.Value};"),
@@ -323,14 +417,26 @@ pub fn builtin_nodes() -> Vec<NodeDef> {
         node("WorldPosition", "Input", "Position of the pixel in the world.", &[], &[("Position", V3)], "{out.Position} = {position};"),
         node("WorldNormal", "Input", "Surface normal in world space.", &[], &[("Normal", V3)], "{out.Normal} = {normal};"),
         node("ViewDirection", "Input", "Direction from the surface to the camera.", &[], &[("View", V3)], "{out.View} = {view};"),
-        node("PartColor", "Input", "The part Color multiplied by the Material colour.", &[], &[("Color", V3), ("Alpha", F)], "{out.Color} = {color};\n{out.Alpha} = {alpha};"),
+        node("PartColor", "Input", "The part Color combined with the Material colour (and its ColorMap).", &[], &[("Color", V3), ("Alpha", F)], "{out.Color} = {color};\n{out.Alpha} = {alpha};"),
         node(
             "Surface",
             "Input",
-            "Roughness, Metalness and Emissive from the Material.",
+            "Roughness, Metalness and Emissive from the Material, with its maps applied.",
             &[],
             &[("Roughness", F), ("Metalness", F), ("Emissive", V3)],
             "{out.Roughness} = {roughness};\n{out.Metalness} = {metalness};\n{out.Emissive} = {emissive};",
+        ),
+        with_expr(
+            node(
+                "MaterialMaps",
+                "Input",
+                "Samples the Material's own maps (ColorMap, NormalMap, RoughnessMap, MetalnessMap, EmissiveMap, OcclusionMap) with its Repeat. A map that isn't set reads as white; Normal reads as straight up. The SurfaceOutput defaults already include these maps.",
+                &[("UV", V2, &[])],
+                &[("Color", V4), ("Normal", V3), ("Roughness", F), ("Metalness", F), ("Emissive", V3), ("Occlusion", F)],
+                "{out.Color} = shade_material_map(0u, {in.UV});\n{out.Normal} = select(vec3<f32>(0.0, 0.0, 1.0), shade_material_map(1u, {in.UV}).rgb * 2.0 - 1.0, shade_has_material_map(1u));\n{out.Roughness} = shade_material_map(5u, {in.UV}).r;\n{out.Metalness} = shade_material_map(6u, {in.UV}).r;\n{out.Emissive} = shade_material_map(3u, {in.UV}).rgb;\n{out.Occlusion} = shade_material_map(4u, {in.UV}).r;",
+            ),
+            "UV",
+            "{uv}",
         ),
         texture,
         binary("Add", "A + B", "{in.A} + {in.B}", 0.0, 0.0),
@@ -481,6 +587,22 @@ pub fn builtin_nodes() -> Vec<NodeDef> {
             &[("In", D, &[0.5]), ("Steps", F, &[4.0])],
             &[("Out", D)],
             "{out.Out} = floor({in.In} * {in.Steps}) / max({in.Steps}, 1.0);",
+        ),
+        node(
+            "EdgeBand",
+            "Edge",
+            "Only meaningful in a LayerInstance EdgeShader: where this pixel sits in the edge band. Distance runs 0 to 1 across the band (0 on the cut-out side, 1 on the base side); Signed is the distance to the region surface in studs (negative inside); Inside is 1 inside the region; CutOut is 1 when the pixel belongs to the cut-out layer; Claim is the default ownership (connect it to Alpha for a plain cut). Outside an EdgeShader every output is 0.",
+            &[],
+            &[("Distance", F), ("Signed", F), ("Inside", F), ("CutOut", F), ("Claim", F)],
+            "{out.Distance} = shade_edge.distance;\n{out.Signed} = shade_edge.signed;\n{out.Inside} = shade_edge.inside;\n{out.CutOut} = shade_edge.cut_out;\n{out.Claim} = shade_edge.claim;",
+        ),
+        node(
+            "EdgeRegion",
+            "Edge",
+            "Only meaningful in a LayerInstance EdgeShader: the cut-out region being drawn. Center and Size are in studs; Shape is 0 for Box, 1 for Sphere, 2 for Cylinder; Local is the pixel position in region space (-0.5 to 0.5 inside); Color and Glow are the layer's EdgeColor and EdgeGlow.",
+            &[],
+            &[("Center", V3), ("Size", V3), ("Shape", F), ("Local", V3), ("Color", V3), ("Glow", F)],
+            "{out.Center} = shade_edge.center;\n{out.Size} = shade_edge.size;\n{out.Shape} = shade_edge.shape;\n{out.Local} = shade_edge.local;\n{out.Color} = shade_edge.color;\n{out.Glow} = shade_edge.glow;",
         ),
         with_color(
             node(

@@ -30,6 +30,7 @@ pub(super) struct Member {
     pub geometry: Option<Arc<ShapeData>>,
     pub casts: bool,
     pub hidden: bool,
+    pub clip: Option<crate::overlap_box::LayerKey>,
 }
 
 impl Member {
@@ -42,6 +43,7 @@ impl Member {
 pub(super) struct BatchKey {
     cell: IVec3,
     shadow: bool,
+    pub clip: Option<crate::overlap_box::LayerKey>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -57,7 +59,7 @@ pub(super) fn batchable_shape(shape: PartShape) -> bool {
 
 impl BatchKey {
     pub(super) fn of(member: &Member) -> Self {
-        Self { cell: (member.transform.translation / CELL).floor().as_ivec3(), shadow: member.shadow }
+        Self { cell: (member.transform.translation / CELL).floor().as_ivec3(), shadow: member.shadow, clip: member.clip }
     }
 }
 
@@ -272,7 +274,11 @@ impl Batches {
         }
     }
 
-    pub(super) fn update(&mut self, commands: &mut Commands, meshes: &mut Assets<Mesh>, material: &Handle<PartMaterial>) -> Vec<Transition> {
+    pub(super) fn clips(&self) -> HashSet<Option<crate::overlap_box::LayerKey>> {
+        self.batches.keys().map(|key| key.clip).collect()
+    }
+
+    pub(super) fn update(&mut self, commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &impl Fn(Option<crate::overlap_box::LayerKey>) -> Handle<PartMaterial>) -> Vec<Transition> {
         let mut transitions = Vec::new();
         let Some(geometry) = self.geometry.clone() else {
             return transitions;
@@ -280,11 +286,12 @@ impl Batches {
         let mut finished = Vec::new();
         for (key, batch) in &mut self.batches {
             let ready = batch.build.as_ref().and_then(|build| build.result.lock().take());
+            let material = materials(key.clip);
             if let Some(result) = ready
                 && let Some(build) = batch.build.take()
             {
                 if build.included.iter().all(|part| batch.members.contains_key(part)) {
-                    swap(commands, meshes, material, *key, batch, build.included, result, &mut transitions);
+                    swap(commands, meshes, &material, *key, batch, build.included, result, &mut transitions);
                 } else {
                     batch.dirty = true;
                 }
@@ -295,7 +302,7 @@ impl Batches {
                 members.sort_unstable_by_key(|(part, _)| *part);
                 let included: Vec<usize> = members.iter().map(|(part, _)| *part).collect();
                 if members.is_empty() {
-                    swap(commands, meshes, material, *key, batch, included, None, &mut transitions);
+                    swap(commands, meshes, &material, *key, batch, included, None, &mut transitions);
                 } else {
                     let result: BuildSlot = Arc::new(Mutex::new(None));
                     let slot = result.clone();
@@ -387,6 +394,7 @@ mod tests {
         world: World,
         meshes: Assets<Mesh>,
         material: Handle<PartMaterial>,
+        clipped: Handle<PartMaterial>,
         batches: Batches,
     }
 
@@ -397,14 +405,17 @@ mod tests {
             let cylinder = Cylinder::new(0.5, 1.0).mesh().resolution(8).build();
             let mut batches = Batches::default();
             batches.set_geometry(ShapeGeometry::new(&block, &wedge, &cylinder).expect("shapes"));
-            Self { world: World::new(), meshes: Assets::default(), material: Handle::default(), batches }
+            let clipped = bevy::asset::uuid_handle!("0c5e2a71-9f3b-4d86-a1e4-7b2d9c6f0a35");
+            Self { world: World::new(), meshes: Assets::default(), material: Handle::default(), clipped, batches }
         }
 
         fn step(&mut self) -> Vec<Transition> {
             let mut queue = CommandQueue::default();
             let transitions = {
                 let mut commands = Commands::new(&mut queue, &self.world);
-                self.batches.update(&mut commands, &mut self.meshes, &self.material)
+                let material = self.material.clone();
+                let clipped = self.clipped.clone();
+                self.batches.update(&mut commands, &mut self.meshes, &|clip| if clip.is_some() { clipped.clone() } else { material.clone() })
             };
             queue.apply(&mut self.world);
             transitions
@@ -437,7 +448,7 @@ mod tests {
     }
 
     fn member(x: f32) -> Member {
-        Member { shape: PartShape::Block, transform: Transform::from_xyz(x, 1.0, 1.0), color: [1.0, 0.0, 0.0, 1.0], shadow: true, geometry: None, casts: true, hidden: false }
+        Member { shape: PartShape::Block, transform: Transform::from_xyz(x, 1.0, 1.0), color: [1.0, 0.0, 0.0, 1.0], shadow: true, geometry: None, casts: true, hidden: false, clip: None }
     }
 
     #[test]
@@ -464,6 +475,27 @@ mod tests {
         harness.settle();
         assert!(harness.batches.is_empty());
         assert_eq!(harness.world.query::<&BatchVisual>().iter(&harness.world).count(), 0);
+    }
+
+    #[test]
+    fn clipped_members_batch_apart_with_their_own_material() {
+        let mut harness = Harness::new();
+        let clip = Some(crate::overlap_box::LayerKey { slot: 0, code: 1 });
+        let plain = BatchKey::of(&member(1.0));
+        let layered_member = Member { clip, ..member(2.0) };
+        let layered = BatchKey::of(&layered_member);
+        assert_ne!(plain, layered);
+        harness.batches.join(plain, 1, member(1.0));
+        harness.batches.join(layered, 2, layered_member);
+        harness.settle();
+        assert_eq!(harness.batches.clips(), HashSet::from([None, clip]));
+        let material = |key: BatchKey| {
+            let entity = harness.batches.batches[&key].entities[0].expect("drawn");
+            harness.world.get::<MeshMaterial3d<PartMaterial>>(entity).expect("material").0.clone()
+        };
+        assert_eq!(material(layered), harness.clipped);
+        assert_eq!(material(plain), harness.material);
+        assert_eq!(harness.vertices(layered), 24);
     }
 
     #[test]

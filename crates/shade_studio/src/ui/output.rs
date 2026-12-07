@@ -64,6 +64,7 @@ fn source_color(ui: &egui::Ui, source: &str) -> Color32 {
         "Client" => Color32::from_rgb(110, 205, 160),
         "Server" => Color32::from_rgb(235, 150, 90),
         "Command" => Color32::from_rgb(185, 160, 235),
+        other if other.starts_with("Server:") => Color32::from_rgb(240, 180, 120),
         other => {
             let hash = other.bytes().fold(0usize, |hash, byte| hash.wrapping_mul(31).wrapping_add(byte as usize));
             SOURCE_COLORS[hash % SOURCE_COLORS.len()]
@@ -138,6 +139,7 @@ fn header(ui: &mut egui::Ui, context: &mut StudioContext) {
         STUDIO_SOURCE => (0, String::new()),
         "Client" => (1, String::new()),
         "Server" => (2, String::new()),
+        other if other.starts_with("Server:") => (2, other.to_string()),
         other => (3, other.to_string()),
     });
     ui.horizontal_wrapped(|ui| {

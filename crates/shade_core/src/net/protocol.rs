@@ -9,6 +9,7 @@ const KIND_RAW: u8 = 3;
 const KIND_WELCOME: u8 = 4;
 const KIND_DENIED: u8 = 5;
 const KIND_KICKED: u8 = 6;
+const KIND_STREAM_CLOSED: u8 = 7;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProtocolError(pub String);
@@ -29,6 +30,7 @@ pub enum Frame {
     Kicked { reason: String },
     Stream { name: String, count: u32, payload: Vec<u8> },
     Raw { channel: String, payload: Vec<u8> },
+    StreamClosed { name: String, reason: String },
 }
 
 #[derive(Default)]
@@ -179,6 +181,14 @@ pub fn encode_raw(channel: &str, payload: &[u8]) -> Vec<u8> {
     with_length_prefix(body)
 }
 
+pub fn encode_stream_closed(name: &str, reason: &str) -> Vec<u8> {
+    let mut body = ByteWriter::default();
+    body.u8(KIND_STREAM_CLOSED);
+    body.string(name);
+    body.string(reason);
+    with_length_prefix(body)
+}
+
 pub fn decode(body: &[u8]) -> Result<Frame, ProtocolError> {
     let mut reader = ByteReader::new(body);
     match reader.u8()? {
@@ -197,6 +207,10 @@ pub fn decode(body: &[u8]) -> Result<Frame, ProtocolError> {
         KIND_RAW => {
             let channel = reader.string()?;
             Ok(Frame::Raw { channel, payload: reader.rest().to_vec() })
+        }
+        KIND_STREAM_CLOSED => {
+            let name = reader.string()?;
+            Ok(Frame::StreamClosed { name, reason: reader.string()? })
         }
         other => Err(ProtocolError(format!("unknown frame kind {other}"))),
     }
@@ -225,5 +239,6 @@ mod tests {
             payload: b"token".to_vec()
         });
         assert_eq!(decode(&encode_kicked("bye")[4..]).unwrap(), Frame::Kicked { reason: "bye".into() });
+        assert_eq!(decode(&encode_stream_closed("Match", "over")[4..]).unwrap(), Frame::StreamClosed { name: "Match".into(), reason: "over".into() });
     }
 }

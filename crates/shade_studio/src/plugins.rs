@@ -332,7 +332,7 @@ pub fn widget_windows(ctx: &egui::Context, contexts: &mut EguiContexts, context:
 
 const PLUGIN_BUTTON: egui::Vec2 = egui::vec2(74.0, 60.0);
 
-fn plugin_button(ui: &mut egui::Ui, icon: Option<&egui::TextureHandle>, label: &str, active: bool, enabled: bool, hint: &str) -> egui::Response {
+pub(crate) fn plugin_button(ui: &mut egui::Ui, icon: Option<&egui::TextureHandle>, label: &str, active: bool, enabled: bool, hint: &str) -> egui::Response {
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(PLUGIN_BUTTON, sense);
     let visuals = if enabled { ui.style().interact(&response) } else { &ui.visuals().widgets.noninteractive };
@@ -389,6 +389,33 @@ pub fn ribbon_tab_id(name: &str) -> u64 {
     hasher.finish()
 }
 
+fn extensions_group(ui: &mut egui::Ui, state: &crate::state::StudioState, actions: &mut Vec<crate::ui::Action>) {
+    let idle = !state.reload.busy() && !state.is_playing();
+    let hint = match &state.reload.phase {
+        crate::extension_reload::Phase::Idle if state.is_playing() => String::from("Stop Play to reload extensions"),
+        crate::extension_reload::Phase::Idle => String::from("Rebuild Studio with the crates in extensions/ and restart into it, keeping unsaved changes (Ctrl+Shift+R)"),
+        _ => format!("Extensions: {}", state.reload.describe()),
+    };
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let label = if matches!(state.reload.phase, crate::extension_reload::Phase::Idle) { "Reload" } else { "Building" };
+            if plugin_button(ui, None, label, !idle, idle, &hint).clicked() {
+                actions.push(crate::ui::Action::ReloadExtensions { force: false });
+            }
+            if plugin_button(ui, None, "Packages", state.packages.open, true, "Browse, install, update and remove extension packages").clicked() {
+                actions.push(crate::ui::Action::OpenPackages);
+            }
+            let folder = state.project.extensions_dir();
+            if plugin_button(ui, None, "Folder", false, true, &folder.display().to_string()).clicked() {
+                actions.push(crate::ui::Action::OpenPath(folder));
+            }
+        });
+        ui.add_sized([ui.min_rect().width().max(60.0), 12.0], egui::Label::new(egui::RichText::new("Extensions").small().weak()));
+    });
+}
+
 pub fn plugins_tab(ui: &mut egui::Ui, state: &crate::state::StudioState, actions: &mut Vec<crate::ui::Action>, tab: Option<&str>) {
     let tab_name = tab.unwrap_or(shade_core::plugin::DEFAULT_TAB);
     let toolbars: Vec<Arc<shade_core::plugin::PluginToolbar>> = shade_core::plugin::toolbars().into_iter().filter(|toolbar| toolbar.tab == tab_name).collect();
@@ -410,6 +437,8 @@ pub fn plugins_tab(ui: &mut egui::Ui, state: &crate::state::StudioState, actions
                 });
                 ui.add_sized([ui.min_rect().width().max(60.0), 12.0], egui::Label::new(egui::RichText::new("Plugins").small().weak()));
             });
+            ui.separator();
+            extensions_group(ui, state, actions);
         }
         for (index, toolbar) in toolbars.iter().enumerate() {
             if tab.is_none() || index > 0 {

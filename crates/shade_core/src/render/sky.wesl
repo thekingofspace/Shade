@@ -8,8 +8,6 @@ struct SkyUniform {
     zenith_color: vec4<f32>,
     horizon_color: vec4<f32>,
     haze_color: vec4<f32>,
-    cloud_color: vec4<f32>,
-    cloud_shape: vec4<f32>,
     cloud_motion: vec4<f32>,
     haze: vec4<f32>,
     decay_color: vec4<f32>,
@@ -17,6 +15,16 @@ struct SkyUniform {
     star_axis: vec4<f32>,
     rays: vec4<f32>,
     textures: vec4<f32>,
+    image: vec4<f32>,
+    image_tint: vec4<f32>,
+    image_rotation: vec4<f32>,
+    clouds: array<CloudLayer, 4>,
+};
+
+struct CloudLayer {
+    color: vec4<f32>,
+    shape: vec4<f32>,
+    motion: vec4<f32>,
 };
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> sky: SkyUniform;
@@ -26,6 +34,8 @@ struct SkyUniform {
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var moon_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var star_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var star_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(7) var image_texture: texture_cube<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(8) var image_sampler: sampler;
 
 struct SkyOutput {
     @location(0) color: vec4<f32>,
@@ -84,6 +94,37 @@ fn rotate(direction: vec3<f32>, axis: vec3<f32>, angle: f32) -> vec3<f32> {
     return direction * c + cross(axis, direction) * s + axis * dot(axis, direction) * (1.0 - c);
 }
 
+fn quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    let t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
+
+fn sky_image(direction: vec3<f32>) -> vec3<f32> {
+    let turned = quat_rotate(sky.image_rotation, direction);
+    let texel = textureSampleLevel(image_texture, image_sampler, vec3<f32>(turned.x, turned.y, -turned.z), 0.0).rgb;
+    return texel * sky.image_tint.rgb * sky.image.y;
+}
+
+fn cloud_layer(layer: CloudLayer, direction: vec3<f32>, height: f32, sun_dot: f32) -> vec4<f32> {
+    let along = vec2<f32>(cos(layer.motion.w), sin(layer.motion.w));
+    var planar = direction.xz / (height + 0.12) * 0.55 * layer.shape.w / max(layer.shape.z, 0.05);
+    if (layer.motion.z > 1.0) {
+        let across = vec2<f32>(-along.y, along.x);
+        planar = along * (dot(planar, along) / layer.motion.z) + across * dot(planar, across);
+    }
+    let projected = planar + layer.motion.xy;
+    let base = fbm(projected);
+    let detail = fbm(projected * 3.1 + vec2<f32>(4.2, 1.7));
+    let shape = base * 0.78 + detail * 0.22;
+    let threshold = mix(0.72, 0.18, layer.shape.x);
+    let coverage = smoothstep(threshold, threshold + 0.2, shape);
+    let alpha = coverage * layer.shape.y * smoothstep(0.0, 0.14, height);
+    let thickness = smoothstep(threshold, threshold + 0.45, shape);
+    let shade = mix(1.0, 0.58, thickness) * (0.85 + 0.3 * detail);
+    let lining = sky.sun_color.rgb * sky.sun_color.a * pow(sun_dot, 5.0) * (1.0 - thickness) * 0.9;
+    return vec4<f32>(layer.color.rgb * shade + lining, alpha);
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> SkyOutput {
     let direction = normalize(in.world_position.xyz - view.world_position);
@@ -99,6 +140,9 @@ fn fragment(in: VertexOutput) -> SkyOutput {
     color = mix(color, sky.decay_color.rgb, clamp(sky.decay_color.a * band * pow(sun_dot, 2.5), 0.0, 1.0));
     if (height < 0.0) {
         color = mix(sky.horizon_color.rgb, sky.haze_color.rgb, smoothstep(0.0, 0.12, -height));
+    }
+    if (sky.image.x > 0.5) {
+        color = sky_image(direction);
     }
 
     var moon_alpha = 0.0;
@@ -171,21 +215,16 @@ fn fragment(in: VertexOutput) -> SkyOutput {
     }
     color += sun_light * (1.0 - moon_alpha);
 
-    var cloud_alpha = 0.0;
-    if (sky.cloud_color.a > 0.5 && height > 0.0) {
-        let projected = direction.xz / (height + 0.12) * 0.55 / max(sky.cloud_shape.z, 0.05) + sky.cloud_motion.xy;
-        let base = fbm(projected);
-        let detail = fbm(projected * 3.1 + vec2<f32>(4.2, 1.7));
-        let shape = base * 0.78 + detail * 0.22;
-        let threshold = mix(0.72, 0.18, sky.cloud_shape.x);
-        let coverage = smoothstep(threshold, threshold + 0.2, shape);
-        cloud_alpha = coverage * sky.cloud_shape.y * smoothstep(0.0, 0.14, height);
-        let thickness = smoothstep(threshold, threshold + 0.45, shape);
-        let shade = mix(1.0, 0.58, thickness) * (0.85 + 0.3 * detail);
-        let lining = sky.sun_color.rgb * sky.sun_color.a * pow(sun_dot, 5.0) * (1.0 - thickness) * 0.9;
-        let cloud = sky.cloud_color.rgb * shade + lining;
-        color = mix(color, cloud, cloud_alpha);
+    var cloud_clear = 1.0;
+    if (height > 0.0) {
+        let layers = u32(sky.cloud_motion.x + 0.5);
+        for (var index = 0u; index < min(layers, 4u); index++) {
+            let cloud = cloud_layer(sky.clouds[index], direction, height, sun_dot);
+            color = mix(color, cloud.rgb, cloud.a);
+            cloud_clear *= 1.0 - cloud.a;
+        }
     }
+    let cloud_alpha = 1.0 - cloud_clear;
 
     if (sky.rays.z > 0.5 && sun_visible > 0.0) {
         let angle = atan2(sun_coordinates.y, sun_coordinates.x);
@@ -199,7 +238,8 @@ fn fragment(in: VertexOutput) -> SkyOutput {
 
     let reach = offset * (1.0 + sky.haze.x * 0.12);
     let haze = clamp(sky.haze.x * 0.12, 0.0, 0.97) * (1.0 - smoothstep(0.0, reach, max(height, 0.0)));
-    color = mix(color, sky.haze_color.rgb, select(haze, clamp(haze * 1.2 + 0.2, 0.0, 1.0), height < 0.0));
+    let below = select(haze, clamp(haze * 1.2 + 0.2, 0.0, 1.0), height < 0.0);
+    color = mix(color, sky.haze_color.rgb, below * (1.0 - sky.image.z));
 
     let cover = select(sky.stars.w * mix(1.0, 0.75, elevation), clamp(sky.stars.w * 1.6, 0.0, 1.0), fog_mode);
     color = mix(color, sky.haze_color.rgb, cover);

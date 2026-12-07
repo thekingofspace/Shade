@@ -49,7 +49,7 @@ pub fn viewport_parts(game: &Instance) -> Vec<Instance> {
         return Vec::new();
     };
     service
-        .cached_matching("viewport-frames", |instance| instance.class_name() == "ViewportFrame")
+        .cached_class_matching("viewport-frames", &["ViewportFrame"], |instance| instance.class_name() == "ViewportFrame")
         .iter()
         .flat_map(|frame| frame.cached_matching("parts", |instance| instance.is_a("BasePart")).to_vec())
         .collect()
@@ -111,7 +111,7 @@ pub fn prepare_viewport_frames(
         .0
         .as_ref()
         .and_then(|game| crate::instance::game::get_service(game, "GameUI"))
-        .map(|service| service.cached_matching("viewport-frames", |instance| instance.class_name() == "ViewportFrame").to_vec())
+        .map(|service| service.cached_class_matching("viewport-frames", &["ViewportFrame"], |instance| instance.class_name() == "ViewportFrame").to_vec())
         .unwrap_or_default();
     let mut seen = HashSet::new();
     let renderer = &mut *renderer;

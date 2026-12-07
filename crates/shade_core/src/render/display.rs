@@ -8,7 +8,7 @@ use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ImageRenderTarget, RenderTarget};
 use bevy::image::ImageSampler;
-use bevy::pbr::ScreenSpaceAmbientOcclusion;
+use bevy::pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceTransmission, ScreenSpaceTransmissionQuality};
 use bevy::prelude::*;
 use bevy::render::camera::{MipBias, TemporalJitter};
 use bevy::render::render_resource::TextureFormat;
@@ -220,6 +220,8 @@ pub fn limit_frame_rate(game: Res<ActiveGame>, mut last: Local<Option<Instant>>)
     }
 }
 
+const TRANSMISSION_STEPS: usize = 2;
+
 #[derive(Component, Clone, Copy, PartialEq)]
 pub struct AppliedVisuals {
     occlusion: bool,
@@ -240,7 +242,8 @@ pub fn apply_anti_aliasing(
         AntiAliasingMode::Automatic => AntiAliasingMode::MSAA,
         other => other,
     };
-    let desired = AppliedVisuals { occlusion: realistic && mode != AntiAliasingMode::MSAA, mode, sharpening: settings.sharpening };
+    let mode = if mode == AntiAliasingMode::MSAA && super::post_extras::reflections_enabled(environment.post.as_ref()) { AntiAliasingMode::FXAA } else { mode };
+    let desired = AppliedVisuals { occlusion: realistic && mode != AntiAliasingMode::MSAA && environment.quality.ambient_occlusion, mode, sharpening: settings.sharpening };
     for (camera, applied) in &cameras {
         if applied == Some(&desired) {
             continue;
@@ -248,6 +251,10 @@ pub fn apply_anti_aliasing(
         let mut entity = commands.entity(camera);
         entity.remove::<(ScreenSpaceAmbientOcclusion, Fxaa, TemporalAntiAliasing, TemporalJitter, MipBias, ContrastAdaptiveSharpening)>();
         entity.insert(if mode == AntiAliasingMode::MSAA { Msaa::Sample4 } else { Msaa::Off });
+        entity.insert(ScreenSpaceTransmission {
+            steps: TRANSMISSION_STEPS,
+            quality: if mode == AntiAliasingMode::TAA { ScreenSpaceTransmissionQuality::High } else { ScreenSpaceTransmissionQuality::Medium },
+        });
         if desired.occlusion {
             entity.insert(ScreenSpaceAmbientOcclusion::default());
         }

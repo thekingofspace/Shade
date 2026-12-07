@@ -185,9 +185,10 @@ pub enum Gauge {
     GpuImages,
     GuiElements,
     PhysicsBodies,
+    Entities,
 }
 
-const GAUGES: usize = 7;
+const GAUGES: usize = 8;
 static GAUGE_VALUES: [AtomicUsize; GAUGES] = [const { AtomicUsize::new(0) }; GAUGES];
 
 pub fn set_gauge(gauge: Gauge, value: usize) {
@@ -212,6 +213,7 @@ pub fn maintain() {
     crate::animation::prune_cache();
     crate::physics::prune_colliders();
     crate::editable::mesh::sweep_store();
+    crate::instance::walks::maintain();
     crate::gc::maintain();
 }
 

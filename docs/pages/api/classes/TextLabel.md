@@ -117,6 +117,7 @@ These inherited properties start with a different value on TextLabel than the pa
 | Property | Declared by | Default here |
 | --- | --- | --- |
 | Active | [GuiObject](GuiObject.md) | `false` |
+| BackgroundColor3 | [GuiObject](GuiObject.md) | `Color3.fromRGB(255, 255, 255)` |
 | BackgroundTransparency | [GuiObject](GuiObject.md) | `0` |
 | ClipsDescendants | [GuiObject](GuiObject.md) | `false` |
 | Size | [GuiObject](GuiObject.md) | `UDim2.new(0, 200, 0, 50)` |

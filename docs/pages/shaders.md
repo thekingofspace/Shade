@@ -15,6 +15,8 @@ These instances use a shader through their `Shader` property:
 | [Shadable](api/world.md#shadable) | A blended layer on top of a part or a GUI object. |
 | [EffectMedium](api/world.md#effectmedium) | A volume inside a box. Code shaders only. |
 | [EffectMedium2D](api/gui-objects.md#effectmedium2d) | The same volume shader drawn inside a GUI rectangle. |
+| [LayerInstance](api/classes/LayerInstance.md) | The edge band of an OverlapBox cut-out (`EdgeShader`). See [Overlap edges](#overlap-edges). |
+| [ShaderEffect](api/classes/ShaderEffect.md) | The pixels of a [PostProcessingVolume](post-volumes.md)'s parts, after tone mapping. Post shaders only. See [Post shaders](#post-shaders). |
 | [PostProcessing](api/lighting.md#postprocessing) | Stored, but not drawn yet. |
 
 Shaders compile on a background thread. When you save the file, everything that uses it updates.
@@ -154,7 +156,7 @@ fn surface(input: ShadeInput) -> ShadeOutput {
 ```
 
 - `@texture("Name")` declares a slot with no default image. Add a path to give it a default: `@texture("Name") "textures/file.png"`. Paths are relative to `assets/`; quote a path that contains spaces.
-- `texture("Name", uv)` samples the slot and returns a `vec4<f32>`. Image assets repeat outside 0 to 1.
+- `texture("Name", uv)` samples the slot and returns a `vec4<f32>`. Image assets repeat outside 0 to 1. It reads the full-size image (mip level 0) at exactly the `uv` you pass, so lookup tables and ramps stay sharp; a pattern tiled many times can shimmer in the distance. Graph **Texture** nodes and the Material maps below sample the image's mipmaps instead.
 - A slot with no image samples opaque white, so multiplying by it leaves a color unchanged. Images load on a background thread, and the slot is white until its image is ready.
 - `has_texture("Name")` is `true` while an image is bound to the slot: the instance's image, else the shader's default. Use it to skip work, or to draw something else when nothing is set.
 
@@ -195,6 +197,110 @@ Images set from scripts, in the Properties panel or by undo are the same values.
 A shader can use up to 4 image slots. Named slots and numbered slots (`@texture(0)` to `@texture(3)`) share them, and so do graph Texture nodes (one slot per Name, or per Path for unnamed nodes). A fifth image fails to compile with an error that names it, for example `@texture("Glow") would be texture 5, but a shader can use at most 4 textures`. Each instance stores up to 64 image names.
 
 The older form `@texture(0) "path"` puts an image in a fixed slot. You sample it with `textureSample(shad_texture_0, shad_sampler_0, uv)`. Numbered slots can't be set from scripts.
+
+## Material maps
+
+A [Material](api/classes/Material.md) with a `Shader` passes its own surface to the shader. `input.color`, `input.alpha`, `input.roughness`, `input.metalness`, `input.emissive` and `input.normal` (the graph's `PartColor`, `Surface` and `WorldNormal` nodes and the `SurfaceOutput` defaults) already include its `ColorMap`, `NormalMap`, `RoughnessMap`/`MetalnessMap`, `EmissiveMap` and `OcclusionMap`, sampled the way the Material says: its `Repeat`, the part's random offset and rotation, `Pattern = Organic`, and the mesh's UVs when `Mapping` is `Mesh` or three part-space projections when it is `Triplanar` (no seams on balls, cylinders and wedge slopes). The maps are mipmapped and filtered like the Material without a shader. A shader that just returns `shade_output(input)` therefore looks like the Material without a shader, and one that only animates `out.emissive` keeps the Material's textures.
+
+The maps use the image slots the shader leaves free, in the order colour, normal, roughness/metalness, emissive, occlusion. A shader that declares all 4 slots gets no maps; one that declares 2 gets the colour and normal maps. A [Texture](api/classes/Texture.md) on the part replaces the Material's maps here too. Shadables, blades, mediums and GUI shaders have no Material maps.
+
+Code shaders can also sample a map by name without declaring it:
+
+```wgsl
+fn surface(input: ShadeInput) -> ShadeOutput {
+    var out = shade_output(input);
+    if (has_texture("EmissiveMap")) {
+        let glow = texture("EmissiveMap", input.uv).rgb;
+        out.emissive = glow * (2.0 + sin(input.time * 3.0));
+    }
+    return out;
+}
+```
+
+- The names are `ColorMap`, `NormalMap`, `RoughnessMap`, `MetalnessMap`, `EmissiveMap` and `OcclusionMap`. `RoughnessMap` and `MetalnessMap` return the value in every channel.
+- The Material's `Repeat`, the part's placement and `Pattern` are applied to the `uv` you pass. With `Mapping = Triplanar` the three projections take the place of the mesh UV: `texture("ColorMap", input.uv)` returns the blended projections, and an offset from `input.uv` (such as `input.uv + vec2<f32>(input.time, 0.0)`) shifts all of them; a scaled `uv` isn't meaningful there. A `NormalMap` sampled this way returns the projections' texels blended by weight (the alpha channel works as a mask), while `input.normal` gets properly blended triplanar normals. A map that isn't set (or has no free slot) samples white and `has_texture` is `false`.
+- Mipmap levels for these samples come from how fast `input.uv` changes on screen, so a `uv` that is a scaled copy of `input.uv` picks a slightly too sharp or too soft level.
+- Declaring the name yourself (`@texture("ColorMap")`) makes it an ordinary image slot instead. Such a slot, and any slot whose name matches a map, uses the image set with `SetTexture` first, then the Material's map of that name, then the shader's default path.
+- In a graph, the **MaterialMaps** node samples them all at its **UV** input.
+
+### Sharing between parts
+
+Parts whose Materials have the same shader, parameters, images, maps, `Repeat`, `Mapping` and `Pattern` share one GPU material, so they are drawn as instances like plain parts. What differs per part — its colour (with the Material's `Color` and a Texture's colour), its transparency, its map placement and its glow — is passed per part and reaches the shader as `input.color`, `input.alpha` and the map coordinates, so nothing changes in shader code. Opaque and see-through parts use separate materials. [Shadable](api/classes/Shadable.md) overlays share the same way: Shadables with the same shader, parameters and images share a material and keep their own `Color` and `Transparency`.
+
+## Overlap edges
+
+A [LayerInstance](api/classes/LayerInstance.md)'s `EdgeShader` runs for every pixel inside the edge band of an OverlapBox cut-out, on both layers. It is an ordinary `fn surface` shader, except that `out.alpha` decides who owns the pixel (above 0.5 the cut-out, otherwise the base) instead of blending.
+
+- In code, `edge_info()` returns an `EdgeInfo` with `distance` (0 to 1 across the band, 0 inside the region), `signed` (studs to the region's surface, negative inside), `inside`, `cut_out` (1 when drawing the cut-out layer), `claim` (the plain cut), `center`, `size`, `shape` (0 Box, 1 Sphere, 2 Cylinder), `local` (region space, -0.5 to 0.5 inside), `color` and `glow` (the layer's `EdgeColor` and `EdgeGlow`).
+- In a graph, the **EdgeBand** node outputs Distance, Signed, Inside, CutOut and Claim, and the **EdgeRegion** node Center, Size, Shape, Local, Color and Glow.
+- Outside an edge shader every field is 0.
+- Edge shaders use parameter defaults and no image textures, and `alpha` must depend only on the position, time and `edge_info()`.
+
+See [Overlap boxes](overlap-boxes.md#edge-shaders) for a dissolve and a glowing rim.
+
+## Post shaders
+
+A [ShaderEffect](api/classes/ShaderEffect.md) inside a [PostProcessingVolume](post-volumes.md) runs a post shader on every visible pixel of the volume's parts. **New Post Shader** in the Assets panel creates one. A code post shader defines `fn post`, which gets the pixel and returns its new color; the alpha of the result blends it over the old color (1 replaces it, 0 keeps it), and the effect's `Intensity` scales that blend.
+
+```wgsl
+@parameter("Tint", Color3) 0.35, 0.9, 1
+@parameter("LineSpacing") 4
+
+fn post(input: PostInput) -> vec4<f32> {
+    let grey = dot(input.color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let lines = 0.7 + 0.3 * step(0.5, fract(input.pixel.y / max(parameter("LineSpacing").x, 1.0) + input.time * 0.5));
+    let inside = volume_mask_at(vec2<f32>(2.0, 0.0)) * volume_mask_at(vec2<f32>(-2.0, 0.0)) * volume_mask_at(vec2<f32>(0.0, 2.0)) * volume_mask_at(vec2<f32>(0.0, -2.0));
+    let rim = 1.0 - inside;
+    let color = parameter("Tint").rgb * (grey * 1.6 * lines + rim * 0.8);
+    return vec4<f32>(color, 1.0);
+}
+```
+
+This is the template: a scan-lined hologram with a bright rim where the parts' silhouette is within 2 pixels.
+
+Post shaders run after tone mapping, so colors are the displayed ones: 0 to 1, in linear light. A file can also define `fn surface` or `fn medium`; Materials, Shadables and EffectMediums use those and ShaderEffects use `post`.
+
+### PostInput
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `uv` | `vec2<f32>` | Position on screen, 0 to 1 across the view from the top left. |
+| `pixel` | `vec2<f32>` | Position in pixels from the view's top left corner (pixel centers). |
+| `pixel_size` | `vec2<f32>` | The size of one pixel in `uv` units. |
+| `resolution` | `vec2<f32>` | The view's size in pixels. |
+| `time` | `f32` | Seconds since start. |
+| `color` | `vec4<f32>` | The scene color at this pixel, after the effects above this one. |
+| `depth` | `f32` | Distance from the camera to the surface, in studs. |
+| `normal` | `vec3<f32>` | World normal of the volume's part at this pixel. |
+| `position` | `vec3<f32>` | World position of the surface. |
+| `view` | `vec3<f32>` | Direction from the surface to the camera. |
+
+### Functions
+
+| Function | Returns |
+| --- | --- |
+| `scene_color(uv)` | The scene color at a screen `uv`, filtered. |
+| `scene_color_at(offset)` | The scene color `offset` pixels away from this pixel. |
+| `scene_depth(uv)`, `scene_depth_at(offset)` | Distance in studs there. The sky is 1000000000. |
+| `scene_normal(uv)`, `scene_normal_at(offset)` | World normal there when it is one of this volume's visible pixels, otherwise zero. |
+| `volume_mask(uv)`, `volume_mask_at(offset)` | 1 where this volume's parts are the visible surface, otherwise 0. |
+
+Parameters (`parameter("Name")`, set with `SetParameter` on the ShaderEffect), image parameters (`texture("Name", uv)`, `has_texture`) and the helper functions work as in surface shaders. `shade_water_disturbance` always returns 0 and the Material maps are not available.
+
+### Post graphs
+
+A shader graph is a post shader when it ends in a **PostOutput** node instead of SurfaceOutput: `Color` is the new color (unconnected, the scene color) and `Alpha` blends it in. The **Post** category has the nodes that only work there:
+
+| Node | Outputs |
+| --- | --- |
+| **SceneColor** | `Color`, `RGB`: the scene at `UV` (this pixel when unconnected) moved by `Offset` pixels. |
+| **SceneDepth** | `Depth`: distance in studs at this pixel moved by `Offset` pixels. |
+| **SceneNormal** | `Normal`: the volume's world normal there, zero elsewhere. |
+| **VolumeMask** | `Mask`: 1 where the volume's parts show there, 0 elsewhere. |
+| **ScreenPosition** | `UV` from 0 to 1 and `Pixel` in pixels. |
+| **PixelSize** | `Texel`, the size of a pixel in UV units, and `Resolution` in pixels. |
+
+In a post graph the **UV** node is the screen UV, **WorldPosition**, **WorldNormal** and **ViewDirection** describe the surface under the pixel, and **PartColor** is the scene color. Using a Post node in a surface graph is a compile error.
 
 ## Effect mediums
 

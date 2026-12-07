@@ -166,6 +166,19 @@ fn reset(state: &mut DetectorState) {
         set(&drag.detector, |detector| detector.dragging = false);
     }
     state.pressed = Default::default();
+    crate::cursor::set_detector_cursor(crate::enums::CursorType::Default);
+}
+
+fn hover_cursor(state: &DetectorState) -> crate::enums::CursorType {
+    state
+        .drag
+        .as_ref()
+        .filter(|drag| drag.started)
+        .map(|drag| &drag.detector)
+        .or(state.hovered.as_ref())
+        .and_then(detector_settings)
+        .map(|settings| settings.hover_cursor)
+        .unwrap_or_default()
 }
 
 pub fn process_detectors(game: Res<ActiveGame>, capture: Res<InputCapture>, mut queue: ResMut<InputQueue>) {
@@ -186,7 +199,7 @@ pub fn process_detectors(game: Res<ActiveGame>, capture: Res<InputCapture>, mut 
     }
     if state.scanned.is_none_or(|scanned| scanned.elapsed().as_secs_f32() >= DETECTOR_SCAN_SECONDS) {
         state.scanned = Some(std::time::Instant::now());
-        state.any = root.find_first_child_of_class("Workspace").is_some_and(|workspace| !workspace.cached_matching("detectors", |instance| instance.class_name() == "InputSinkDetector").is_empty());
+        state.any = root.find_first_child_of_class("Workspace").is_some_and(|workspace| !workspace.cached_class_matching("detectors", &["InputSinkDetector"], |instance| instance.class_name() == "InputSinkDetector").is_empty());
     }
     if !state.any && state.hovered.is_none() && state.drag.is_none() && state.pressed.iter().all(Option::is_none) {
         return;
@@ -285,6 +298,7 @@ pub fn process_detectors(game: Res<ActiveGame>, capture: Res<InputCapture>, mut 
             InputPhase::Changed => kept.push(message),
         }
     }
+    crate::cursor::set_detector_cursor(hover_cursor(&state));
     kept.extend(events.into_iter().map(InputMessage::Detector));
     queue.0 = kept;
 }
@@ -310,6 +324,7 @@ mod tests {
     #[test]
     fn detectors_receive_clicks_and_drags_and_sink_them() {
         let _serial = crate::gui::input::TEST_LOCK.lock();
+        crate::gui::input::reset_for_tests();
         let game = DataModel::new(None);
         let workspace = game.workspace().unwrap();
         let part = Part::new();

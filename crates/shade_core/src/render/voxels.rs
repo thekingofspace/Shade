@@ -33,12 +33,26 @@ pub struct VoxelSlots {
     pub surface: [Vec4; 4],
     pub emissive: [Vec4; 4],
     pub waves: [Vec4; 4],
+    pub water_a: [Vec4; 4],
+    pub water_b: [Vec4; 4],
+    pub water_c: [Vec4; 4],
+    pub water_d: [Vec4; 4],
     pub trains: [Vec4; TRAIN_VECTORS * 4],
 }
 
 impl Default for VoxelSlots {
     fn default() -> Self {
-        Self { colors: [Vec4::ZERO; 4], surface: [Vec4::ZERO; 4], emissive: [Vec4::ZERO; 4], waves: [Vec4::ZERO; 4], trains: [Vec4::ZERO; TRAIN_VECTORS * 4] }
+        Self {
+            colors: [Vec4::ZERO; 4],
+            surface: [Vec4::ZERO; 4],
+            emissive: [Vec4::ZERO; 4],
+            waves: [Vec4::ZERO; 4],
+            water_a: [Vec4::ZERO; 4],
+            water_b: [Vec4::ZERO; 4],
+            water_c: [Vec4::ONE; 4],
+            water_d: [Vec4::new(0.9, 0.94, 0.96, 0.36); 4],
+            trains: [Vec4::ZERO; TRAIN_VECTORS * 4],
+        }
     }
 }
 
@@ -87,6 +101,22 @@ struct SlotLook {
     emissive: Vec4,
     texture: Option<Handle<Image>>,
     wave: Option<(Vec4, [Vec4; TRAIN_VECTORS])>,
+    water: [Vec4; 4],
+}
+
+fn linear(color: [f32; 3]) -> Vec3 {
+    let linear = Color::srgb(color[0], color[1], color[2]).to_linear();
+    Vec3::new(linear.red, linear.green, linear.blue)
+}
+
+fn water_uniforms(look: Option<&crate::voxel::field::WaterLook>) -> [Vec4; 4] {
+    match look {
+        Some(look) => {
+            let foam = linear(look.foam_color);
+            [linear(look.shallow).extend(look.clarity), linear(look.deep).extend(1.0), Vec4::new(look.whitecaps, look.shore_foam, look.ripples, look.scatter), foam.extend(look.reflectance)]
+        }
+        None => [Vec4::ZERO, Vec4::ZERO, Vec4::ONE, Vec4::new(0.9, 0.94, 0.96, 0.36)],
+    }
 }
 
 struct SharedMaterial {
@@ -205,7 +235,22 @@ fn look_for(entry: Option<&PaletteEntry>, textures: &mut TextureCache, root: Opt
         }
         None => (Vec4::new(1.0, 0.0, 0.0, 0.0), [Vec4::ZERO; TRAIN_VECTORS]),
     });
+    let water = water_uniforms(entry.and_then(|entry| entry.water_look.as_ref()));
     let state = entry.and_then(|entry| entry.material.upgrade()).and_then(|material| material.with_state(|state: &MaterialState| state.clone()));
+    if state.is_none()
+        && let Some(surface) = entry.and_then(|entry| entry.surface.as_ref())
+    {
+        let color = linear(surface.color);
+        let texture = root.and_then(|root| map_path(root, &surface.color_map)).and_then(|path| textures.get(TextureKey::Image { path, srgb: true }));
+        return SlotLook {
+            color: color.extend(if texture.is_some() { 1.0 } else { 0.0 }),
+            surface: Vec4::new(surface.roughness, surface.metalness, STUDS_PER_TILE / surface.repeat.max(0.01), 0.0),
+            emissive: Vec4::ZERO,
+            texture,
+            wave,
+            water,
+        };
+    }
     match state {
         Some(state) => {
             let color = state.color.to_bevy().to_linear();
@@ -214,12 +259,13 @@ fn look_for(entry: Option<&PaletteEntry>, textures: &mut TextureCache, root: Opt
             SlotLook {
                 color: Vec4::new(color.red, color.green, color.blue, if texture.is_some() { 1.0 } else { 0.0 }),
                 surface: Vec4::new(state.roughness, state.metalness, STUDS_PER_TILE / state.repeat.max(0.01), 0.0),
-                emissive: Vec4::new(emissive.red, emissive.green, emissive.blue, 0.0) * state.emissive_strength,
+                emissive: Vec4::new(emissive.red, emissive.green, emissive.blue, 0.0) * crate::instance::parts::emissive_luminance(state.emissive_strength),
                 texture,
                 wave,
+                water,
             }
         }
-        None => SlotLook { color: Vec4::new(0.36, 0.33, 0.29, 0.0), surface: Vec4::new(0.9, 0.0, STUDS_PER_TILE, 0.0), emissive: Vec4::ZERO, texture: None, wave },
+        None => SlotLook { color: Vec4::new(0.36, 0.33, 0.29, 0.0), surface: Vec4::new(0.9, 0.0, STUDS_PER_TILE, 0.0), emissive: Vec4::ZERO, texture: None, wave, water },
     }
 }
 
@@ -230,6 +276,10 @@ fn surface_for(looks: &[SlotLook]) -> VoxelSurface {
         slots.colors[index] = look.color;
         slots.surface[index] = look.surface;
         slots.emissive[index] = look.emissive;
+        slots.water_a[index] = look.water[0];
+        slots.water_b[index] = look.water[1];
+        slots.water_c[index] = look.water[2];
+        slots.water_d[index] = look.water[3];
         if let Some((header, trains)) = look.wave {
             slots.waves[index] = header;
             slots.trains[index * TRAIN_VECTORS..(index + 1) * TRAIN_VECTORS].copy_from_slice(&trains);
@@ -244,7 +294,7 @@ fn material_key(looks: &[SlotLook]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for look in looks {
-        for value in [look.color, look.surface, look.emissive] {
+        for value in [look.color, look.surface, look.emissive, look.water[0], look.water[1], look.water[2], look.water[3]] {
             value.to_array().map(f32::to_bits).hash(&mut hasher);
         }
         look.texture.as_ref().map(|texture| texture.id()).hash(&mut hasher);
@@ -262,6 +312,9 @@ fn build_mesh(data: &MeshData) -> Mesh {
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, data.positions.clone());
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, data.normals.clone());
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, data.weights.clone());
+    if data.depths.len() == data.positions.len() {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, data.depths.clone());
+    }
     mesh.insert_indices(Indices::U32(data.indices.clone()));
     mesh
 }
@@ -348,10 +401,15 @@ pub fn render_voxels(
             let epoch = renderer.epoch;
             crate::tasks::spawn_blocking(move || {
                 for (coord, generation) in jobs {
-                    let (data, voxel_size) = {
+                    let (mut data, voxel_size, palette) = {
                         let guard = field.read();
-                        (mesh_block(&guard, coord), guard.voxel_size())
+                        let data = mesh_block(&guard, coord);
+                        let palette = crate::voxel::terrain::grass::has_graph_seeds(&data.seeds).then(|| guard.palette().to_vec());
+                        (data, guard.voxel_size(), palette)
                     };
+                    if let Some(palette) = palette {
+                        crate::voxel::terrain::grass::shade_seeds(&mut data.seeds, &palette, (coord * BLOCK).as_vec3() * voxel_size);
+                    }
                     let collider = (!data.collider.is_empty()).then(|| {
                         let vertices: Vec<Vec3> = data.positions.iter().map(|position| Vec3::from_array(*position)).collect();
                         Collider::trimesh(vertices, data.collider.clone())
@@ -488,7 +546,8 @@ pub fn stamp_shores(time: Res<Time>, renderer: Res<VoxelRenderer>, cameras: Quer
             }
             _ => 0.0,
         };
-        let rate = 0.12 + 1.3 * surge;
+        let strength = renderer.palette.get(palette as usize).and_then(|entry| entry.water_look.as_ref()).map(|look| look.shore_foam).unwrap_or(1.0);
+        let rate = (0.12 + 1.3 * surge) * strength;
         crate::voxel::foam::queue(crate::voxel::foam::FoamStamp::circle(world, SHORE_RADIUS * (1.0 + surge * 0.5), rate * delta * stride as f32));
     }
 }

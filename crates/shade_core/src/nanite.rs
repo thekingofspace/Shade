@@ -456,7 +456,7 @@ impl Table {
         let mut found: Vec<(Instance, bool)> = Vec::new();
         for (service, storage) in [("Workspace", false), ("RenderedStorage", true)] {
             if let Some(container) = game.find_first_child_of_class(service) {
-                found.extend(container.cached_matching(NANITE_GROUP_NAME, is_nanite_group).iter().map(|group| (group.clone(), storage)));
+                found.extend(container.cached_class_matching(NANITE_GROUP_NAME, &[NANITE_GROUP_NAME], is_nanite_group).iter().map(|group| (group.clone(), storage)));
             }
         }
         self.sync_groups(&found, camera, dt);

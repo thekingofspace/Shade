@@ -91,7 +91,7 @@ pub struct BladeShadMaterial {
 
 impl From<&BladeShadMaterial> for ShadKey {
     fn from(material: &BladeShadMaterial) -> Self {
-        Self { shader: material.shader }
+        Self { shader: material.shader, ..ShadKey::default() }
     }
 }
 
@@ -171,6 +171,7 @@ pub struct BladeRenderer {
     epoch: u64,
     visuals: HashMap<(IVec3, usize), Visual>,
     inflight: HashSet<(IVec3, usize)>,
+    empty: HashMap<(IVec3, usize), (u64, u32, u64)>,
     materials: HashMap<usize, Handle<BladeMaterial>>,
     shaded: HashMap<usize, Handle<BladeShadMaterial>>,
     densities: HashMap<usize, (f32, i32)>,
@@ -181,7 +182,7 @@ pub struct BladeRenderer {
 impl Default for BladeRenderer {
     fn default() -> Self {
         let (sender, receiver) = unbounded();
-        Self { epoch: u64::MAX, visuals: HashMap::new(), inflight: HashSet::new(), materials: HashMap::new(), shaded: HashMap::new(), densities: HashMap::new(), sender, receiver }
+        Self { epoch: u64::MAX, visuals: HashMap::new(), inflight: HashSet::new(), empty: HashMap::new(), materials: HashMap::new(), shaded: HashMap::new(), densities: HashMap::new(), sender, receiver }
     }
 }
 
@@ -245,13 +246,13 @@ impl Builder {
     }
 }
 
-fn build(seeds: &[BladeSeed], palettes: &[u8], geometry: Geometry, lod: u32) -> Option<Mesh> {
+fn build(seeds: &[BladeSeed], palettes: &[u8], kind: u8, geometry: Geometry, lod: u32) -> Option<Mesh> {
     let fraction = lod as f32 / 100.0;
     let min_up = geometry.max_slope.clamp(0.0, 180.0).to_radians().cos();
     let widen = 1.0 + (1.0 - fraction) * 1.8;
     let mut builder = Builder { positions: Vec::new(), normals: Vec::new(), uvs: Vec::new(), extras: Vec::new(), colors: Vec::new(), indices: Vec::new() };
     for seed in seeds {
-        if !palettes.contains(&seed.palette) || seed.random[0] >= fraction {
+        if seed.kind != kind || !palettes.contains(&seed.palette) || seed.random[0] >= fraction {
             continue;
         }
         let surface = Vec3::from_array(seed.normal);
@@ -259,7 +260,10 @@ fn build(seeds: &[BladeSeed], palettes: &[u8], geometry: Geometry, lod: u32) -> 
             continue;
         }
         let root = Vec3::from_array(seed.position) - surface * 0.02;
-        let height = geometry.height * (1.0 - geometry.height_variation.clamp(0.0, 1.0) * seed.random[1]);
+        let height = geometry.height * seed.scale * (1.0 - geometry.height_variation.clamp(0.0, 1.0) * seed.random[1]);
+        if height <= 0.001 {
+            continue;
+        }
         let width = geometry.width * widen;
         let yaw = seed.random[2] * TAU;
         let side = Vec3::new(yaw.cos(), 0.0, yaw.sin());
@@ -268,7 +272,12 @@ fn build(seeds: &[BladeSeed], palettes: &[u8], geometry: Geometry, lod: u32) -> 
         let lean = (seed.random[1] - 0.5) * 0.5;
         let variation = geometry.color_variation.clamp(0.0, 1.0);
         let shade = 1.0 + (seed.random[0] - 0.5) * variation * 0.6;
-        let color = [shade * (1.0 - variation * 0.25 * seed.random[2]), shade * (1.0 + variation * 0.1 * (seed.random[1] - 0.5)), shade * (1.0 - variation * 0.3 * seed.random[1]), 1.0];
+        let color = [
+            shade * (1.0 - variation * 0.25 * seed.random[2]) * seed.tint[0],
+            shade * (1.0 + variation * 0.1 * (seed.random[1] - 0.5)) * seed.tint[1],
+            shade * (1.0 - variation * 0.3 * seed.random[1]) * seed.tint[2],
+            1.0,
+        ];
         let extra = [height, seed.random[2]];
         let lit = (forward * 0.35 + Vec3::Y * 0.65).normalize();
         match geometry.style {
@@ -363,11 +372,12 @@ pub fn render_blades(
             shaded_materials.remove(&material);
         }
         renderer.inflight.clear();
+        renderer.empty.clear();
         renderer.densities.clear();
         renderer.epoch = voxels.epoch();
     }
     let camera = cameras.iter().next().map(|transform| transform.translation).unwrap_or(Vec3::ZERO);
-    let mut modifiers: HashMap<usize, (Instance, BladeModifierState, Vec<u8>)> = HashMap::new();
+    let mut modifiers: HashMap<usize, (Option<Instance>, BladeModifierState, Vec<u8>, u8)> = HashMap::new();
     for (id, entry) in voxels.palette().iter().enumerate() {
         let Some(modifier) = entry.blades.upgrade().filter(|modifier| !modifier.is_destroyed()) else {
             continue;
@@ -375,10 +385,21 @@ pub fn render_blades(
         let Some(state) = modifier.with_state(|state: &BladeModifierState| state.clone()) else {
             continue;
         };
-        modifiers.entry(modifier.ptr_id()).or_insert_with(|| (modifier.clone(), state, Vec::new())).2.push(id as u8);
+        modifiers.entry(modifier.ptr_id()).or_insert_with(|| (Some(modifier.clone()), state, Vec::new(), 0)).2.push(id as u8);
     }
     let mut reseed = false;
-    for (key, (_, state, _)) in &modifiers {
+    for (id, entry) in voxels.palette().iter().enumerate() {
+        let Some(grass) = &entry.grass else {
+            continue;
+        };
+        for (index, layer) in grass.0.layers.iter().enumerate() {
+            modifiers.entry(layer.key as usize).or_insert_with(|| (None, layer.state.clone(), Vec::new(), index as u8 + 1)).2.push(id as u8);
+        }
+    }
+    for (key, (instance, state, _, _)) in &modifiers {
+        if instance.is_none() {
+            continue;
+        }
         let density = (state.density, state.seed);
         match renderer.densities.insert(*key, density) {
             Some(previous) if previous != density => reseed = true,
@@ -397,13 +418,13 @@ pub fn render_blades(
         .and_then(|workspace| workspace.cast::<crate::instance::Workspace>())
         .map(|workspace| workspace.wind().to_vec3())
         .unwrap_or(Vec3::ZERO);
-    let reach = modifiers.values().map(|(_, state, _)| state.draw_distance).fold(0.0, f32::max);
-    let nearby = if modifiers.values().any(|(_, state, _)| state.bend_around_parts && state.enabled) {
+    let reach = modifiers.values().map(|(_, state, _, _)| state.draw_distance).fold(0.0, f32::max);
+    let nearby = if modifiers.values().any(|(_, state, _, _)| state.bend_around_parts && state.enabled) {
         game.0.as_ref().map(|game| benders(game, camera, reach)).unwrap_or([Vec4::ZERO; BENDERS])
     } else {
         [Vec4::ZERO; BENDERS]
     };
-    for (key, (_, state, _)) in &modifiers {
+    for (key, (_, state, _, _)) in &modifiers {
         let texture = state
             .material
             .upgrade()
@@ -438,7 +459,9 @@ pub fn render_blades(
         }
         let shadable = modifiers[key]
             .0
-            .children()
+            .as_ref()
+            .map(Instance::children)
+            .unwrap_or_default()
             .into_iter()
             .filter(|child| child.class_name() == "Shadable")
             .find_map(|child| child.with_state(|shadable: &ShadableState| shadable.clone()).filter(|shadable| shadable.enabled));
@@ -455,6 +478,7 @@ pub fn render_blades(
                         color: Vec4::new(color.red * tint.red, color.green * tint.green, color.blue * tint.blue, 1.0 - shadable.transparency),
                         surface: Vec4::new(0.85, 0.0, 0.0, super::parts::texture_mask(&images)),
                         emissive: Vec4::ZERO,
+                        extra: Vec4::ZERO,
                         params: super::parts::shader_parameters(&compiled, Some(&shadable.parameters)),
                     },
                     texture_0: None,
@@ -488,12 +512,12 @@ pub fn render_blades(
         }
     }
     let mut wanted: HashSet<(IVec3, usize)> = HashSet::new();
-    let mut launches: Vec<((IVec3, usize), (u64, u32, u64), Vec3, Arc<Vec<BladeSeed>>, Vec<u8>, Geometry)> = Vec::new();
+    let mut launches: Vec<(f32, (IVec3, usize), (u64, u32, u64), Vec3, Arc<Vec<BladeSeed>>, Vec<u8>, u8, Geometry)> = Vec::new();
     for source in voxels.blade_sources() {
         let center = source.origin + Vec3::splat(8.0 * source.size);
         let distance = center.distance(camera);
-        for (key, (_, state, palettes)) in &modifiers {
-            if !state.enabled || !source.seeds.iter().any(|seed| palettes.contains(&seed.palette)) {
+        for (key, (_, state, palettes, kind)) in &modifiers {
+            if !state.enabled || !source.seeds.iter().any(|seed| seed.kind == *kind && palettes.contains(&seed.palette)) {
                 continue;
             }
             let lod = lod_bucket(distance, state);
@@ -504,18 +528,22 @@ pub fn render_blades(
             wanted.insert(slot);
             let geometry = Geometry::of(state);
             let visual_key = (source.revision, lod, geometry.key());
-            if renderer.visuals.get(&slot).is_some_and(|visual| visual.key == visual_key) || renderer.inflight.contains(&slot) {
+            if renderer.visuals.get(&slot).is_some_and(|visual| visual.key == visual_key) || renderer.inflight.contains(&slot) || renderer.empty.get(&slot) == Some(&visual_key) {
                 continue;
             }
-            launches.push((slot, visual_key, source.origin, source.seeds.clone(), palettes.clone(), geometry));
+            launches.push((distance, slot, visual_key, source.origin, source.seeds.clone(), palettes.clone(), *kind, geometry));
         }
     }
-    for (slot, key, origin, seeds, palettes, geometry) in launches.into_iter().take(16) {
+    if launches.len() > 16 {
+        launches.select_nth_unstable_by(16, |a, b| a.0.total_cmp(&b.0));
+        launches.truncate(16);
+    }
+    for (_, slot, key, origin, seeds, palettes, kind, geometry) in launches {
         renderer.inflight.insert(slot);
         let sender = renderer.sender.clone();
         let epoch = renderer.epoch;
         crate::tasks::spawn_blocking(move || {
-            let mesh = build(&seeds, &palettes, geometry, key.1);
+            let mesh = build(&seeds, &palettes, kind, geometry, key.1);
             let _ = sender.send(BuildResult { epoch, slot, key, origin, mesh });
         });
     }
@@ -529,6 +557,7 @@ pub fn render_blades(
         };
         match (result.mesh, renderer.visuals.get_mut(&result.slot)) {
             (None, _) => {
+                renderer.empty.insert(result.slot, result.key);
                 if let Some(visual) = renderer.visuals.remove(&result.slot) {
                     commands.entity(visual.entity).try_despawn();
                     meshes.remove(&visual.mesh);
@@ -569,6 +598,7 @@ pub fn render_blades(
         }
         visual.shaded = desired;
     }
+    renderer.empty.retain(|slot, _| wanted.contains(slot));
     renderer.visuals.retain(|slot, visual| {
         let keep = wanted.contains(slot) || renderer.inflight.contains(slot);
         if !keep {

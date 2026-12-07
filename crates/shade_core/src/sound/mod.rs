@@ -167,11 +167,29 @@ pub fn audio_unavailable() -> bool {
 static ENGINE: OnceLock<Engine> = OnceLock::new();
 static ENGINE_STARTED: AtomicBool = AtomicBool::new(false);
 
+static OUTPUT_ERRORS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn report_stream_error(kind: &str, counter: &AtomicU64, error: &dyn std::fmt::Display) {
+    if counter.fetch_add(1, Ordering::Relaxed) == 0 {
+        bevy::log::warn!("{kind} error: {error} (repeats of this error are not logged)");
+    }
+}
+
+fn output_error(error: rodio::cpal::StreamError) {
+    report_stream_error("audio stream", &OUTPUT_ERRORS, &error);
+}
+
+fn open_output() -> Result<rodio::MixerDeviceSink, rodio::DeviceSinkError> {
+    rodio::DeviceSinkBuilder::from_default_device()
+        .and_then(|builder| builder.with_error_callback(output_error as fn(rodio::cpal::StreamError)).open_sink_or_fallback())
+        .or_else(|_| rodio::DeviceSinkBuilder::open_default_sink())
+}
+
 pub fn start_engine() {
     if ENGINE_STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
-    let spawned = std::thread::Builder::new().name(String::from("shade-audio")).spawn(|| match rodio::DeviceSinkBuilder::open_default_sink() {
+    let spawned = std::thread::Builder::new().name(String::from("shade-audio")).spawn(|| match open_output() {
         Ok(mut sink) => {
             sink.log_on_drop(false);
             let rate = sink.config().sample_rate();
@@ -732,8 +750,8 @@ fn spatial_gains(position: Option<Vec3>, listener: CFrame, minimum: f32, maximum
 }
 
 pub fn step(game: Option<&Instance>, popups: &[Instance], root: Option<&Path>, listener: CFrame, delta: f32) {
-    let wires = game.map(|game| crate::instance::game::live_matching(game, "sound-wires", |instance| instance.class_name() == "Wire")).unwrap_or_default();
-    let game_sources = game.map(|game| crate::instance::game::live_matching(game, "sound-sources", is_source)).unwrap_or_default();
+    let wires = game.map(|game| crate::instance::game::live_class_matching(game, "sound-wires", &["Wire"], |instance| instance.class_name() == "Wire")).unwrap_or_default();
+    let game_sources = game.map(|game| crate::instance::game::live_class_matching(game, "sound-sources", &["Sound", "SoundEmitter", "WiredSound"], is_source)).unwrap_or_default();
     let mut edges: HashMap<Uuid, Vec<Instance>> = HashMap::new();
     for wire in wires.iter() {
         if let Some((source, target)) = wire.with_state(|state: &WireState| state.ends()).flatten() {

@@ -883,7 +883,7 @@ fn every_service_is_reachable_through_get_service() {
         "#,
     );
     harness.expect_printed(&[
-        "AssetService,CollectionService,DataStoreService,DebrisService,EnvironmentService,FileStorage,GameModuleService,GameScriptService,GameStorage,GameUI,LightingService,LoadingService,MemoryService,MessagingService,NetworkingService,PhysicsService,PopupService,RenderedStorage,RunService,SceneService,SoundService,UserInputService,VoxelService,Workspace",
+        "AssetService,CollectionService,ConnectionService,DataStoreService,DebrisService,EnvironmentService,FileStorage,GameModuleService,GameScriptService,GameStorage,GameUI,HttpService,LightingService,LoadingService,MemoryService,MessagingService,NetworkingService,PhysicsService,PopupService,RenderedStorage,RunService,SceneService,SoundService,UserInputService,VoxelService,Workspace",
         "true RunService",
     ]);
 }
@@ -1270,6 +1270,45 @@ fn animators_play_tracks_on_anchored_rigs() {
     assert!(lines[0].starts_with("false") && lines[0].contains("PrimaryPart"), "{}", lines[0]);
     assert_eq!(&lines[1..], ["loaded 1 true", "event Swing 3"]);
     assert!((position.y - 4.0).abs() < 1e-3, "arm moved halfway up, got {position}");
+}
+
+#[test]
+fn trails_are_created_configured_and_cleared_from_luau() {
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local part = Instance.new("Part")
+        part.Parent = workspace
+        local trail = Instance.new("Trail")
+        trail.Point0 = Vector3.new(0, 1, 0)
+        trail.Color = ColorSequence.new(Color3.new(1, 0, 0), Color3.new(0, 0, 1))
+        trail.Transparency = NumberSequence.new(0, 1)
+        trail.WidthScale = NumberSequence.new(1, 0.5)
+        trail.TextureMode = Enum.TextureMode.Wrap
+        trail.Lifetime = 100
+        trail.Parent = part
+        print(trail.Point0, trail.Lifetime, trail.TextureMode, trail.Enabled, trail.MaxLength, trail.FaceCamera)
+        local copy = part:Clone()
+        print(copy.Trail.TextureMode.Name, copy.Trail.Color.Keypoints[2].Value, copy.Trail.Transparency.Keypoints[2].Value)
+        print(pcall(function() trail.TextureMode = "Sideways" end))
+        "#,
+    );
+    let printed = {
+        harness.pump_until(|harness| harness.printed().len() >= 3 || !harness.lines(OutputLevel::Error).is_empty());
+        harness.printed()
+    };
+    assert_eq!(printed[..2], ["0, 1, 0 20 Enum.TextureMode.Wrap true 0 false", "Wrap 0, 0, 1 1"]);
+    assert!(printed[2].starts_with("false"), "{}", printed[2]);
+    let trail = harness.game.workspace().unwrap().instance().find_first_child("Part", false).unwrap().find_first_child_of_class("Trail").unwrap();
+    let state = trail.with_state(|state: &shade_core::instance::trail::TrailState| state.clone()).unwrap();
+    trail.with_extra(|path: &mut shade_core::trail::TrailPath| {
+        path.step(0.0, Some((bevy::math::Vec3::ZERO, bevy::math::Vec3::Y)), &state);
+        path.step(0.1, Some((bevy::math::Vec3::X, bevy::math::Vec3::new(1.0, 1.0, 0.0))), &state);
+        assert!(path.point_count() >= 2);
+    });
+    harness.run(r#"workspace.Part.Trail:Clear() print("cleared")"#);
+    harness.pump_until(|harness| harness.printed().len() >= 4);
+    assert!(trail.existing_extra(|path: &mut shade_core::trail::TrailPath| path.is_empty()).unwrap());
 }
 
 #[test]
@@ -1783,6 +1822,88 @@ fn voxels_draw_blend_warp_and_raycast_from_luau() {
     assert_eq!(&printed[4..7], &["ray true true", "dug true", "removed false"]);
     assert!(printed[7].starts_with("bad false"), "{}", printed[7]);
     assert!(printed[8].starts_with("foam true false"), "{}", printed[8]);
+}
+
+#[test]
+fn terrain_generators_generate_parameters_and_clear_from_luau() {
+    let harness = Harness::new();
+    let folder = harness.root.join("assets").join("terrain");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("island.shadterrain"), shade_core::voxel::terrain::templates::island().to_json()).unwrap();
+    harness.run(
+        r#"
+        local voxels = game:GetService("VoxelService")
+        local terrain = Instance.new("TerrainGenerator")
+        terrain.Graph = game:GetService("AssetService"):GetAsset("terrain/island.shadterrain")
+        terrain.Size = Vector3.new(256, 64, 256)
+        terrain.Enabled = false
+        terrain.Parent = workspace
+        local count = terrain:GenerateAsync()
+        print("generated", count > 0, terrain:GetGeneratedBlockCount() > 0)
+        print("world", voxels:IsSolid(Vector3.new(20, 0, -10)), voxels:GetWaterLevel(Vector3.new(120, 0, 120)) ~= nil)
+        terrain:SetParameter("Height", 3)
+        terrain:SetParameter("Tint", Color3.new(1, 0, 0))
+        print("parameters", terrain:GetParameter("Height"), terrain:GetParameter("Tint") == Color3.new(1, 0, 0), pcall(function() terrain:SetParameter("Bad", {}) end))
+        terrain:ClearParameter("Height")
+        print("cleared parameter", terrain:GetParameter("Height"))
+        local removed = terrain:Clear()
+        print("cleared", removed > 0, terrain:GetGeneratedBlockCount(), voxels:IsSolid(Vector3.new(20, 0, -10)))
+        local part = terrain:GenerateRegionAsync(CFrame.new(0, 0, 0), Vector3.new(64, 64, 64))
+        print("region", part > 0, voxels:IsSolid(Vector3.new(20, 0, -10)), voxels:IsSolid(Vector3.new(100, -12, 0)))
+        print("empty", pcall(function() Instance.new("TerrainGenerator", workspace):GenerateAsync() end))
+        "#,
+    );
+    harness.pump_until(|harness| harness.printed().len() >= 7 || !harness.lines(shade_core::output::OutputLevel::Error).is_empty());
+    let printed = harness.printed();
+    assert!(harness.lines(shade_core::output::OutputLevel::Error).is_empty(), "{:#?}", harness.lines(shade_core::output::OutputLevel::Error));
+    assert_eq!(&printed[..2], &["generated true true", "world true true"]);
+    assert!(printed[2].starts_with("parameters 3 true false"), "{}", printed[2]);
+    assert_eq!(&printed[3..6], &["cleared parameter nil", "cleared true 0 false", "region true true false"]);
+    assert!(printed[6].starts_with("empty false") && printed[6].contains("no Graph"), "{}", printed[6]);
+}
+
+#[test]
+fn video_frames_from_luau() {
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local video = Instance.new("VideoFrame")
+        print("class", video:IsA("GuiObject"), video.ScaleType == Enum.ScaleType.Fit, video.Size == UDim2.fromOffset(320, 180))
+        print("defaults", video.Playing, video.Looped, video.Volume, video.PlaybackSpeed, video.TimePosition, video.IsLoaded, video.TimeLength)
+        video.PlaybackSpeed = 10
+        video.Volume = 2
+        print("ranges", video.PlaybackSpeed, video.Volume)
+        print("readonly", (pcall(function() video.TimeLength = 5 end)), (pcall(function() video.IsLoaded = true end)))
+        print("asset", (pcall(function() video.Video = "clip.webm" end)))
+        local fired = {}
+        for _, name in { "Played", "Paused", "Resumed", "Stopped" } do
+            video[name]:BindAction(name, function() table.insert(fired, name) end)
+        end
+        video:Play()
+        print("play", video.Playing)
+        video:Pause()
+        print("pause", video.Playing)
+        video:Resume()
+        print("resume", video.Playing)
+        video.TimePosition = 2
+        video:Stop()
+        print("stop", video.Playing, video.TimePosition)
+        task.wait()
+        print("events", table.concat(fired, " "))
+        "#,
+    );
+    harness.expect_printed(&[
+        "class true true true",
+        "defaults false false 1 1 0 false 0",
+        "ranges 4 2",
+        "readonly false false",
+        "asset false",
+        "play true",
+        "pause false",
+        "resume true",
+        "stop false 0",
+        "events Played Paused Resumed Stopped",
+    ]);
 }
 
 #[test]
@@ -4609,4 +4730,620 @@ fn alloc_benchmark() {
             println!("{line}");
         }
     }
+}
+
+#[path = "support/http_server.rs"]
+mod http_server;
+
+#[test]
+fn raycast_filter_type_accepts_enums_and_legacy_strings() {
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local floor = Instance.new("Part")
+        floor.Name = "Floor"
+        floor.Anchored = true
+        floor.Size = Vector3.new(20, 1, 20)
+        floor.Position = Vector3.new(0, -0.5, 0)
+        floor.Parent = workspace
+        local crate = Instance.new("Part")
+        crate.Name = "Crate"
+        crate.Anchored = true
+        crate.Size = Vector3.new(2, 2, 2)
+        crate.Position = Vector3.new(0, 3, 0)
+        crate.Parent = workspace
+
+        local params = RaycastParams.new()
+        print(typeof(params.FilterType), params.FilterType == Enum.RaycastFilterType.Exclude)
+        params.FilterDescendantsInstances = { crate }
+        local results = {}
+        for _, filter in { Enum.RaycastFilterType.Include, "Include", "Whitelist", Enum.RaycastFilterType.Whitelist, Enum.RaycastFilterType.Exclude, "Exclude", "Blacklist" } do
+            params.FilterType = filter
+            local hit = workspace:Raycast(Vector3.new(0, 10, 0), Vector3.new(0, -50, 0), params)
+            table.insert(results, `{params.FilterType.Name}:{hit and hit.Instance.Name or "nil"}`)
+        end
+        print(table.concat(results, " "))
+        print(Enum.RaycastFilterType.Blacklist == Enum.RaycastFilterType.Exclude, Enum.RaycastFilterType:FromName("Whitelist") == Enum.RaycastFilterType.Include, #Enum.RaycastFilterType:GetEnumItems())
+
+        local plain = workspace:Raycast(Vector3.new(0, 10, 0), Vector3.new(0, -50, 0), { FilterDescendantsInstances = { crate }, FilterType = "Include" })
+        local enum = workspace:Raycast(Vector3.new(0, 10, 0), Vector3.new(0, -50, 0), { FilterDescendantsInstances = { crate }, FilterType = Enum.RaycastFilterType.Include })
+        print(plain.Instance == enum.Instance, plain.Distance == enum.Distance)
+
+        local ok, message = pcall(function() params.FilterType = "Sideways" end)
+        print(ok, string.find(tostring(message), "Unknown FilterType", 1, true) ~= nil, params.FilterType.Name)
+        ok, message = pcall(function() params.FilterType = Enum.KeyCode.W end)
+        print(ok, string.find(tostring(message), "Enum.RaycastFilterType", 1, true) ~= nil)
+
+        local include = RaycastParams.new()
+        include.FilterDescendantsInstances = { crate }
+        include.FilterType = Enum.RaycastFilterType.Include
+        local legacy = RaycastParams.new()
+        legacy.FilterDescendantsInstances = { crate }
+        legacy.FilterType = "Whitelist"
+        local rays = { { Origin = Vector3.new(0, 10, 0), Direction = Vector3.new(0, -50, 0) }, { Origin = Vector3.new(5, 10, 5), Direction = Vector3.new(0, -50, 0) } }
+        local a = workspace:BulkRaycastAsync(rays, include)
+        local b = workspace:BulkRaycastAsync(rays, legacy)
+        print(a[1].Instance.Name, a[2], b[1].Instance.Name, b[2])
+
+        local overlap = OverlapParams.new()
+        overlap.FilterDescendantsInstances = { floor }
+        overlap.FilterType = "Include"
+        local found = workspace:GetPartBoundsInBox(CFrame.new(0, 1, 0), Vector3.new(30, 10, 30), overlap)
+        overlap.FilterType = Enum.RaycastFilterType.Include
+        local again = workspace:GetPartBoundsInBox(CFrame.new(0, 1, 0), Vector3.new(30, 10, 30), overlap)
+        print(#found, found[1].Name, #again, again[1].Name, overlap.FilterType == Enum.RaycastFilterType.Include)
+        "#,
+    );
+    harness.expect_printed(&[
+        "EnumItem true",
+        "Include:Crate Include:Crate Include:Crate Include:Crate Exclude:Floor Exclude:Floor Exclude:Floor",
+        "true true 2",
+        "true true",
+        "false true Exclude",
+        "false true",
+        "Crate nil Crate nil",
+        "1 Floor 1 Floor true",
+    ]);
+}
+
+#[test]
+fn cursor_properties_take_cursor_type_items() {
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local UserInputService = game:GetService("UserInputService")
+        print(UserInputService.MouseCursor.Name, UserInputService:GetMouse().Icon)
+        UserInputService.MouseCursor = Enum.CursorType.Pointer
+        print(UserInputService.MouseCursor == Enum.CursorType.Pointer)
+        UserInputService.MouseCursor = "Crosshair"
+        print(UserInputService.MouseCursor.Name)
+        local sink = Instance.new("UISink")
+        print(sink.HoverCursor.Name)
+        sink.HoverCursor = Enum.CursorType.Text
+        local detector = Instance.new("InputSinkDetector")
+        detector.HoverCursor = Enum.CursorType.Grab
+        print(sink.HoverCursor.Name, detector.HoverCursor.Name, #Enum.CursorType:GetEnumItems())
+        print(pcall(function() UserInputService:GetMouse().Icon = "cursor.png" end) == false)
+        UserInputService:GetMouse().Icon = nil
+        print(UserInputService.MouseIcon)
+        "#,
+    );
+    harness.expect_printed(&["Default nil", "true", "Crosshair", "Default", "Text Grab 35", "true", "nil"]);
+}
+
+#[test]
+fn http_service_encodes_and_decodes_json() {
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local HttpService = game:GetService("HttpService")
+        print(HttpService:JSONEncode({ 1, 2.5, "three", true }))
+        print(HttpService:JSONEncode({ b = { x = false }, a = 1, ["with space"] = "y" }))
+        print(HttpService:JSONEncode({}), HttpService:JSONEncode("quote\"d"), HttpService:JSONEncode(nil), HttpService:JSONEncode(1e300))
+        local source = { name = "shade", list = { 1, 2, 3 }, nested = { ok = true, deeper = { { id = 1 }, { id = 2 } } }, ratio = 0.125 }
+        local copy = HttpService:JSONDecode(HttpService:JSONEncode(source))
+        print(copy.name, #copy.list, copy.list[3], copy.nested.ok, copy.nested.deeper[2].id, copy.ratio)
+        print(HttpService:JSONEncode(copy) == HttpService:JSONEncode(source))
+        local decoded = HttpService:JSONDecode('{"a":[1,null,3],"b":null,"c":"\\u00e9"}')
+        print(decoded.a[1], decoded.a[2], decoded.a[3], decoded.b, decoded.c == "é")
+
+        local function failure(value)
+            local ok, message = pcall(function() return HttpService:JSONEncode(value) end)
+            return ok, tostring(message)
+        end
+        local cycle = {}
+        cycle.self = cycle
+        for _, case in {
+            { { pos = Vector3.new(1, 2, 3) }, "value.pos: JSON can't hold a Vector3" },
+            { { 1, 2, extra = true }, "can't mix array items with string keys" },
+            { { [1] = "a", [3] = "c" }, "index 2 is nil" },
+            { cycle, "value.self: the table refers back to itself" },
+            { { list = { 0 / 0 } }, "value.list[1]: JSON can't hold NaN or infinity" },
+            { { [true] = 1 }, "found the key a boolean" },
+            { { part = workspace }, "can't hold an Instance" },
+        } do
+            local ok, message = failure(case[1])
+            print(ok, string.find(message, case[2], 1, true) ~= nil, message)
+        end
+        local ok, message = pcall(function() return HttpService:JSONDecode("{bad") end)
+        message = tostring(message)
+        print(ok, string.find(message, "JSONDecode", 1, true) ~= nil, string.find(message, "line 1", 1, true) ~= nil)
+        print(HttpService:UrlEncode("a b&c=é"), #HttpService:GenerateGUID(), #HttpService:GenerateGUID(false), string.sub(HttpService:GenerateGUID(), 1, 1))
+        "#,
+    );
+    harness.pump_until(|harness| harness.printed().len() >= 15 || !harness.lines(OutputLevel::Error).is_empty());
+    assert!(harness.lines(OutputLevel::Error).is_empty(), "{:#?}", harness.lines(OutputLevel::Error));
+    let printed = harness.printed();
+    assert_eq!(printed[0], r#"[1,2.5,"three",true]"#);
+    assert_eq!(printed[1], r#"{"a":1,"b":{"x":false},"with space":"y"}"#);
+    assert_eq!(printed[2], r#"[] "quote\"d" null 1e+300"#);
+    assert_eq!(printed[3], "shade 3 3 true 2 0.125");
+    assert_eq!(printed[4], "true");
+    assert_eq!(printed[5], "1 nil 3 nil true");
+    for line in &printed[6..13] {
+        assert!(line.starts_with("false true"), "{line}");
+    }
+    assert_eq!(printed[13], "false true true");
+    assert_eq!(printed[14], "a%20b%26c%3D%C3%A9 38 36 {");
+}
+
+#[test]
+fn http_service_requests_yield_and_report_failures() {
+    let server = http_server::start();
+    let harness = Harness::new();
+    harness.run(
+        &r#"
+        local HttpService = game:GetService("HttpService")
+        task.spawn(function()
+            local response = HttpService:RequestAsync({ Url = "BASE/hello" })
+            print("get", response.Success, response.StatusCode, response.StatusMessage, response.Headers["x-test"], response.Body)
+            local posted = HttpService:RequestAsync({ Url = "BASE/echo", Method = "post", Headers = { ["X-Custom"] = "abc", ["Content-Type"] = "text/plain" }, Body = "payload" })
+            print("post", posted.Body)
+            local missing = HttpService:RequestAsync({ Url = "BASE/missing" })
+            print("missing", missing.Success, missing.StatusCode, missing.Body)
+            local ok, message = pcall(HttpService.RequestAsync, HttpService, { Url = "BASE/slow", Timeout = 0.3 })
+            print("slow", ok, string.find(message, "timed out", 1, true) ~= nil)
+            ok, message = pcall(HttpService.RequestAsync, HttpService, { Url = "BASE/big/16777217" })
+            print("big", ok, string.find(message, "byte limit", 1, true) ~= nil)
+            print("json", HttpService:JSONDecode(HttpService:GetAsync("BASE/json")).nested.ok)
+            print("getasync", HttpService:GetAsync("BASE/hello", true, { ["X-Ignored"] = "1" }))
+            ok, message = pcall(HttpService.GetAsync, HttpService, "BASE/missing")
+            print("getasync404", ok, message)
+            print("postasync", HttpService:PostAsync("BASE/echo", HttpService:JSONEncode({ n = 1 })))
+            print("postform", HttpService:PostAsync("BASE/echo", "a=1", Enum.HttpContentType.ApplicationUrlEncoded, false, { ["X-Custom"] = "z" }))
+            print("gzip", HttpService:PostAsync("BASE/echo", "packed", "text/plain", true))
+            ok, message = pcall(HttpService.RequestAsync, HttpService, { Url = "BASE/hello", Body = "x" })
+            print("getbody", ok, string.find(message, "can't have a Body", 1, true) ~= nil)
+            HttpService.HttpEnabled = false
+            ok, message = pcall(HttpService.GetAsync, HttpService, "BASE/hello")
+            print("disabled", ok, string.find(message, "HttpEnabled", 1, true) ~= nil)
+        end)
+        print("caller continued")
+        "#
+        .replace("BASE/", &server.url("/")),
+    );
+    harness.expect_printed(&[
+        "caller continued",
+        "get true 200 OK yes hello",
+        "post POST|abc|text/plain|payload",
+        "missing false 404 nope",
+        "slow false true",
+        "big false true",
+        "json true",
+        "getasync hello",
+        "getasync404 false HTTP 404 (Not Found)",
+        r#"postasync POST||application/json|{"n":1}"#,
+        "postform POST|z|application/x-www-form-urlencoded|a=1",
+        "gzip POST||text/plain|packed",
+        "getbody false true",
+        "disabled false true",
+    ]);
+}
+
+struct ConnectionPeer {
+    runtime: ScriptRuntime,
+    output: OutputSink,
+}
+
+impl ConnectionPeer {
+    fn server(hub: &shade_core::net::NetworkHub) -> Self {
+        let output = OutputSink::new();
+        let runtime = ScriptRuntime::new(
+            shade_core::instance::game::new_server_game(),
+            RuntimeConfig::new(std::env::temp_dir(), output.clone(), SceneDirector::default())
+                .with_role(NetworkRole::Server)
+                .with_network(Some(hub.clone())),
+        )
+        .unwrap();
+        Self { runtime, output }
+    }
+
+    fn client() -> Self {
+        let output = OutputSink::new();
+        let runtime = ScriptRuntime::new(
+            DataModel::new(None).into_instance(),
+            RuntimeConfig::new(std::env::temp_dir(), output.clone(), SceneDirector::default())
+                .with_connection(Some(shade_core::net::connection_slot(None))),
+        )
+        .unwrap();
+        Self { runtime, output }
+    }
+
+    fn run(&self, source: &str) {
+        self.runtime.execute("Test", source).unwrap();
+    }
+
+    fn lines(&self) -> Vec<String> {
+        self.output.snapshot().into_iter().map(|entry| entry.message).collect()
+    }
+
+    fn has(&self, line: &str) -> bool {
+        self.lines().iter().any(|existing| existing == line)
+    }
+}
+
+fn port_closes(port: u16) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+fn pump_peers(peers: &[&ConnectionPeer], done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !done() {
+        let report: Vec<Vec<String>> = peers.iter().map(|peer| peer.lines()).collect();
+        assert!(Instant::now() < deadline, "timed out: {report:#?}");
+        for peer in peers {
+            peer.runtime.step();
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn connection_service_joins_channels_sends_values_and_kicks() {
+    let hub = shade_core::net::NetworkHub::host("127.0.0.1:0").unwrap();
+    let address = hub.local_addr().unwrap().to_string();
+    let server = ConnectionPeer::server(&hub);
+    server.run(
+        r#"
+        local ConnectionService = game:GetService("ConnectionService")
+        local server = ConnectionService:Connect()
+        print("server", ConnectionService.IsServer, server.IsMain, typeof(server), ConnectionService:Connect() == server)
+        local chat = server:OpenChannel({ Name = "Chat", MaxMessageSize = 4096 })
+        local news = server:OpenChannel({ Name = "News", Direction = "ServerToClient" })
+        server.PlayerJoining:BindAction("gate", function(client, data)
+            if data.Token ~= "ok" then
+                client:Kick("Bad token")
+            end
+        end)
+        server.PlayerJoined:BindAction("joined", function(client)
+            print("joined", client.Data.Name, #server:GetClients(), server:GetClient(client.Id) == client)
+        end)
+        server.PlayerLeaving:BindAction("left", function(client, reason, code)
+            print("left", client.Data.Name, reason, code.Name)
+        end)
+        chat.ClientJoined:BindAction("chat", function(client)
+            print("chat joined", client.Data.Name, chat:HasMember(client))
+            news:Broadcast("welcome", client.Data.Name)
+        end)
+        chat.Received:BindAction("recv", function(client, text, vector, cframe, color, udim2, item, data, bytes, packet)
+            if text == "values" then
+                print("values", client.Data.Name, vector, cframe.Position, color.R, udim2.X.Offset, item.Name, data.list[3], data.nested.ok, buffer.len(bytes), packet:Deserialize().Score)
+                chat:SendTo(client, "echo", vector, packet)
+            elseif text == "kick me" then
+                client:Kick("asked to leave")
+            end
+        end)
+        chat.Shutdown:BindAction("left", function(client, reason, code)
+            print("chat shutdown", client.Data.Name, reason, code.Name)
+        end)
+        print("server rejects instances", pcall(function() chat:Broadcast(Instance.new("Folder")) end) == false)
+        print("server Send", pcall(function() chat:Send("x") end) == false)
+        print("duplicate channel", pcall(function() server:OpenChannel({ Name = "Chat" }) end) == false)
+        "#,
+    );
+    let ann = ConnectionPeer::client();
+    ann.run(&format!(
+        r#"
+        local ConnectionService = game:GetService("ConnectionService")
+        local connection = ConnectionService:Connect("{address}", {{ Data = {{ Name = "Ann", Token = "ok" }} }})
+        connection.Disconnected:BindAction("down", function(reason, code)
+            print("disconnected", reason, code.Name, connection.State.Name)
+        end)
+        print("connected", connection.IsConnected, connection.State.Name, typeof(connection), connection.ClientId ~= nil)
+        local news = connection:OpenChannel({{ Name = "News" }})
+        news.Received:BindAction("news", function(kind, name)
+            print("news", kind, name)
+        end)
+        local chat = connection:OpenChannel({{ Name = "Chat", Direction = Enum.ChannelDirection.Both }})
+        chat.Received:BindAction("echo", function(kind, vector, packet)
+            print("echo", kind, vector, typeof(packet), packet:Deserialize().Score)
+        end)
+        chat:Send("values", Vector3.new(1, 2, 3), CFrame.new(4, 5, 6), Color3.new(1, 0, 0), UDim2.new(0, 1, 0, 2), Enum.ChannelDirection.ServerToClient, {{ list = {{ 1, 2, 3 }}, nested = {{ ok = true }} }}, buffer.create(4), ConnectionService:CreatePacket({{ Score = 10 }}))
+        print("client news send", pcall(function() news:Send("x") end) == false)
+        local ok, message = pcall(function() chat:Send(Instance.new("Folder")) end)
+        print("client instance", ok, string.find(tostring(message), "Instance", 1, true) ~= nil)
+        print("too large", pcall(function() chat:Send(string.rep("x", 5000)) end) == false)
+        local found, problem = pcall(function() return connection:OpenChannel({{ Name = "Missing", Timeout = 0.2 }}) end)
+        print("missing", found, string.find(tostring(problem), "Missing", 1, true) ~= nil)
+        "#
+    ));
+    let bob = ConnectionPeer::client();
+    bob.run(&format!(
+        r#"
+        local ConnectionService = game:GetService("ConnectionService")
+        local ok, problem = pcall(function()
+            return ConnectionService:Connect("{address}", {{ Data = {{ Name = "Bob", Token = "nope" }}, Timeout = 5 }})
+        end)
+        print("bob", ok, string.find(tostring(problem), "Bad token", 1, true) ~= nil)
+        "#
+    ));
+    pump_peers(&[&server, &ann, &bob], || ann.has("echo echo 1, 2, 3 Packet 10") && bob.lines().len() == 1 && ann.has("missing false true"));
+    assert_eq!(bob.lines(), ["bob false true"]);
+    ann.run(
+        r#"
+        local ConnectionService = game:GetService("ConnectionService")
+        local connection = ConnectionService:GetConnections()[1]
+        connection:GetChannel("Chat"):Disconnect("bye chat")
+        print("ann channels", #connection:GetChannels())
+        local chat = connection:OpenChannel({ Name = "Chat" })
+        chat:Send("kick me")
+        "#,
+    );
+    pump_peers(&[&server, &ann], || ann.lines().iter().any(|line| line.starts_with("disconnected")) && server.has("left Ann asked to leave Kicked"));
+    let server_lines = server.lines();
+    for expected in [
+        "server true true ServerConnection true",
+        "server rejects instances true",
+        "server Send true",
+        "duplicate channel true",
+        "joined Ann 1 true",
+        "chat joined Ann true",
+        "values Ann 1, 2, 3 4, 5, 6 1 1 ServerToClient 3 true 4 10",
+        "chat shutdown Ann bye chat Left",
+        "chat shutdown Ann asked to leave ConnectionClosed",
+        "left Ann asked to leave Kicked",
+    ] {
+        assert!(server_lines.iter().any(|line| line == expected), "missing {expected:?} in {server_lines:#?}");
+    }
+    assert!(!server_lines.iter().any(|line| line.contains("Bob")), "{server_lines:#?}");
+    let ann_lines = ann.lines();
+    for expected in [
+        "connected true Connected ClientConnection true",
+        "news welcome Ann",
+        "client news send true",
+        "client instance false true",
+        "too large true",
+        "echo echo 1, 2, 3 Packet 10",
+        "ann channels 1",
+        "disconnected asked to leave Kicked Disconnected",
+    ] {
+        assert!(ann_lines.iter().any(|line| line == expected), "missing {expected:?} in {ann_lines:#?}");
+    }
+    drop(server);
+    hub.shutdown();
+}
+
+#[test]
+fn connection_service_hosts_isolated_lobbies_on_their_own_ports() {
+    let hub = shade_core::net::NetworkHub::host("127.0.0.1:0").unwrap();
+    let server = ConnectionPeer::server(&hub);
+    server.run(
+        r#"
+        local ConnectionService = game:GetService("ConnectionService")
+        local function lobby(name)
+            local endpoint = ConnectionService:Host(0, { MaxClients = 4 })
+            local match = endpoint:OpenChannel({ Name = "Match" })
+            endpoint.PlayerJoined:BindAction("join", function(client)
+                print(name, "joined", client.Data, #endpoint:GetClients())
+            end)
+            match.ClientJoined:BindAction("greet", function(client)
+                match:Broadcast(name, client.Data)
+            end)
+            endpoint.PlayerLeaving:BindAction("leave", function(client, reason, code)
+                print(name, "left", client.Data, code.Name)
+            end)
+            endpoint.Closed:BindAction("closed", function(reason)
+                print(name, "closed", reason)
+            end)
+            return endpoint
+        end
+        local red = lobby("red")
+        local blue = lobby("blue")
+        print("ports", red.Port, blue.Port, red.IsMain, #ConnectionService:GetConnections())
+        "#,
+    );
+    pump_peers(&[&server], || server.lines().iter().any(|line| line.starts_with("ports")));
+    let ports: Vec<u16> = server.lines().iter().find(|line| line.starts_with("ports")).unwrap().split(' ').skip(1).take(2).map(|port| port.parse().unwrap()).collect();
+    assert_ne!(ports[0], ports[1]);
+    let clients: Vec<(ConnectionPeer, &str, u16)> = vec![(ConnectionPeer::client(), "r1", ports[0]), (ConnectionPeer::client(), "b1", ports[1])];
+    for (peer, name, port) in &clients {
+        peer.run(&format!(
+            r#"
+            local ConnectionService = game:GetService("ConnectionService")
+            local connection = ConnectionService:Connect("127.0.0.1:{port}", {{ Data = "{name}" }})
+            connection.Disconnected:BindAction("down", function(reason, code)
+                print("disconnected", reason, code.Name)
+            end)
+            local match = connection:OpenChannel({{ Name = "Match" }})
+            match.Received:BindAction("match", function(lobby, who)
+                print("match", lobby, who)
+            end)
+            "#
+        ));
+    }
+    let (red_client, blue_client) = (&clients[0].0, &clients[1].0);
+    pump_peers(&[&server, red_client, blue_client], || red_client.has("match red r1") && blue_client.has("match blue b1"));
+    assert!(server.has("red joined r1 1") && server.has("blue joined b1 1"), "{:#?}", server.lines());
+    assert!(!red_client.lines().iter().any(|line| line.contains("blue")));
+    server.run(
+        r#"
+        local ConnectionService = game:GetService("ConnectionService")
+        local red, blue = ConnectionService:GetConnections()[1], ConnectionService:GetConnections()[2]
+        red:GetClients()[1]:Kick("red kick")
+        red:Close("red over")
+        blue:GetChannel("Match"):Broadcast("blue", "still here")
+        "#,
+    );
+    pump_peers(&[&server, red_client, blue_client], || {
+        red_client.has("disconnected red kick Kicked")
+            && blue_client.has("match blue still here")
+            && server.has("red closed red over")
+            && server.has("red left r1 Kicked")
+    });
+    assert!(!blue_client.lines().iter().any(|line| line.starts_with("disconnected")));
+    assert!(!server.lines().iter().any(|line| line.starts_with("blue left")));
+    assert!(port_closes(ports[0]));
+    server.run(
+        r#"
+        local ConnectionService = game:GetService("ConnectionService")
+        print("open endpoints", #ConnectionService:GetConnections())
+        "#,
+    );
+    pump_peers(&[&server], || server.has("open endpoints 1"));
+    drop(server);
+    pump_peers(&[blue_client], || blue_client.has("disconnected The script runtime stopped ServerShutdown"));
+    assert!(port_closes(ports[1]));
+    hub.shutdown();
+}
+
+#[test]
+fn connection_service_packets_and_edit_mode() {
+    let output = OutputSink::new();
+    let runtime = ScriptRuntime::new(
+        DataModel::new(None).into_instance(),
+        RuntimeConfig::new(std::env::temp_dir(), output.clone(), SceneDirector::default()).in_studio(true),
+    )
+    .unwrap();
+    runtime
+        .execute(
+            "Test",
+            r#"
+            local ConnectionService = game:GetService("ConnectionService")
+            local ok, problem = pcall(function() return ConnectionService:Connect("127.0.0.1:1") end)
+            print("edit mode", ok, string.find(tostring(problem), "Press Play", 1, true) ~= nil, ConnectionService.IsAvailable, ConnectionService.IsServer)
+            print("host", pcall(function() return ConnectionService:Host(0) end) == false)
+            local packet = ConnectionService:CreatePacket({
+                Name = "Crate",
+                Items = { { Id = 1, Name = "Sword" }, { Id = 2, Name = "Shield" } },
+                Spot = Vector3.new(1, 2, 3),
+                Kind = Enum.ChannelDirection.Both,
+                Inner = ConnectionService:CreatePacket({ Deep = true }),
+            })
+            local copy = packet:Deserialize()
+            print(typeof(packet), packet.Version, copy.Name, copy.Items[2].Name, copy.Spot, copy.Kind.Name, typeof(copy.Inner), copy.Inner:Deserialize().Deep)
+            local loaded = ConnectionService:LoadPacket(packet:ToBuffer())
+            print(loaded == packet, #packet == packet.Size, packet:Deserialize() ~= copy)
+            local bytes = packet:ToBuffer()
+            buffer.writeu8(bytes, 1, 9)
+            local loadedOk, versionProblem = pcall(function() return ConnectionService:LoadPacket(bytes) end)
+            print("future version", loadedOk, string.find(tostring(versionProblem), "version 9", 1, true) ~= nil)
+            local instanceOk, instanceProblem = pcall(function() return ConnectionService:CreatePacket({ Folder = Instance.new("Folder") }) end)
+            print("instance", instanceOk, string.find(tostring(instanceProblem), "Instance", 1, true) ~= nil)
+            local loop = {}
+            loop.self = loop
+            print("cycle", pcall(function() return ConnectionService:CreatePacket(loop) end) == false)
+            local K = Enum.Allocation
+            local positions = Alloc(K.Vector3, 3)
+            positions[2] = Vector3.new(1, 2, 3)
+            local stats = Alloc({ Health = K.U16, Speed = K.F32 })
+            stats.Health = 77
+            local back = ConnectionService:CreatePacket({ Positions = positions, Stats = stats }):Deserialize()
+            print("alloc", typeof(back.Positions), #back.Positions, back.Positions[2], back.Stats.Health, back.Positions ~= positions)
+            "#,
+        )
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while output.snapshot().len() < 8 {
+        assert!(Instant::now() < deadline, "{:#?}", output.snapshot());
+        runtime.step();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let lines: Vec<String> = output.snapshot().into_iter().map(|entry| entry.message).collect();
+    assert_eq!(
+        lines,
+        [
+            "edit mode false true false false",
+            "host true",
+            "Packet 1 Crate Shield 1, 2, 3 Both Packet true",
+            "true true true",
+            "future version false true",
+            "instance false true",
+            "cycle true",
+            "alloc Alloc 3 1, 2, 3 77 true",
+        ]
+    );
+}
+
+#[test]
+fn networking_service_server_closes_hosted_streams() {
+    use shade_core::instance::game;
+    use shade_core::net::NetworkHub;
+
+    let server_hub = NetworkHub::host("127.0.0.1:0").unwrap();
+    let client_hub = NetworkHub::connect(server_hub.local_addr().unwrap().to_string());
+    let server_output = OutputSink::new();
+    let server = ScriptRuntime::new(
+        game::new_server_game(),
+        RuntimeConfig::new(std::env::temp_dir(), server_output.clone(), SceneDirector::default())
+            .with_role(NetworkRole::Server)
+            .with_network(Some(server_hub.clone())),
+    )
+    .unwrap();
+    let client_output = OutputSink::new();
+    let client = ScriptRuntime::new(
+        DataModel::new(None).into_instance(),
+        RuntimeConfig::new(std::env::temp_dir(), client_output.clone(), SceneDirector::default()).with_network(Some(client_hub.clone())),
+    )
+    .unwrap();
+    server
+        .execute(
+            "Server",
+            r#"
+            local net = game:GetService("NetworkingService")
+            local match = net:CreateStream({ Name = "Match", Mode = "Bidirectional" })
+            match.OnData:BindAction("ready", function(text, client)
+                match:Write("round 1")
+                match:Close("match over")
+                print("server closed", match.IsClosed, net:GetStream("Match") == nil)
+            end)
+            match.Closed:BindAction("closed", function(reason) print("server stream closed", reason) end)
+            "#,
+        )
+        .unwrap();
+    client
+        .execute(
+            "Client",
+            r#"
+            local net = game:GetService("NetworkingService")
+            local match = net:CreateStream({ Name = "Match", Mode = "Bidirectional" })
+            match.Closed:BindAction("closed", function(reason)
+                print("client stream closed", reason, match.IsClosed)
+                print("write after close", pcall(function() match:Write("x") end) == false)
+                print("client close", pcall(function() match:Close() end) == false)
+            end)
+            net.Connected:BindAction("up", function()
+                match:Write("ready")
+            end)
+            "#,
+        )
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !client_output.contains("client close") {
+        assert!(Instant::now() < deadline, "server {:#?} client {:#?}", server_output.snapshot(), client_output.snapshot());
+        server.step();
+        client.step();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let messages = |sink: &OutputSink| sink.snapshot().into_iter().map(|entry| entry.message).collect::<Vec<_>>();
+    assert_eq!(messages(&server_output), ["server closed true true", "server stream closed match over"]);
+    assert_eq!(messages(&client_output), ["client stream closed match over true", "write after close true", "client close true"]);
+    client_hub.shutdown();
+    server_hub.shutdown();
 }

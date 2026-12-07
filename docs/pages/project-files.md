@@ -44,6 +44,7 @@ A JSON file:
     "author": "Ann",
     "version": "0.1.0",
     "icon": "icons/game.png",
+    "show_splash": true,
     "compile": {
       "windows": false,
       "linux": true,
@@ -65,6 +66,7 @@ A JSON file:
 | `settings.author` | Who made the game. Set when the project is created. |
 | `settings.version` | Version of the compiled game. |
 | `settings.icon` | Image under `assets/` used as the game window's icon. Set it in Settings > Project > Icon. Empty means no icon. |
+| `settings.show_splash` | Show the "Made with Shade" splash when a compiled game starts. Missing means on. See [Splash screen](building.md#splash-screen). |
 | `settings.compile.*` | Compile settings. See [Building games](building.md). |
 
 New projects compile for the platform Studio runs on.
@@ -236,18 +238,20 @@ GameScriptService, ServerScriptService and GameModuleService have a `DefaultPath
 | ModuleScript | `<DefaultPath>/.../<Name>.luau` |
 | Script with child scripts | `<DefaultPath>/.../<Name>/init.script.luau` |
 | ModuleScript with child scripts | `<DefaultPath>/.../<Name>/init.luau` |
+| ServerScript | `<DefaultPath>/.../<Name>.Server.luau` |
+| SpawnableScript | `<DefaultPath>/.../<Name>.S.luau` |
 
 The innermost SyncFolder or service with a `DefaultPath` wins. In the Properties panel, `DefaultPath` (and a script's `SourcePath`) apply when you press Enter, so files only move once you have typed the whole path. `DefaultPath` must be a folder inside the project: Studio turns `\` into `/`, trims slashes, and rejects `..`, `.`, `:` and absolute paths.
 
 These folders sync both ways while you edit:
 
 - Every 1.5 seconds Studio scans each `DefaultPath` folder for `.luau` files.
-- A new `.script.luau` file becomes a Script and a new `.luau` file becomes a ModuleScript. Subfolders become Folders. An `init` file names the script after its folder.
+- A new `.script.luau` file becomes a Script, `.Server.luau` a ServerScript, `.S.luau` a SpawnableScript, `.b.luau` a BehaviourScript and any other `.luau` file a ModuleScript (the suffixes are case-sensitive, so `Name.server.luau` is a ModuleScript called `Name.server`). Subfolders become Folders. An `init` file names the script after its folder.
 - When a file that Studio saw before disappears, its script is removed from the tree.
 - A nested SyncFolder with its own `DefaultPath` is scanned on its own.
 - Sync is off during Play.
 
-Compile packs the `.luau` files of every `DefaultPath` folder into the builds that run those scripts: client folders into the game, ServerScriptService folders into the server, GameModuleService folders into both.
+Compile packs the `.luau` files of every `DefaultPath` folder into the builds that run those scripts: client folders into the game, ServerScriptService folders into the server, GameModuleService folders into both. `.Server.luau` and `.S.luau` files are never packed into the game build, wherever they are, and ServerScript and SpawnableScript instances are removed from the game build's scenes and shared tree.
 
 ## sourcemap.json and fills.lsp
 
@@ -270,7 +274,7 @@ When `fills.lsp` is missing, Studio creates it next to `sourcemap.json`. It neve
   "scriptGlobal": "script",
   "globals": ["workspace"],
   "moduleClasses": ["ModuleScript"],
-  "serverScriptClasses": [],
+  "serverScriptClasses": ["ServerScript", "SpawnableScript"],
   "clientScriptClasses": [],
   "runnableScriptClasses": ["Script"],
   "serverContainers": ["ServerScriptService"],

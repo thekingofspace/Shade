@@ -1,9 +1,10 @@
 use super::class::{ClassMeta, ServiceScope};
 use super::classes::{BASE_INSTANCE, SERVICE_INSTANCE, read, write};
-use super::props::{bool_property, enum_property, instance_ref_property, int_property, number_property, state_handle, tracked_fields, vector3_property};
+use super::props::{asset_property, bool_property, cframe_property, enum_property, instance_ref_property, int_property, number_property, state_handle, tracked_fields, vector3_property};
 use super::{ClassDescriptor, Instance, PropertyDescriptor, PropertyKind, Variant, WeakInstance};
-use crate::datatypes::Vector3;
-use crate::enums::{BLADE_STYLE, BladeStyle, VOXEL_SHAPE, VoxelShape};
+use crate::datatypes::{CFrame, Vector3};
+use crate::enums::{BLADE_STYLE, BladeStyle, TERRAIN_MODE, TerrainMode, VOXEL_SHAPE, VoxelShape};
+use crate::shading::parameters::{ShaderParameters, ShaderTextures};
 use super::props::color_property;
 use crate::datatypes::Color3;
 use crate::voxel::field::{MAX_WAVE_DETAIL, SharedField, WaveLayer, WaveSource, WaveSpec, new_shared};
@@ -342,4 +343,70 @@ pub static VOXEL_GRAPH: ClassDescriptor = ClassDescriptor {
 
 state_handle!(VoxelGraph: Instance => VOXEL_GRAPH, VoxelGraphState, creatable);
 
-pub static VOXEL_CLASSES: [&ClassDescriptor; 6] = [&VOXEL_SERVICE, &VOXEL_CHUNK, &VOXEL_MODIFIER, &WAVE_MODIFIER, &BLADE_MODIFIER, &VOXEL_GRAPH];
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerrainGeneratorState {
+    pub graph: String,
+    pub seed: i32,
+    pub enabled: bool,
+    pub mode: TerrainMode,
+    pub cframe: CFrame,
+    pub size: Vector3,
+    pub streaming_radius: f32,
+    pub unload_radius: f32,
+    pub focus: WeakInstance,
+    pub parameters: ShaderParameters,
+    pub textures: ShaderTextures,
+}
+
+impl Default for TerrainGeneratorState {
+    fn default() -> Self {
+        Self {
+            graph: String::new(),
+            seed: 1,
+            enabled: true,
+            mode: TerrainMode::Region,
+            cframe: CFrame::IDENTITY,
+            size: Vector3::new(256.0, 128.0, 256.0),
+            streaming_radius: 256.0,
+            unload_radius: 384.0,
+            focus: WeakInstance::new(),
+            parameters: ShaderParameters::new(),
+            textures: ShaderTextures::new(),
+        }
+    }
+}
+
+tracked_fields!(TerrainGeneratorState {
+    graph => "Graph",
+    seed => "Seed",
+    enabled => "Enabled",
+    mode => "Mode",
+    cframe => "CFrame",
+    size => "Size",
+    streaming_radius => "StreamingRadius",
+    unload_radius => "UnloadRadius",
+    focus => "FocusPart",
+});
+
+pub static TERRAIN_GENERATOR: ClassDescriptor = ClassDescriptor {
+    name: "TerrainGenerator",
+    superclass: Some(&BASE_INSTANCE),
+    is_abstract: false,
+    meta: ClassMeta::new("⛰").creatable(CATEGORY),
+    properties: &[
+        asset_property!(TerrainGeneratorState, "Graph", "Generation", graph, TerrainGraph),
+        int_property!(TerrainGeneratorState, "Seed", "Generation", seed, -2147483647, 2147483647),
+        bool_property!(TerrainGeneratorState, "Enabled", "Generation", enabled),
+        enum_property!(TerrainGeneratorState, "Mode", "Generation", mode, TerrainMode, TERRAIN_MODE),
+        cframe_property!(TerrainGeneratorState, "CFrame", "Region", cframe),
+        vector3_property!(TerrainGeneratorState, "Size", "Region", size),
+        number_property!(TerrainGeneratorState, "StreamingRadius", "Streaming", streaming_radius, 16.0, 100000.0),
+        number_property!(TerrainGeneratorState, "UnloadRadius", "Streaming", unload_radius, 16.0, 100000.0),
+        instance_ref_property!(TerrainGeneratorState, "FocusPart", "Streaming", focus, "BasePart"),
+    ],
+    new_state: || Box::new(TerrainGeneratorState::default()),
+};
+
+state_handle!(TerrainGenerator: Instance => TERRAIN_GENERATOR, TerrainGeneratorState, creatable);
+
+pub static VOXEL_CLASSES: [&ClassDescriptor; 7] = [&VOXEL_SERVICE, &VOXEL_CHUNK, &VOXEL_MODIFIER, &WAVE_MODIFIER, &BLADE_MODIFIER, &VOXEL_GRAPH, &TERRAIN_GENERATOR];

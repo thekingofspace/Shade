@@ -305,7 +305,7 @@ Scripts compile with optimization level 1 in Studio and level 2 in built games; 
 
 ## Limits
 
-- A buffer belongs to the runtime that created it. It can't be sent through [MessagingService](services/MessagingService.md), network streams or [MemoryService](services/MemoryService.md), and it isn't saved with a scene. Send `buffer:ToTable()` and rebuild it with `Alloc.FromTable` on the other side.
+- A buffer belongs to the runtime that created it. MessagingService `PostAsync`/`ReceiveAsync`/`Subscribe`, `game:LaunchSpawnable` arguments and signals fired into another runtime (see [Server threads](../server-threads.md)) copy it: the receiver gets a new buffer with the same layout and contents (a view arrives as a buffer of its own). [ConnectionService](services/ConnectionService.md) channels and [packets](../connections.md#packets) carry buffers the same way. It can't be sent through `PostSerial`, `SubscribeAsync` workers, NetworkingService streams or [MemoryService](services/MemoryService.md), and it isn't saved with a scene; there, send `buffer:ToTable()` and rebuild it with `Alloc.FromTable` on the other side.
 - Buffers can't store strings, instances, tables, functions or enum items.
 - `pairs` and `ipairs` don't accept buffers; use `for i, v in buffer do`.
 

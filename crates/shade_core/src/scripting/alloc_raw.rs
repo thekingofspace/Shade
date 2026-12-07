@@ -985,6 +985,21 @@ pub(crate) fn install(lua: &Lua, bridge: Bridge) -> mlua::Result<Table> {
     unsafe { lua.exec_raw::<Table>((views, bridge.makers, bridge.decoders, methods, assign), move |l| setup(l, state, &shims)) }
 }
 
+pub(crate) fn node_of(lua: &Lua, value: &Value) -> Option<Node> {
+    if !matches!(value, Value::UserData(_) | Value::Other(_)) {
+        return None;
+    }
+    let mut found = None;
+    let _ = unsafe {
+        lua.exec_raw::<()>(value.clone(), |l| {
+            if let Some(node) = node_at(l, -1) {
+                found = Some(Node { core: node.core.clone(), view: node.view, root: node.root });
+            }
+        })
+    };
+    found
+}
+
 pub(crate) fn push_node(lua: &Lua, node: Node) -> mlua::Result<AnyUserData> {
     unsafe { lua.exec_raw::<AnyUserData>((), move |l| new_node(l, node)) }
 }

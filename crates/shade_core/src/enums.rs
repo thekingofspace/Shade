@@ -5,6 +5,11 @@ use std::sync::{Arc, LazyLock};
 
 use parking_lot::RwLock;
 
+mod connection;
+mod lighting;
+pub use connection::*;
+pub use lighting::*;
+
 #[derive(Debug)]
 pub struct EnumDescriptor {
     pub name: &'static str,
@@ -29,8 +34,10 @@ impl EnumDescriptor {
     }
 
     pub fn item_by_name(&'static self, name: &str) -> Option<EnumItem> {
-        let index = self.items.iter().position(|item| item.name == name)?;
-        self.item(index)
+        match self.items.iter().position(|item| item.name == name) {
+            Some(index) => self.item(index),
+            None => item_aliases(self).find(|(alias, _)| *alias == name).and_then(|(_, target)| self.items.iter().position(|item| item.name == target)).and_then(|index| self.item(index)),
+        }
     }
 
     pub fn item_by_value(&'static self, value: u32) -> Option<EnumItem> {
@@ -205,6 +212,19 @@ shade_enum! {
 impl Default for VoxelShape {
     fn default() -> Self {
         Self::Block
+    }
+}
+
+shade_enum! {
+    pub enum TerrainMode: TERRAIN_MODE {
+        Region = 0,
+        Streaming = 1,
+    }
+}
+
+impl Default for TerrainMode {
+    fn default() -> Self {
+        Self::Region
     }
 }
 
@@ -455,6 +475,93 @@ impl Default for MouseBehavior {
 }
 
 shade_enum! {
+    pub enum CursorType: CURSOR_TYPE {
+        Default = 0,
+        Arrow = 1,
+        Pointer = 2,
+        Text = 3,
+        VerticalText = 4,
+        Crosshair = 5,
+        Move = 6,
+        Grab = 7,
+        Grabbing = 8,
+        Wait = 9,
+        Progress = 10,
+        NotAllowed = 11,
+        NoDrop = 12,
+        Help = 13,
+        ContextMenu = 14,
+        Cell = 15,
+        Alias = 16,
+        Copy = 17,
+        AllScroll = 18,
+        ZoomIn = 19,
+        ZoomOut = 20,
+        EResize = 21,
+        NResize = 22,
+        NeResize = 23,
+        NwResize = 24,
+        SResize = 25,
+        SeResize = 26,
+        SwResize = 27,
+        WResize = 28,
+        EwResize = 29,
+        NsResize = 30,
+        NeswResize = 31,
+        NwseResize = 32,
+        ColResize = 33,
+        RowResize = 34,
+    }
+}
+
+impl Default for CursorType {
+    fn default() -> Self {
+        Self::Default
+    }
+}
+
+shade_enum! {
+    pub enum RaycastFilterType: RAYCAST_FILTER_TYPE {
+        Exclude = 0,
+        Include = 1,
+    }
+}
+
+impl Default for RaycastFilterType {
+    fn default() -> Self {
+        Self::Exclude
+    }
+}
+
+shade_enum! {
+    pub enum HttpContentType: HTTP_CONTENT_TYPE {
+        ApplicationJson = 0,
+        ApplicationXml = 1,
+        ApplicationUrlEncoded = 2,
+        TextPlain = 3,
+        TextXml = 4,
+    }
+}
+
+impl HttpContentType {
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::ApplicationJson => "application/json",
+            Self::ApplicationXml => "application/xml",
+            Self::ApplicationUrlEncoded => "application/x-www-form-urlencoded",
+            Self::TextPlain => "text/plain",
+            Self::TextXml => "text/xml",
+        }
+    }
+}
+
+pub static ITEM_ALIASES: [(&EnumDescriptor, &str, &str); 2] = [(&RAYCAST_FILTER_TYPE, "Blacklist", "Exclude"), (&RAYCAST_FILTER_TYPE, "Whitelist", "Include")];
+
+pub fn item_aliases(descriptor: &'static EnumDescriptor) -> impl Iterator<Item = (&'static str, &'static str)> {
+    ITEM_ALIASES.iter().filter(move |(owner, _, _)| std::ptr::eq(*owner, descriptor)).map(|(_, alias, target)| (*alias, *target))
+}
+
+shade_enum! {
     pub enum HighlightDepthMode: HIGHLIGHT_DEPTH_MODE {
         AlwaysOnTop = 0,
         Occluded = 1,
@@ -471,12 +578,53 @@ shade_enum! {
     pub enum TextureMapping: TEXTURE_MAPPING {
         Tiled = 0,
         Mesh = 1,
+        Triplanar = 2,
     }
 }
 
 impl Default for TextureMapping {
     fn default() -> Self {
         Self::Tiled
+    }
+}
+
+shade_enum! {
+    pub enum TextureMode: TEXTURE_MODE {
+        Stretch = 0,
+        Wrap = 1,
+        Static = 2,
+    }
+}
+
+impl Default for TextureMode {
+    fn default() -> Self {
+        Self::Stretch
+    }
+}
+
+shade_enum! {
+    pub enum MaterialColorMode: MATERIAL_COLOR_MODE {
+        Multiply = 0,
+        Replace = 1,
+    }
+}
+
+impl Default for MaterialColorMode {
+    fn default() -> Self {
+        Self::Multiply
+    }
+}
+
+shade_enum! {
+    pub enum MaterialPattern: MATERIAL_PATTERN {
+        Regular = 0,
+        Organic = 1,
+    }
+}
+
+impl Default for MaterialPattern {
+    fn default() -> Self {
+        Self::Regular
     }
 }
 
@@ -558,6 +706,22 @@ shade_enum! {
 }
 
 impl Default for AntiAliasingMode {
+    fn default() -> Self {
+        Self::Automatic
+    }
+}
+
+shade_enum! {
+    pub enum GraphicsQuality: GRAPHICS_QUALITY {
+        Automatic = 0,
+        Low = 1,
+        Medium = 2,
+        High = 3,
+        Ultra = 4,
+    }
+}
+
+impl Default for GraphicsQuality {
     fn default() -> Self {
         Self::Automatic
     }
@@ -1009,6 +1173,34 @@ impl Default for QualityFalloff {
 }
 
 shade_enum! {
+    pub enum CloudQuality: CLOUD_QUALITY {
+        Low = 0,
+        Medium = 1,
+        High = 2,
+    }
+}
+
+impl Default for CloudQuality {
+    fn default() -> Self {
+        Self::Medium
+    }
+}
+
+shade_enum! {
+    pub enum LayerShape: LAYER_SHAPE {
+        Box = 0,
+        Sphere = 1,
+        Cylinder = 2,
+    }
+}
+
+impl Default for LayerShape {
+    fn default() -> Self {
+        Self::Box
+    }
+}
+
+shade_enum! {
     pub enum Allocation: ALLOCATION {
         Number = 0,
         F64 = 1,
@@ -1064,7 +1256,8 @@ struct Registries {
 }
 
 static REGISTRY: LazyLock<RwLock<Registries>> = LazyLock::new(|| {
-    let base: Vec<&'static EnumDescriptor> = vec![&CAMERA_TYPE, &LIGHTING_TECHNOLOGY, &STREAM_MODE, &PART_SHAPE, &VOXEL_SHAPE, &BLADE_STYLE, &IMAGE_COMBINE_TYPE, &NORMAL_ID, &KEY_CODE, &USER_INPUT_TYPE, &USER_INPUT_STATE, &MOUSE_BEHAVIOR, &HIGHLIGHT_DEPTH_MODE, &TEXTURE_MAPPING, &SOUND_DAMPENING_MODE, &EASING_STYLE, &EASING_DIRECTION, &ANTI_ALIASING_MODE, &WINDOW_MODE, &UPSCALE_FILTER, &Z_INDEX_BEHAVIOR, &APPLY_STROKE_MODE, &LINE_JOIN_MODE, &STROKE_SIZING_MODE, &BORDER_STROKE_POSITION, &BORDER_MODE, &FILL_DIRECTION, &HORIZONTAL_ALIGNMENT, &VERTICAL_ALIGNMENT, &SORT_ORDER, &UI_FLEX_ALIGNMENT, &ITEM_LINE_ALIGNMENT, &START_CORNER, &TEXT_X_ALIGNMENT, &TEXT_Y_ALIGNMENT, &TEXT_TRUNCATE, &FONT_WEIGHT, &FONT_STYLE, &SCALE_TYPE, &RESAMPLER_MODE, &SCROLLING_DIRECTION, &SCROLL_BAR_INSET, &VERTICAL_SCROLL_BAR_POSITION, &AUTOMATIC_SIZE, &SIZE_CONSTRAINT, &ASPECT_TYPE, &DOMINANT_AXIS, &SURFACE_GUI_SIZING_MODE, &QUALITY_FALLOFF, &ALLOCATION];
+    let base: Vec<&'static EnumDescriptor> = vec![&CAMERA_TYPE, &LIGHTING_TECHNOLOGY, &STREAM_MODE, &PART_SHAPE, &VOXEL_SHAPE, &BLADE_STYLE, &TERRAIN_MODE, &IMAGE_COMBINE_TYPE, &NORMAL_ID, &KEY_CODE, &USER_INPUT_TYPE, &USER_INPUT_STATE, &MOUSE_BEHAVIOR, &HIGHLIGHT_DEPTH_MODE, &TEXTURE_MAPPING, &TEXTURE_MODE, &MATERIAL_COLOR_MODE, &MATERIAL_PATTERN, &SOUND_DAMPENING_MODE, &EASING_STYLE, &EASING_DIRECTION, &ANTI_ALIASING_MODE, &WINDOW_MODE, &UPSCALE_FILTER, &Z_INDEX_BEHAVIOR, &APPLY_STROKE_MODE, &LINE_JOIN_MODE, &STROKE_SIZING_MODE, &BORDER_STROKE_POSITION, &BORDER_MODE, &FILL_DIRECTION, &HORIZONTAL_ALIGNMENT, &VERTICAL_ALIGNMENT, &SORT_ORDER, &UI_FLEX_ALIGNMENT, &ITEM_LINE_ALIGNMENT, &START_CORNER, &TEXT_X_ALIGNMENT, &TEXT_Y_ALIGNMENT, &TEXT_TRUNCATE, &FONT_WEIGHT, &FONT_STYLE, &SCALE_TYPE, &RESAMPLER_MODE, &SCROLLING_DIRECTION, &SCROLL_BAR_INSET, &VERTICAL_SCROLL_BAR_POSITION, &AUTOMATIC_SIZE, &SIZE_CONSTRAINT, &ASPECT_TYPE, &DOMINANT_AXIS, &SURFACE_GUI_SIZING_MODE, &QUALITY_FALLOFF, &LAYER_SHAPE, &ALLOCATION, &CLOUD_QUALITY, &GRAPHICS_QUALITY, &CURSOR_TYPE, &RAYCAST_FILTER_TYPE, &HTTP_CONTENT_TYPE];
+    let base: Vec<&'static EnumDescriptor> = base.into_iter().chain(LIGHTING_ENUMS.iter().copied()).chain(CONNECTION_ENUMS.iter().copied()).collect();
     let current = Arc::new(EnumRegistry::new(base.clone()));
     RwLock::new(Registries { base, custom: Vec::new(), current })
 });

@@ -33,7 +33,9 @@ pub enum AssetFilter {
     Animation,
     Audio,
     SoundGraph,
+    TerrainGraph,
     Font,
+    Video,
     Any,
 }
 
@@ -46,7 +48,9 @@ impl AssetFilter {
             Self::Animation => "Animation",
             Self::Audio => "Audio",
             Self::SoundGraph => "SoundGraph",
+            Self::TerrainGraph => "TerrainGraph",
             Self::Font => "Font",
+            Self::Video => "Video",
             Self::Any => "Any",
         }
     }
@@ -61,7 +65,9 @@ impl AssetFilter {
             Self::Animation => crate::animation::is_animation_path(path),
             Self::Audio => matches!(extension.as_str(), "wav" | "ogg" | "mp3" | "flac"),
             Self::SoundGraph => extension == crate::sound::graph::SOUND_GRAPH_EXTENSION,
+            Self::TerrainGraph => extension == crate::voxel::terrain::TERRAIN_GRAPH_EXTENSION,
             Self::Font => matches!(extension.as_str(), "ttf" | "otf" | "ttc"),
+            Self::Video => crate::video::media::is_video_path(file),
             Self::Any => true,
         }
     }
@@ -327,7 +333,7 @@ impl Variant {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "value")]
 pub enum SerializedValue {
     Bool(bool),

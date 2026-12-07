@@ -4,6 +4,7 @@ use super::field::{BLOCK, VoxelField};
 
 const SAMPLES: usize = (BLOCK + 2) as usize;
 const CELLS: usize = (BLOCK + 1) as usize;
+const DEPTH_SCAN: i32 = 48;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BladeSeed {
@@ -11,6 +12,9 @@ pub struct BladeSeed {
     pub normal: [f32; 3],
     pub palette: u8,
     pub random: [f32; 3],
+    pub kind: u8,
+    pub scale: f32,
+    pub tint: [f32; 3],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,6 +33,7 @@ pub struct MeshData {
     pub collider: Vec<[u32; 3]>,
     pub seeds: Vec<BladeSeed>,
     pub shore: Vec<ShorePoint>,
+    pub depths: Vec<[f32; 2]>,
 }
 
 fn random(index: u32, salt: u32) -> f32 {
@@ -248,6 +253,35 @@ pub fn mesh_block(field: &VoxelField, coord: IVec3) -> MeshData {
             data.shore.push(ShorePoint { position: vertex.position.to_array(), palette: *water_id });
         }
     }
+    if palette.iter().any(|entry| entry.water && entry.water_look.is_some()) {
+        let looks_deep = |id: u8| palette.get(id as usize).is_some_and(|entry| entry.water && entry.water_look.is_some());
+        let mut columns: std::collections::HashMap<(i32, i32, i32), f32> = std::collections::HashMap::new();
+        let base = coord * BLOCK;
+        let mut any = false;
+        let depths: Vec<[f32; 2]> = vertices
+            .iter()
+            .map(|vertex| {
+                if !vertex.materials.iter().any(|(id, _)| looks_deep(*id)) {
+                    return [0.0, 0.0];
+                }
+                any = true;
+                let voxel = base + (vertex.position / voxel_size).floor().as_ivec3();
+                let depth = *columns.entry((voxel.x, voxel.y, voxel.z)).or_insert_with(|| {
+                    for step in 1..=DEPTH_SCAN {
+                        let (density, material) = field.sample(voxel - IVec3::Y * step);
+                        if density < 0.0 && !palette.get(material as usize).is_some_and(|entry| entry.water) {
+                            return step as f32 * voxel_size;
+                        }
+                    }
+                    DEPTH_SCAN as f32 * voxel_size
+                });
+                [depth, 1.0]
+            })
+            .collect();
+        if any {
+            data.depths = depths;
+        }
+    }
     let collides = |id: u8| palette.get(id as usize).is_none_or(|entry| entry.can_collide);
     for triangle in indices.chunks_exact(3) {
         if triangle.iter().all(|index| collides(dominant[*index as usize])) {
@@ -255,17 +289,22 @@ pub fn mesh_block(field: &VoxelField, coord: IVec3) -> MeshData {
         }
     }
     let block_seed = (coord.x as u32).wrapping_mul(73_856_093) ^ (coord.y as u32).wrapping_mul(19_349_663) ^ (coord.z as u32).wrapping_mul(83_492_791);
-    let mut densities: Vec<Option<(f32, u32)>> = vec![None; palette.len()];
+    let mut densities: Vec<Vec<(u8, f32, u32)>> = vec![Vec::new(); palette.len()];
     for (id, entry) in palette.iter().enumerate() {
-        densities[id] = entry.blades.upgrade().and_then(|blades| blades.with_state(|state: &crate::instance::voxel::BladeModifierState| (state.enabled && state.density > 0.0).then_some((state.density, state.seed as u32))).flatten());
+        if let Some(found) = entry.blades.upgrade().and_then(|blades| blades.with_state(|state: &crate::instance::voxel::BladeModifierState| (state.enabled && state.density > 0.0).then_some((state.density, state.seed as u32))).flatten()) {
+            densities[id].push((0, found.0, found.1));
+        }
+        if let Some(grass) = &entry.grass {
+            densities[id].extend(grass.0.densities());
+        }
     }
-    if densities.iter().any(Option::is_some) {
+    if densities.iter().any(|list| !list.is_empty()) {
         for (triangle_index, triangle) in indices.chunks_exact(3).enumerate() {
             let id = dominant[triangle[0] as usize];
             if dominant[triangle[1] as usize] != id || dominant[triangle[2] as usize] != id {
                 continue;
             }
-            let Some(Some((density, seed))) = densities.get(id as usize) else {
+            let Some(layers) = densities.get(id as usize).filter(|layers| !layers.is_empty()) else {
                 continue;
             };
             let [a, b, c] = [0, 1, 2].map(|corner| Vec3::from_array(data.positions[triangle[corner] as usize]));
@@ -277,18 +316,28 @@ pub fn mesh_block(field: &VoxelField, coord: IVec3) -> MeshData {
             if normal.y <= 0.0 {
                 continue;
             }
-            let key = block_seed ^ (triangle_index as u32).wrapping_mul(2_654_435_761) ^ seed.wrapping_mul(40_503);
-            let expected = area * density;
-            let count = expected.floor() as u32 + u32::from(random(key, 7) < expected.fract());
-            for blade in 0..count {
-                let salt = blade.wrapping_mul(31).wrapping_add(11);
-                let (mut u, mut v) = (random(key, salt), random(key, salt + 1));
-                if u + v > 1.0 {
-                    u = 1.0 - u;
-                    v = 1.0 - v;
+            for (kind, density, seed) in layers {
+                let key = block_seed ^ (triangle_index as u32).wrapping_mul(2_654_435_761) ^ seed.wrapping_mul(40_503) ^ (*kind as u32).wrapping_mul(0x632b_e5ab);
+                let expected = area * density;
+                let count = expected.floor() as u32 + u32::from(random(key, 7) < expected.fract());
+                for blade in 0..count {
+                    let salt = blade.wrapping_mul(31).wrapping_add(11);
+                    let (mut u, mut v) = (random(key, salt), random(key, salt + 1));
+                    if u + v > 1.0 {
+                        u = 1.0 - u;
+                        v = 1.0 - v;
+                    }
+                    let point = a + (b - a) * u + (c - a) * v;
+                    data.seeds.push(BladeSeed {
+                        position: point.to_array(),
+                        normal: normal.to_array(),
+                        palette: id,
+                        random: [random(key, salt + 2), random(key, salt + 3), random(key, salt + 4)],
+                        kind: *kind,
+                        scale: 1.0,
+                        tint: [1.0; 3],
+                    });
                 }
-                let point = a + (b - a) * u + (c - a) * v;
-                data.seeds.push(BladeSeed { position: point.to_array(), normal: normal.to_array(), palette: id, random: [random(key, salt + 2), random(key, salt + 3), random(key, salt + 4)] });
             }
         }
     }

@@ -28,6 +28,16 @@ Hide the mouse cursor while the sink has focus. Only during play.
 
 Pressing Escape removes focus.
 
+### HoverCursor
+
+The mouse cursor while the pointer hovers the sink or drags it, as an [Enum.CursorType](../enums.md#cursortype) item: `Pointer` (the pointing finger) for buttons, `Text` for text boxes, `Grab` for handles. `Default` leaves the cursor alone. It wins over a hovered InputSinkDetector's `HoverCursor` and over `UserInputService.MouseCursor` and `MouseIcon`. Only during play; Studio's edit mode keeps Studio's cursor. See [Mouse cursor](../services/UserInputService.md#mouse-cursor).
+
+```lua
+local sink = Instance.new("UISink")
+sink.HoverCursor = Enum.CursorType.Pointer
+sink.Parent = script.Parent.PlayButton
+```
+
 ### Hovered
 
 True while the pointer hovers the sink.

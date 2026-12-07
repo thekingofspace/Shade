@@ -3,7 +3,7 @@ use bevy::camera::visibility::NoFrustumCulling;
 use bevy::core_pipeline::fullscreen_material::{FullscreenMaterial, FullscreenMaterialPlugin};
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::atmosphere::{Falloff, PhaseFunction, ScatteringMedium, ScatteringTerm};
-use bevy::light::{Atmosphere as PlanetAtmosphere, AtmosphereEnvironmentMapLight, NotShadowCaster, NotShadowReceiver, SunDisk, VolumetricFog, VolumetricLight};
+use bevy::light::{Atmosphere as PlanetAtmosphere, AtmosphereEnvironmentMapLight, NotShadowCaster, NotShadowReceiver, SunDisk};
 use bevy::pbr::AtmosphereSettings;
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{DistanceFog, FogFalloff, MaterialPipeline, MaterialPipelineKey, MaterialPlugin};
@@ -16,12 +16,15 @@ use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor, Shade
 use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
 use bevy::shader::ShaderRef;
 
+use super::cloud_layers::{self, CloudLayer, CloudLayerUniform, CloudOffsets, MAX_CLOUD_LAYERS};
+use super::sky_image::SkyImageCache;
 use super::textures::{TextureCache, TextureKey};
 use super::{ActiveGame, GameCamera, SunLight};
 use crate::datatypes::Color3;
 use crate::enums::LightingTechnology;
-use crate::instance::lighting::{AtmosphereState, CloudsState, LightManagerState, PostProcessingState, TimeOfDayState};
-use crate::instance::{Atmosphere, ClassHandle, Clouds, LightManager, PostProcessing, TimeOfDay};
+use crate::instance::lighting::{AtmosphereState, LightManagerState, PostProcessingState, TimeOfDayState};
+use crate::instance::sky::SkyImageState;
+use crate::instance::{Atmosphere, ClassHandle, LightManager, PostProcessing, SkyImage, TimeOfDay};
 use crate::physics::SimulationSettings;
 use crate::scene::ActiveProject;
 
@@ -32,10 +35,11 @@ const STAR_CELLS: f32 = 246_000.0;
 const ENVIRONMENT_INTENSITY: f32 = 1.0;
 const DEFAULT_BLOOM: f32 = 0.08;
 const FOG_MODE_COVER: f32 = 0.35;
-const NEAR_PLANE: f32 = 0.1;
-const HORIZON_DISTANCE: f32 = 4000.0;
+pub const NEAR_PLANE: f32 = 0.1;
+pub const HORIZON_DISTANCE: f32 = 4000.0;
 const MOONLIGHT_LUX: f32 = 1400.0;
 const NIGHT_AMBIENT: f32 = 120.0;
+const SKY_IMAGE_AMBIENT: f32 = 0.15;
 
 fn embedded(path: std::path::PathBuf) -> ShaderRef {
     ShaderRef::Path(AssetPath::from_path_buf(path).with_source("embedded"))
@@ -50,8 +54,6 @@ pub struct SkyUniform {
     pub zenith_color: Vec4,
     pub horizon_color: Vec4,
     pub haze_color: Vec4,
-    pub cloud_color: Vec4,
-    pub cloud_shape: Vec4,
     pub cloud_motion: Vec4,
     pub haze: Vec4,
     pub decay_color: Vec4,
@@ -59,6 +61,10 @@ pub struct SkyUniform {
     pub star_axis: Vec4,
     pub rays: Vec4,
     pub textures: Vec4,
+    pub image: Vec4,
+    pub image_tint: Vec4,
+    pub image_rotation: Vec4,
+    pub clouds: [CloudLayerUniform; MAX_CLOUD_LAYERS],
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug, Default)]
@@ -74,6 +80,9 @@ pub struct SkyMaterial {
     #[texture(5)]
     #[sampler(6)]
     pub star_texture: Option<Handle<Image>>,
+    #[texture(7, dimension = "cube")]
+    #[sampler(8)]
+    pub sky_image: Option<Handle<Image>>,
 }
 
 impl Material for SkyMaterial {
@@ -123,10 +132,13 @@ pub struct Environment {
     pub has_sky: bool,
     pub has_time: bool,
     pub time: TimeOfDayState,
-    pub clouds: Option<CloudsState>,
+    pub clouds: Vec<CloudLayer>,
+    pub sky_image: Option<SkyImageState>,
+    pub sky_lighting: bool,
     pub atmosphere: Option<AtmosphereState>,
     pub post: Option<PostProcessingState>,
     pub manager: LightManagerState,
+    pub quality: super::quality::Limits,
     pub technology: LightingTechnology,
     pub sun: Vec3,
     pub moon: Vec3,
@@ -137,7 +149,7 @@ pub struct Environment {
 #[derive(Resource, Default)]
 pub struct SkyState {
     material: Option<Handle<SkyMaterial>>,
-    cloud_offset: Vec2,
+    cloud_offsets: CloudOffsets,
     medium: Option<Handle<ScatteringMedium>>,
     medium_haze: Option<i32>,
 }
@@ -207,7 +219,7 @@ impl Environment {
     }
 
     pub fn physical(&self) -> bool {
-        self.has_sky && self.technology == LightingTechnology::Realistic
+        self.has_sky && self.technology == LightingTechnology::Realistic && self.sky_image.is_none()
     }
 
     pub fn night(&self) -> f32 {
@@ -274,14 +286,26 @@ pub fn gather_environment(game: Res<ActiveGame>, mut environment: ResMut<Environ
     let clock = sky_children.iter().find_map(TimeOfDay::cast);
     let has_time = clock.is_some();
     let time = clock.map(|clock| clock.read(Clone::clone)).unwrap_or_default();
-    let clouds = sky_children.iter().find_map(Clouds::cast).map(|clouds| clouds.read(Clone::clone)).filter(|clouds| clouds.enabled);
+    let clouds = cloud_layers::gather(&sky_children);
+    let sky_image = sky_children
+        .iter()
+        .filter_map(SkyImage::cast)
+        .map(|image| image.read(Clone::clone))
+        .find(|image| image.enabled && image.source().is_some());
     let atmosphere = sky_children.iter().find_map(Atmosphere::cast).map(|atmosphere| atmosphere.read(Clone::clone));
-    let post = lighting_children
+    let mut post = lighting_children
         .iter()
         .filter_map(PostProcessing::cast)
         .map(|post| post.read(Clone::clone))
         .find(|post| post.enabled);
-    let manager = lighting_children.iter().find_map(LightManager::cast).map(|manager| manager.read(Clone::clone)).unwrap_or_default();
+    let mut manager = lighting_children.iter().find_map(LightManager::cast).map(|manager| manager.read(Clone::clone)).unwrap_or_default();
+    let level = game
+        .0
+        .as_ref()
+        .and_then(|game| crate::instance::game::get_service(game, "RunService"))
+        .and_then(|service| service.with_state(|state: &crate::instance::classes::RunServiceState| state.graphics_quality))
+        .unwrap_or_default();
+    let quality = super::quality::apply(level, &mut manager, post.as_mut());
     let sun = time.sun_direction().to_vec3();
     let moon = time.moon_direction().to_vec3();
     let day = smoothstep(-0.12, 0.2, sun.y);
@@ -291,9 +315,12 @@ pub fn gather_environment(game: Res<ActiveGame>, mut environment: ResMut<Environ
         has_time,
         time,
         clouds,
+        sky_image,
+        sky_lighting: false,
         atmosphere,
         post,
         manager,
+        quality,
         technology,
         sun,
         moon,
@@ -375,6 +402,7 @@ pub fn apply_sun(
     } else {
         (6_000.0, 900.0, Tonemapping::ReinhardLuminance)
     };
+    let tonemapping = super::post_extras::tonemapping(environment.post.as_ref()).unwrap_or(tonemapping);
     let time = &environment.time;
     let (direction, illuminance, color) = if !environment.has_sky {
         (FIXED_SUN.normalize(), base_illuminance, Color3::WHITE)
@@ -389,7 +417,7 @@ pub fn apply_sun(
         (environment.moon, MOONLIGHT_LUX * time.moon_brightness * strength, cool)
     };
     for (entity, mut light, mut transform) in &mut suns {
-        let target = looking_from(direction);
+        let target = looking_from(direction).with_scale(transform.scale);
         if *transform != target {
             *transform = target;
         }
@@ -399,7 +427,7 @@ pub fn apply_sun(
             light.color = bevy_color;
             light.shadow_maps_enabled = realistic;
         }
-        commands.entity(entity).remove::<VolumetricLight>();
+        super::fog_volumes::sun_volumetric(&mut commands, entity, &environment);
     }
     let daylight = if environment.has_sky { 0.22 + 0.78 * environment.day } else { 1.0 };
     let base_ambient = if environment.physical() { NIGHT_AMBIENT + (90.0 - NIGHT_AMBIENT) * environment.day } else { base_ambient };
@@ -414,7 +442,13 @@ pub fn apply_sun(
         ambient_tint.b * environment.manager.ambient_color.b,
     )
     .to_bevy();
-    let brightness = if environment.physical() { base_ambient } else { base_ambient * daylight } * environment.manager.ambient_brightness;
+    let brightness = if environment.sky_lighting {
+        base_ambient * SKY_IMAGE_AMBIENT
+    } else if environment.physical() {
+        base_ambient
+    } else {
+        base_ambient * daylight
+    } * environment.manager.ambient_brightness;
     let ev100 = DAY_EV100 + (NIGHT_EV100 - DAY_EV100) * (1.0 - environment.sky_light());
     for (mut camera_tonemapping, mut ambient, mut exposure) in &mut cameras {
         if (exposure.ev100 - ev100).abs() > 1e-3 {
@@ -439,7 +473,7 @@ fn texture(cache: &mut TextureCache, root: Option<&std::path::Path>, path: &str)
     cache.get(TextureKey::Image { path: root.join(path), srgb: true })
 }
 
-fn sky_uniform(environment: &Environment, cloud_offset: Vec2, elapsed: f32, textures: [bool; 3]) -> SkyUniform {
+fn sky_uniform(environment: &Environment, offsets: &CloudOffsets, elapsed: f32, textures: [bool; 3], image_ready: bool) -> SkyUniform {
     let time = &environment.time;
     let (day, sunset) = (environment.day, environment.sunset);
     let zenith = mix(mix(time.night_sky_color, time.day_sky_color, day), scale(time.sunset_color, 0.55), sunset * 0.25);
@@ -470,21 +504,34 @@ fn sky_uniform(environment: &Environment, cloud_offset: Vec2, elapsed: f32, text
     let sky_depth = if fog_mode { NEAR_PLANE / fog_distance } else { NEAR_PLANE / HORIZON_DISTANCE };
     let sun_through_fog = 1.0 - environment.fog_cover() * 0.85;
     let celestial = if environment.has_time { 1.0 } else { 0.0 };
-    let sun_visible = smoothstep(-0.05, 0.02, environment.sun.y) * celestial;
+    let image = environment.sky_image.as_ref().filter(|_| image_ready);
+    let shown = |flag: fn(&SkyImageState) -> bool| image.is_none_or(flag) as u8 as f32;
+    let sun_visible = smoothstep(-0.05, 0.02, environment.sun.y) * celestial * shown(|image| image.show_sun);
     let sun_tint = mix(time.sun_color, Color3::new(1.0, 0.55, 0.3), sunset * 0.6);
-    let moon_visible = smoothstep(-0.05, 0.05, environment.moon.y) * celestial;
-    let (cloud_color, cloud_shape) = match &environment.clouds {
-        Some(clouds) => {
-            let moonlit = scale(time.moon_color, (time.moon_brightness * 0.5).min(0.4));
-            let night = mix(scale(time.night_horizon_color, 1.3), moonlit, 0.35);
-            let lit = mix(night, scale(clouds.color, if environment.physical() { 1.35 } else { 1.0 }), environment.sky_light());
-            let lit = mix(lit, mix(clouds.color, time.sunset_color, 0.65), sunset * 0.6);
-            (linear4(lit, 1.0), Vec4::new(clouds.cover, clouds.density, clouds.scale, 0.0))
-        }
-        None => (Vec4::ZERO, Vec4::ZERO),
-    };
+    let moon_visible = smoothstep(-0.05, 0.05, environment.moon.y) * celestial * shown(|image| image.show_moon);
+    let moonlit = scale(time.moon_color, (time.moon_brightness * 0.5).min(0.4));
+    let cloud_night = mix(scale(time.night_horizon_color, 1.3), moonlit, 0.35);
+    let cloud_boost = if environment.physical() { 1.35 } else { 1.0 };
+    let clouds = cloud_layers::uniforms(
+        &environment.clouds,
+        |clouds| {
+            let lit = mix(cloud_night, scale(clouds.color, cloud_boost), environment.sky_light());
+            linear(mix(lit, mix(clouds.color, time.sunset_color, 0.65), sunset * 0.6))
+        },
+        offsets,
+    );
+    let fogged = image.is_none_or(|image| image.apply_fog) as u8 as f32;
+    let haze = Vec4::new(haze.x * fogged, haze.y, haze.z, haze.w);
     let tilt = time.latitude.clamp(-89.0, 89.0).to_radians();
-    let night = (1.0 - day).powi(2) * if time.stars_enabled { celestial } else { 0.0 };
+    let night = (1.0 - day).powi(2) * if time.stars_enabled { celestial } else { 0.0 } * shown(|image| image.show_stars);
+    let (image, image_tint, image_rotation) = match image {
+        Some(image) => (
+            Vec4::new(1.0, image.brightness, 1.0 - fogged, 0.0),
+            linear4(image.tint, 1.0),
+            Vec4::from(super::sky_image::rotation(image.rotation)),
+        ),
+        None => (Vec4::ZERO, Vec4::ONE, Vec4::new(0.0, 0.0, 0.0, 1.0)),
+    };
     SkyUniform {
         sun_direction: environment.sun.extend((time.sun_size * 0.5).to_radians()),
         moon_direction: environment.moon.extend((time.moon_size * 0.5).to_radians()),
@@ -493,12 +540,10 @@ fn sky_uniform(environment: &Environment, cloud_offset: Vec2, elapsed: f32, text
         zenith_color: linear4(zenith, 1.0),
         horizon_color: linear4(horizon, 1.0),
         haze_color: linear4(haze_color, 1.0),
-        cloud_color,
-        cloud_shape,
-        cloud_motion: Vec4::new(cloud_offset.x, cloud_offset.y, sky_depth, elapsed),
+        cloud_motion: Vec4::new(environment.clouds.len() as f32, 0.0, sky_depth, elapsed),
         haze,
         decay_color: decay,
-        stars: Vec4::new((time.star_count / STAR_CELLS).clamp(0.0, 1.0), time.star_brightness * 2.5, night, environment.fog_cover()),
+        stars: Vec4::new((time.star_count / STAR_CELLS).clamp(0.0, 1.0), time.star_brightness * 2.5, night, environment.fog_cover() * fogged),
         star_axis: Vec4::new(0.0, -tilt.sin(), tilt.cos(), time.clock_time / 24.0 * std::f32::consts::TAU),
         rays: Vec4::new(
             time.sun_rays_intensity,
@@ -507,6 +552,10 @@ fn sky_uniform(environment: &Environment, cloud_offset: Vec2, elapsed: f32, text
             time.moon_phase,
         ),
         textures: Vec4::new(textures[0] as u8 as f32, textures[1] as u8 as f32, textures[2] as u8 as f32, day),
+        image,
+        image_tint,
+        image_rotation,
+        clouds,
     }
 }
 
@@ -520,6 +569,7 @@ pub fn apply_sky(
     mut materials: ResMut<Assets<SkyMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut cache: ResMut<TextureCache>,
+    sky_images: Res<SkyImageCache>,
     mut clear: ResMut<ClearColor>,
     cameras: Query<&Transform, (With<GameCamera>, Without<SkyDome>)>,
     mut domes: Query<(Entity, &mut Transform, &mut Visibility), With<SkyDome>>,
@@ -537,22 +587,20 @@ pub fn apply_sky(
         }
         return;
     }
-    if let Some(clouds) = &environment.clouds {
-        let angle = clouds.wind_angle.to_radians();
-        state.cloud_offset += Vec2::new(angle.cos(), angle.sin()) * clouds.speed * time.delta_secs() * 0.004;
-        state.cloud_offset = Vec2::new(state.cloud_offset.x.rem_euclid(4096.0), state.cloud_offset.y.rem_euclid(4096.0));
-    }
+    state.cloud_offsets.advance(&environment.clouds, time.delta_secs());
     let root = project.as_ref().map(|project| project.vfs.root().to_path_buf());
     let sun_texture = texture(&mut cache, root.as_deref(), &environment.time.sun_texture);
     let moon_texture = texture(&mut cache, root.as_deref(), &environment.time.moon_texture);
     let star_texture = texture(&mut cache, root.as_deref(), &environment.time.star_texture);
+    let sky_image = sky_images.display();
     let uniform = sky_uniform(
         environment.as_ref(),
-        state.cloud_offset,
+        &state.cloud_offsets,
         time.elapsed_secs_wrapped(),
         [sun_texture.is_some(), moon_texture.is_some(), star_texture.is_some()],
+        sky_image.is_some(),
     );
-    let material = SkyMaterial { sky: uniform, sun_texture, moon_texture, star_texture };
+    let material = SkyMaterial { sky: uniform, sun_texture, moon_texture, star_texture, sky_image };
     let handle = match &state.material {
         Some(handle) => {
             if let Some(mut existing) = materials.get_mut(handle) {
@@ -695,7 +743,6 @@ pub fn apply_camera_effects(
         } else {
             camera.remove::<ShadePostEffect>();
         }
-        camera.remove::<VolumetricFog>();
     }
 
 }

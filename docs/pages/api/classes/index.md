@@ -1,6 +1,6 @@
 # Class reference
 
-Every instance class in Shade has a page here. There are 123 classes. The pages are generated from the engine's class registry and the Luau type definitions, so they always match the engine.
+Every instance class in Shade has a page here. There are 147 classes. The pages are generated from the engine's class registry and the Luau type definitions, so they always match the engine.
 
 A class page lists only the members that class declares itself. Everything a class inherits is listed on the page of the class that declares it; follow the **Inherits** line at the top of each page. In type annotations, `Instance` means [BaseInstance](BaseInstance.md).
 
@@ -20,6 +20,7 @@ See [Generated types](../../types.md#class-reference) for how the pages are made
 | [AssetService](AssetService.md) | Service (Shared) | AssetService gives scripts access to files in the project's `assets/` folder. |
 | [BuildService](BuildService.md) | Service (Server) | BuildService connects a running game or server to the program that hosts it, when the build is a [shared library](../../hosting.md). |
 | [CollectionService](CollectionService.md) | Service (Shared) | CollectionService finds instances by tag and tells you when tagged instances enter or leave the game. |
+| [ConnectionService](ConnectionService.md) | Service (Shared) | ConnectionService connects game clients to a server and moves data over channels. |
 | [DataStoreService](DataStoreService.md) | Service (Shared) | DataStoreService saves key-value data to disk so it survives restarts. |
 | [DebrisService](DebrisService.md) | Service (Shared) | DebrisService cleans things up for you, either after a delay or all at once from a collection. |
 | [EnvironmentService](EnvironmentService.md) | Service (Shared) | EnvironmentService reads environment values: named strings, such as API keys, that are stored encrypted in `environment.shadeenv`. |
@@ -28,17 +29,18 @@ See [Generated types](../../types.md#class-reference) for how the pages are made
 | [GameScriptService](GameScriptService.md) | Service (Game) | GameScriptService holds the client's [Scripts](Script.md). |
 | [GameStorage](GameStorage.md) | Service (Game) | An in-memory store for instances you want ready to use instantly, without rendering them. |
 | [GameUI](GameUI.md) | Service (Game) | GameUI holds the game's on-screen GUI. |
+| [HttpService](HttpService.md) | Service (Shared) | HttpService sends HTTP requests to web servers and converts between Luau tables and JSON. |
 | [LightingService](LightingService.md) | Service (Game) | LightingService controls how the scene is lit. |
 | [LoadingService](LoadingService.md) | Service (Shared) | LoadingService holds Scripts that run as soon as the game opens, before the first scene loads. |
 | [MemoryService](MemoryService.md) | Service (Shared) | MemoryService keeps named tables in memory that outlive scene switches. |
-| [MessagingService](MessagingService.md) | Service (Game) | MessagingService sends messages by topic. |
-| [NetworkingService](NetworkingService.md) | Service (Shared) | NetworkingService connects clients to a server and moves data between them. |
+| [MessagingService](MessagingService.md) | Service (Shared) | MessagingService sends messages by topic, between scripts in the same process. |
+| [NetworkingService](NetworkingService.md) | Service (Shared) | NetworkingService connects clients to a server and moves data between them. Deprecated: use ConnectionService. |
 | [PhysicsService](PhysicsService.md) | Service (Game) | PhysicsService manages collision groups. |
 | [PopupService](PopupService.md) | Service (Game) | PopupService shows notifications in their own small borderless windows, outside the game window. |
 | [RenderedStorage](RenderedStorage.md) | Service (Game) | RenderedStorage holds parts that are ready to draw but hidden. |
 | [RunService](RunService.md) | Service (Shared) | RunService fires events every frame, tells a script where it is running, and holds the display and window settings. |
 | [SceneService](SceneService.md) | Service (Shared) | SceneService lists the project's scenes and switches the client to another scene. |
-| [ServerScriptService](ServerScriptService.md) | Service (Server) | ServerScriptService holds the server's [Scripts](Script.md). |
+| [ServerScriptService](ServerScriptService.md) | Service (Server) | ServerScriptService holds the server's [Scripts](Script.md), [ServerScripts](ServerScript.md) and [SpawnableScripts](SpawnableScript.md). |
 | [ServiceInstance](ServiceInstance.md) | Abstract | The abstract base class of every service, such as [Workspace](Workspace.md) or [RunService](RunService.md). |
 | [SoundService](SoundService.md) | Service (Game) | SoundService holds sounds that play flat, with no 3D position, such as music and interface sounds. |
 | [TweenService](TweenService.md) | Service (Game) | TweenService animates instance properties smoothly over time. |
@@ -56,14 +58,17 @@ See [Generated types](../../types.md#class-reference) for how the pages are made
 | [EffectMedium](EffectMedium.md) | Creatable | A box of space filled by a shader. |
 | [Highlight](Highlight.md) | Creatable | Draws a colored fill and an outline over a part or every part in a model. |
 | [InputSinkDetector](InputSinkDetector.md) | Creatable | Detects mouse hovers, clicks and drags on parts. |
-| [Material](Material.md) | Creatable | A reusable surface look: color, roughness, metalness, glow, texture maps or a custom shader. |
+| [LayerInstance](LayerInstance.md) | Creatable | A [Model](Model.md) inside an [OverlapBox](OverlapBox.md) that holds one layer of the world: the base layer, or a cut-out that shows only inside its region. |
+| [Material](Material.md) | Creatable | A reusable surface look: color, roughness, metalness, glow, glass, texture maps or a custom shader. |
 | [MeshPart](MeshPart.md) | Creatable | A part drawn with a mesh from an FBX file. |
 | [Model](Model.md) | Creatable | A container that groups parts so they can be moved, scaled and measured as one. |
 | [NaniteGroup](NaniteGroup.md) | Creatable | A [Model](Model.md) that draws its parts with less detail the farther they are from one tracked part, for large maps. |
+| [OverlapBox](OverlapBox.md) | Creatable | A [Model](Model.md) that stacks layers of a world in the same space and decides, point by point, which layer shows. |
 | [Part](Part.md) | Creatable | The basic building block: a block, ball, cylinder or wedge. |
 | [PhysicsObject](PhysicsObject.md) | Creatable | Tunes how a part moves in physics. |
 | [Shadable](Shadable.md) | Creatable | Draws a shader on top of a part or a GUI object, without replacing its own look. |
 | [Texture](Texture.md) | Creatable | Overrides a part's surface maps. |
+| [Trail](Trail.md) | Creatable | A ribbon left behind a moving part, like Roblox's Trail. |
 | [Union](Union.md) | Engine-made | Several parts combined into one, made with Union on Studio's Modelling tab (Separate undoes it). |
 | [Weld](Weld.md) | Creatable | Holds two parts at a fixed offset from each other. |
 
@@ -97,6 +102,7 @@ See [Generated types](../../types.md#class-reference) for how the pages are made
 | [UISizeConstraint](UISizeConstraint.md) | Creatable | Keeps its parent's pixel size between a minimum and a maximum. |
 | [UIStroke](UIStroke.md) | Creatable | Draws an outline around its parent's box, or around the text of a [TextLabel](TextLabel.md). |
 | [UITextSizeConstraint](UITextSizeConstraint.md) | Creatable | Limits the text size that `TextScaled` may pick. |
+| [VideoFrame](VideoFrame.md) | Creatable | Plays a video file inside a GUI. |
 | [ViewportFrame](ViewportFrame.md) | Creatable | Shows 3D parts inside a GUI. |
 
 ## Scripting
@@ -107,22 +113,39 @@ See [Generated types](../../types.md#class-reference) for how the pages are made
 | [BehaviourScript](BehaviourScript.md) | Creatable | A script you attach to instances: every instance whose `Behaviour` points at it gets its own run of the code and its own copy of the exposed fields. |
 | [ModuleScript](ModuleScript.md) | Creatable | Code that runs once, the first time it is required, and returns one value that every `require` of it then shares. |
 | [Script](Script.md) | Creatable | Code that runs by itself. |
+| [ServerScript](ServerScript.md) | Creatable | Server code that runs on its own thread, in parallel with the rest of the server. |
+| [SpawnableScript](SpawnableScript.md) | Creatable | Server code that runs on a new thread each time it is launched. |
 
 ## Lighting
 
 | Class | Kind | Summary |
 | --- | --- | --- |
 | [Atmosphere](Atmosphere.md) | Creatable | Distance fog and the haze on the sky. |
-| [Clouds](Clouds.md) | Creatable | A cloud layer on the sky dome. |
+| [BlurEffect](BlurEffect.md) | Creatable | Blurs the volume's parts. |
+| [CelShadingEffect](CelShadingEffect.md) | Creatable | Flattens shading into a few bands of brightness, like cel animation. |
+| [Clouds](Clouds.md) | Creatable | One cloud layer on the sky dome. |
+| [ColorGradeEffect](ColorGradeEffect.md) | Creatable | Color grading for the volume's parts only, with the same settings as [PostProcessing](PostProcessing.md). |
+| [FogVolume](FogVolume.md) | Creatable | A box of local fog: a misty valley, a smoky room, a cave. Lights with `Volumetric` on shine visible beams through it. |
+| [LensFlare](LensFlare.md) | Creatable | Draws a lens flare when a light is on screen: a glow around the light and, depending on `Style`, a star or a streak plus a row of colored ghosts along the line through the center of the screen. |
 | [Light](Light.md) | Abstract | The abstract base class of part lights: [PointLight](PointLight.md), [SpotLight](SpotLight.md), [SurfaceLight](SurfaceLight.md) and [PartLight](PartLight.md). |
-| [LightManager](LightManager.md) | Creatable | Global settings for every part light and for the ambient light. |
+| [LightManager](LightManager.md) | Creatable | Global settings for every part light and for the ambient light, and the master switches for every expensive lighting and effect feature. |
+| [LightTexture](LightTexture.md) | Creatable | Projects an image through a light, like a gobo or a cookie: window frames, leaves, a flashlight lens, caustics. |
+| [OutlineEffect](OutlineEffect.md) | Creatable | Draws lines around the visible silhouette of the volume's parts and along their creases, like ink lines in a cartoon. |
 | [PartLight](PartLight.md) | Creatable | Makes the whole part a light source. |
+| [PixelateEffect](PixelateEffect.md) | Creatable | Shows the volume's parts as large pixels. |
 | [PointLight](PointLight.md) | Creatable | Light from the part's center in every direction. |
+| [PostEffect](PostEffect.md) | Abstract | The abstract base of every effect inside a [PostProcessingVolume](PostProcessingVolume.md). |
 | [PostProcessing](PostProcessing.md) | Creatable | Color grading and lens effects for the whole screen. |
+| [PostProcessingVolume](PostProcessingVolume.md) | Creatable | Applies screen effects only to the pixels drawn by a group of parts, for example a cartoon look on one model while the rest of the scene stays realistic. It has no position or size: the parts decide where the effects show. |
+| [PosterizeEffect](PosterizeEffect.md) | Creatable | Reduces each color channel to a few levels, for a printed or retro look. |
+| [ReflectionProbe](ReflectionProbe.md) | Creatable | Captures the surroundings at a point and uses them as the reflections of every surface inside a box, so shiny and metallic parts reflect the room they are in instead of the sky. |
+| [ShaderEffect](ShaderEffect.md) | Creatable | Runs your own post shader on the volume's parts. |
+| [SkyImage](SkyImage.md) | Creatable | Replaces the generated sky with your own images. |
 | [Skybox](Skybox.md) | Creatable | The container for the sky. |
 | [SpotLight](SpotLight.md) | Creatable | A cone of light from the part's center toward one of its faces. |
 | [SurfaceLight](SurfaceLight.md) | Creatable | Light from one whole face of the part, shaped like that face. |
 | [TimeOfDay](TimeOfDay.md) | Creatable | The clock, the sun, the moon, the stars and the sky colors. |
+| [VolumetricClouds](VolumetricClouds.md) | Creatable | Thick 3D clouds in the world that you can fly into and through. |
 
 ## Animation
 
@@ -162,6 +185,7 @@ See [Generated types](../../types.md#class-reference) for how the pages are made
 | Class | Kind | Summary |
 | --- | --- | --- |
 | [BladeModifier](BladeModifier.md) | Creatable | Grows grass or other blades on a chunk's surface. |
+| [TerrainGenerator](TerrainGenerator.md) | Creatable | Generates voxel terrain from a terrain graph (a `.shadterrain` asset made in Studio's node editor). See the [Terrain graphs](../../terrain-graphs.md) guide for the editor and every node. |
 | [VoxelChunk](VoxelChunk.md) | Creatable | A shape to draw. |
 | [VoxelGraph](VoxelGraph.md) | Creatable | Describes how chunks connect and which materials go where. |
 | [VoxelModifier](VoxelModifier.md) | Abstract | The abstract base of the instances that change how a voxel chunk's surface looks: [WaveModifier](WaveModifier.md) turns it into water and [BladeModifier](BladeModifier.md) grows blades on it. |
@@ -200,6 +224,8 @@ See [Generated types](../../types.md#class-reference) for how the pages are made
     - [BehaviourScript](BehaviourScript.md)
     - [ModuleScript](ModuleScript.md)
     - [Script](Script.md)
+    - [ServerScript](ServerScript.md)
+    - [SpawnableScript](SpawnableScript.md)
   - [Bone](Bone.md)
   - [Camera](Camera.md)
   - [Clouds](Clouds.md)
@@ -207,6 +233,7 @@ See [Generated types](../../types.md#class-reference) for how the pages are made
   - [EffectMedium](EffectMedium.md)
   - [FileAsset](FileAsset.md)
   - [FileDirectory](FileDirectory.md)
+  - [FogVolume](FogVolume.md)
   - [Folder](Folder.md)
     - [SyncFolder](SyncFolder.md)
   - [GuiBase2d](GuiBase2d.md) *(abstract)*
@@ -218,6 +245,7 @@ See [Generated types](../../types.md#class-reference) for how the pages are made
         - [EditableImage](EditableImage.md)
       - [ScrollingFrame](ScrollingFrame.md)
       - [TextLabel](TextLabel.md)
+      - [VideoFrame](VideoFrame.md)
       - [ViewportFrame](ViewportFrame.md)
     - [LayerCollector](LayerCollector.md) *(abstract)*
       - [BillboardGui](BillboardGui.md)
@@ -226,21 +254,36 @@ See [Generated types](../../types.md#class-reference) for how the pages are made
       - [SurfaceGui](SurfaceGui.md)
   - [Highlight](Highlight.md)
   - [InputSinkDetector](InputSinkDetector.md)
+  - [LensFlare](LensFlare.md)
   - [Light](Light.md) *(abstract)*
     - [PartLight](PartLight.md)
     - [PointLight](PointLight.md)
     - [SpotLight](SpotLight.md)
     - [SurfaceLight](SurfaceLight.md)
   - [LightManager](LightManager.md)
+  - [LightTexture](LightTexture.md)
   - [Material](Material.md)
   - [Model](Model.md)
+    - [LayerInstance](LayerInstance.md)
     - [NaniteGroup](NaniteGroup.md)
+    - [OverlapBox](OverlapBox.md)
   - [PhysicsObject](PhysicsObject.md)
+  - [PostEffect](PostEffect.md) *(abstract)*
+    - [BlurEffect](BlurEffect.md)
+    - [CelShadingEffect](CelShadingEffect.md)
+    - [ColorGradeEffect](ColorGradeEffect.md)
+    - [OutlineEffect](OutlineEffect.md)
+    - [PixelateEffect](PixelateEffect.md)
+    - [PosterizeEffect](PosterizeEffect.md)
+    - [ShaderEffect](ShaderEffect.md)
   - [PostProcessing](PostProcessing.md)
+  - [PostProcessingVolume](PostProcessingVolume.md)
+  - [ReflectionProbe](ReflectionProbe.md)
   - [ServiceInstance](ServiceInstance.md) *(abstract)*
     - [AssetService](AssetService.md)
     - [BuildService](BuildService.md)
     - [CollectionService](CollectionService.md)
+    - [ConnectionService](ConnectionService.md)
     - [DataStoreService](DataStoreService.md)
     - [DebrisService](DebrisService.md)
     - [EnvironmentService](EnvironmentService.md)
@@ -249,6 +292,7 @@ See [Generated types](../../types.md#class-reference) for how the pages are made
     - [GameScriptService](GameScriptService.md)
     - [GameStorage](GameStorage.md)
     - [GameUI](GameUI.md)
+    - [HttpService](HttpService.md)
     - [LightingService](LightingService.md)
     - [LoadingService](LoadingService.md)
     - [MemoryService](MemoryService.md)
@@ -268,6 +312,7 @@ See [Generated types](../../types.md#class-reference) for how the pages are made
     - [VoxelService](VoxelService.md)
     - [Workspace](Workspace.md)
   - [Shadable](Shadable.md)
+  - [SkyImage](SkyImage.md)
   - [Skybox](Skybox.md)
   - [Sound](Sound.md)
   - [SoundBehaviour](SoundBehaviour.md)
@@ -286,8 +331,10 @@ See [Generated types](../../types.md#class-reference) for how the pages are made
     - [SoundReverb](SoundReverb.md)
     - [SoundTremolo](SoundTremolo.md)
   - [SoundOutput](SoundOutput.md)
+  - [TerrainGenerator](TerrainGenerator.md)
   - [Texture](Texture.md)
   - [TimeOfDay](TimeOfDay.md)
+  - [Trail](Trail.md)
   - [UIComponent](UIComponent.md) *(abstract)*
     - [UIAspectRatioConstraint](UIAspectRatioConstraint.md)
     - [UICorner](UICorner.md)
@@ -301,6 +348,7 @@ See [Generated types](../../types.md#class-reference) for how the pages are made
     - [UISizeConstraint](UISizeConstraint.md)
     - [UIStroke](UIStroke.md)
     - [UITextSizeConstraint](UITextSizeConstraint.md)
+  - [VolumetricClouds](VolumetricClouds.md)
   - [VoxelChunk](VoxelChunk.md)
   - [VoxelGraph](VoxelGraph.md)
   - [VoxelModifier](VoxelModifier.md) *(abstract)*

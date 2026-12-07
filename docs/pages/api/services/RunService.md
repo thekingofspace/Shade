@@ -10,6 +10,7 @@ The display and window properties are runtime-only: they are not saved with the 
 | --- | --- | --- | --- |
 | MaxFrameRate | number | `0` | Frame rate cap in frames per second, from 0 to 1000. `0` means no cap. |
 | VSync | boolean | `true` | Whether frames wait for the display's refresh. Player only. |
+| GraphicsQuality | [Enum.GraphicsQuality](../enums.md#graphicsquality) | `Automatic` | Quality preset that lowers expensive lighting and post effects. See below. |
 | AntiAliasing | [Enum.AntiAliasingMode](../enums.md#antialiasingmode) | `Automatic` | How edges are smoothed. See below. |
 | RenderScale | number | `1` | Scale of the 3D render resolution, from 0.25 to 2. Player only. |
 | UpscaleFilter | [Enum.UpscaleFilter](../enums.md#upscalefilter) | `Linear` | How a scaled render is stretched to the window: `Linear` or `Nearest`. |
@@ -19,6 +20,31 @@ The display and window properties are runtime-only: they are not saved with the 
 | WindowPosition | [Vector2](../datatypes.md#vector2) | `(-1, -1)` | Window position in pixels. A negative axis leaves the position alone. Player only. |
 | Resizable | boolean | `true` | Whether the user can resize the window. Player only. |
 | FrameRate | number | read-only | The measured frame rate, smoothed and rounded. |
+
+### Graphics quality
+
+`GraphicsQuality` is meant for a player's graphics settings. It only ever lowers what the game turns on in [LightManager](../lighting.md#lightmanager) and [PostProcessing](../lighting.md#postprocessing); it never turns a feature on and never changes those instances' properties, so setting it back restores the game's look. `Automatic` (the default) and `Ultra` leave everything as the game sets it.
+
+| Feature | Low | Medium | High |
+| --- | --- | --- | --- |
+| Part-light shadows | off | as set | as set |
+| Ambient occlusion (Realistic) | off | as set | as set |
+| Glow, transmission, triplanar mapping | off | as set | as set |
+| Organic patterns | off | off | as set |
+| FogVolumes and light beams | off | at most 24 steps | at most 48 steps |
+| VolumetricClouds | off | at most `Low` | at most `Medium` |
+| EffectMedium `Steps` | at most 16 | at most 24 | at most 48 |
+| Reflection probes | off | as set | as set |
+| Screen-space reflections | off | off | at most `Medium` |
+| Depth of field | off | as set | as set |
+| Motion blur | off | off | as set |
+
+Lens flares, light textures, sky lighting, post volumes and trails are cheap and stay as set; switch them off with their LightManager switches if needed. On a slow GPU, combine the preset with `RenderScale`. The [Performance](../../performance.md) guide lists what each feature costs.
+
+```lua
+local RunService = game:GetService("RunService")
+RunService.GraphicsQuality = Enum.GraphicsQuality.Medium
+```
 
 ### Frame rate
 

@@ -20,6 +20,16 @@ Largest distance in studs from the camera to the hit point (0 to 1000000).
 
 When `true`, clicks on the detector are not passed on to [UserInputService](UserInputService.md) and other listeners.
 
+### HoverCursor
+
+The mouse cursor while the mouse is over the detector or drags it, as an [Enum.CursorType](../enums.md#cursortype) item such as `Pointer` or `Grab`. `Default` leaves the cursor alone. A hovered [UISink](UISink.md)'s `HoverCursor` wins over it; it wins over `UserInputService.MouseCursor` and `MouseIcon`.
+
+```lua
+local detector = Instance.new("InputSinkDetector")
+detector.HoverCursor = Enum.CursorType.Grab
+detector.Parent = workspace.Lever
+```
+
 ### Hovered
 
 Whether the mouse is over the detector.

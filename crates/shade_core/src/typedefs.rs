@@ -116,6 +116,13 @@ pub fn generate() -> String {
                 let _ = writeln!(out, "\t{}: Enum{}", item.name, descriptor.name);
             }
         }
+        for (alias, target) in crate::enums::item_aliases(*descriptor) {
+            if distinct {
+                let _ = writeln!(out, "\t{alias}: Enum{}_{target}", descriptor.name);
+            } else {
+                let _ = writeln!(out, "\t{alias}: Enum{}", descriptor.name);
+            }
+        }
         out.push_str("end\n");
     }
     push_fragments(&mut out, TypeSection::Declarations);
@@ -220,7 +227,8 @@ mod tests {
             "new: <K>(className: keyof<CreatableMap> & K, parent: Instance?) -> index<CreatableMap, K>",
             "declare task: {",
             "declare game: DataModel",
-            "function CreateStream(self, options: StreamOptions): NetworkStream",
+            "@deprecated function CreateStream(self, options: StreamOptions): NetworkStream",
+            "function Host(self, port: number | string, options: HostOptions?): ServerConnection",
             "declare extern type EnumAllocation_Vector3 extends EnumAllocation with end",
             "\tVector3: EnumAllocation_Vector3",
             "declare Alloc: AllocLibrary & AllocConstructor",

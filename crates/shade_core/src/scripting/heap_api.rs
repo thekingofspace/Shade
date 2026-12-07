@@ -30,6 +30,8 @@ fn info(lua: &Lua) -> mlua::Result<Table> {
     table.raw_set("FreeHeapMemory", megabytes(free))?;
     table.raw_set("Instances", crate::instance::live_instances())?;
     table.raw_set("Runtimes", crate::memory::runtimes())?;
+    table.raw_set("ServerThreads", super::threads::live_threads())?;
+    table.raw_set("ThreadMemory", kilobytes(super::threads::thread_memory()))?;
     table.raw_set("AssetMemory", kilobytes(crate::assets::store().resident_bytes()))?;
     table.raw_set("CachedModels", crate::mesh::cached_models())?;
     table.raw_set("Meshes", crate::mesh::registered_meshes())?;
@@ -42,6 +44,7 @@ fn info(lua: &Lua) -> mlua::Result<Table> {
     table.raw_set("PhysicsBodies", gauge(Gauge::PhysicsBodies))?;
     table.raw_set("GpuMeshes", gauge(Gauge::GpuMeshes))?;
     table.raw_set("GpuImages", gauge(Gauge::GpuImages))?;
+    table.raw_set("Entities", gauge(Gauge::Entities))?;
     let (alloc_buffers, alloc_bytes) = crate::alloc::process_totals();
     table.raw_set("AllocBuffers", alloc_buffers)?;
     table.raw_set("AllocMemory", kilobytes(alloc_bytes))?;
@@ -187,6 +190,8 @@ export type HeapInfo = {
 	FreeHeapMemory: number,
 	Instances: number,
 	Runtimes: number,
+	ServerThreads: number,
+	ThreadMemory: number,
 	AssetMemory: number,
 	CachedModels: number,
 	Meshes: number,
@@ -199,6 +204,7 @@ export type HeapInfo = {
 	PhysicsBodies: number,
 	GpuMeshes: number,
 	GpuImages: number,
+	Entities: number,
 	AllocBuffers: number,
 	AllocMemory: number,
 	GcPending: number,

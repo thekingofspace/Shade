@@ -20,6 +20,7 @@ Also has everything from [BaseInstance](BaseInstance.md): the properties, method
 | Brightness | `number` | `1` | Strength of the light (0 to 100). |
 | Range | `number` | Varies by class | How far the light reaches, in studs (0 to 120). |
 | CastShadow | `boolean` | `false` | Whether the light casts shadows. |
+| Volumetric | `boolean` | `false` | Makes the light shine visible beams through [FogVolume](FogVolume.md)s. With `CastShadow` on, parts carve shafts out of the beam; without it the fog just glows. A [SurfaceLight](SurfaceLight.md) only does this while it casts shadows. Outside FogVolumes it has no effect, and `LightManager.VolumetricsEnabled` turns it off everywhere. |
 
 ## See also
 

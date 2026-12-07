@@ -4,6 +4,7 @@ use crate::datatypes::{Color3, Vector2, Vector3};
 use crate::instance::gui::GuiObjectState;
 use crate::instance::medium::EffectMediumState;
 use crate::instance::parts::MaterialState;
+use crate::instance::post_volume::PostEffectState;
 use crate::instance::shadable::ShadableState;
 use crate::instance::{Instance, Variant};
 
@@ -109,7 +110,7 @@ pub fn values_for(declared: &[(String, [f32; 4])], set: Option<&ShaderParameters
 }
 
 pub fn has_shader_data(instance: &Instance) -> bool {
-    matches!(instance.class_name(), "Material" | "Shadable" | "EffectMedium" | "EffectMedium2D")
+    matches!(instance.class_name(), "Material" | "Shadable" | "EffectMedium" | "EffectMedium2D" | "ShaderEffect" | "TerrainGenerator")
 }
 
 pub fn read_shader_data<R>(instance: &Instance, reader: impl FnOnce(&ShaderParameters, &ShaderTextures) -> R) -> Option<R> {
@@ -118,6 +119,8 @@ pub fn read_shader_data<R>(instance: &Instance, reader: impl FnOnce(&ShaderParam
         "Shadable" => instance.with_state(|state: &ShadableState| reader(&state.parameters, &state.textures)),
         "EffectMedium" => instance.with_state(|state: &EffectMediumState| reader(&state.parameters, &state.textures)),
         "EffectMedium2D" => instance.with_state(|state: &GuiObjectState| reader(&state.parameters, &state.textures)),
+        "ShaderEffect" => instance.with_state(|state: &PostEffectState| reader(&state.parameters, &state.textures)),
+        "TerrainGenerator" => instance.with_state(|state: &crate::instance::voxel::TerrainGeneratorState| reader(&state.parameters, &state.textures)),
         _ => None,
     }
 }
@@ -128,6 +131,8 @@ pub fn edit_shader_data<R>(instance: &Instance, action: impl FnOnce(&mut ShaderP
         "Shadable" => instance.update_state(|state: &mut ShadableState| action(&mut state.parameters, &mut state.textures)),
         "EffectMedium" => instance.update_state(|state: &mut EffectMediumState| action(&mut state.parameters, &mut state.textures)),
         "EffectMedium2D" => instance.update_state(|state: &mut GuiObjectState| action(&mut state.parameters, &mut state.textures)),
+        "ShaderEffect" => instance.update_state(|state: &mut PostEffectState| action(&mut state.parameters, &mut state.textures)),
+        "TerrainGenerator" => instance.update_state(|state: &mut crate::instance::voxel::TerrainGeneratorState| action(&mut state.parameters, &mut state.textures)),
         _ => None,
     }
 }
@@ -138,6 +143,7 @@ pub fn shader_path(instance: &Instance) -> Option<String> {
         "Shadable" => instance.with_state(|state: &ShadableState| state.shader.clone()),
         "EffectMedium" => instance.with_state(|state: &EffectMediumState| state.shader.clone()),
         "EffectMedium2D" => instance.with_state(|state: &GuiObjectState| state.medium_shader.clone()),
+        "ShaderEffect" => instance.with_state(|state: &PostEffectState| state.shader.clone()),
         _ => None,
     }
     .filter(|path| !path.trim().is_empty())

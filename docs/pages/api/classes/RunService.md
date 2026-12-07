@@ -31,6 +31,7 @@ Also has everything from [ServiceInstance](ServiceInstance.md): the properties, 
 | --- | --- | --- | --- |
 | MaxFrameRate | `number` | `0` | Frame rate cap in frames per second, from 0 to 1000. `0` means no cap. With `VSync` on, only a cap below the display's refresh rate changes anything. *Not saved.* |
 | VSync | `boolean` | `true` | Whether frames wait for the display's refresh. Player only. It is on by default, which holds the frame rate at the monitor's refresh rate (60 FPS on a 60 Hz screen). Turn it off to go higher; `MaxFrameRate` then sets the cap. [More](#vsync) *Not saved.* |
+| GraphicsQuality | [Enum.GraphicsQuality](../enums.md#graphicsquality) | `Enum.GraphicsQuality.Automatic` | A quality preset for players' graphics settings: `Automatic` (the default), `Low`, `Medium`, `High` or `Ultra`. It only ever lowers what the game turns on in [LightManager](LightManager.md) and [PostProcessing](PostProcessing.md); it never turns a feature on and never changes those instances' properties, so setting it back restores the game's look. `Automatic` and `Ultra` leave everything as the game sets it. [More](#graphicsquality) *Not saved.* |
 | AntiAliasing | [Enum.AntiAliasingMode](../enums.md#antialiasingmode) | `Enum.AntiAliasingMode.Automatic` | How edges are smoothed. [More](#antialiasing) *Not saved.* |
 | RenderScale | `number` | `1` | Scale of the 3D render resolution, from 0.25 to 2. Player only. [More](#renderscale) *Not saved.* |
 | UpscaleFilter | [Enum.UpscaleFilter](../enums.md#upscalefilter) | `Enum.UpscaleFilter.Linear` | How a scaled render is stretched to the window: `Linear` or `Nearest`. *Not saved.* |
@@ -49,6 +50,31 @@ Whether frames wait for the display's refresh. Player only. It is on by default,
 local RunService = game:GetService("RunService")
 RunService.VSync = false
 RunService.MaxFrameRate = 144
+```
+
+### GraphicsQuality
+
+A quality preset for players' graphics settings: `Automatic` (the default), `Low`, `Medium`, `High` or `Ultra`. It only ever lowers what the game turns on in [LightManager](LightManager.md) and [PostProcessing](PostProcessing.md); it never turns a feature on and never changes those instances' properties, so setting it back restores the game's look. `Automatic` and `Ultra` leave everything as the game sets it.
+
+| Feature | Low | Medium | High |
+| --- | --- | --- | --- |
+| Part-light shadows | off | as set | as set |
+| Ambient occlusion (Realistic) | off | as set | as set |
+| Glow, transmission, triplanar mapping | off | as set | as set |
+| Organic patterns | off | off | as set |
+| FogVolumes and light beams | off | at most 24 steps | at most 48 steps |
+| VolumetricClouds | off | at most `Low` | at most `Medium` |
+| EffectMedium `Steps` | at most 16 | at most 24 | at most 48 |
+| Reflection probes | off | as set | as set |
+| Screen-space reflections | off | off | at most `Medium` |
+| Depth of field | off | as set | as set |
+| Motion blur | off | off | as set |
+
+Lens flares, light textures, sky lighting, post volumes and trails are cheap and stay as set; switch them off with their `LightManager` switches if needed. Combine the preset with `RenderScale` for slow GPUs. See [Performance](../../performance.md).
+
+```lua
+local RunService = game:GetService("RunService")
+RunService.GraphicsQuality = Enum.GraphicsQuality.Low
 ```
 
 ### AntiAliasing

@@ -535,7 +535,7 @@ A reference to a file in the project's `assets` folder. Asset properties such as
 |---|---|---|
 | `Path` | string | The path inside the assets folder. A single mesh inside a model file is written `file#MeshName`. |
 | `Name` | string | The file name without its extension, or the mesh name after `#`. |
-| `Kind` | string | `"Mesh"`, `"Image"` or `"Shader"`, from the file type. Any other file is `"Any"`. |
+| `Kind` | string | `"Mesh"`, `"Image"`, `"Shader"` or `"Video"`, from the file type. Any other file is `"Any"`. |
 
 **Operators**
 
@@ -557,22 +557,26 @@ workspace.Billboard.SurfaceGui.Logo.Image = image
 
 ## RaycastParams
 
-Options for `workspace:Raycast(origin, direction, params?)`. `RaycastParams.new()` returns a plain table with these fields:
+Options for `workspace:Raycast(origin, direction, params?)` and `workspace:BulkRaycastAsync(rays, params?)`. `RaycastParams.new()` returns a table with these fields:
 
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `FilterDescendantsInstances` | { Instance } | `{}` | The instances the filter applies to. A listed instance covers itself and all its descendants. |
-| `FilterType` | string | `"Exclude"` | `"Exclude"` skips the listed parts. `"Include"` tests only the listed parts. |
+| `FilterType` | [Enum.RaycastFilterType](enums.md#raycastfiltertype) | `Exclude` | `Exclude` skips the listed parts. `Include` tests only the listed parts. |
 | `RespectCanCollide` | boolean | false | When true, parts with `CanCollide` off are skipped. |
 | `IncludeTransparent` | boolean | false | When false, parts with `Transparency` of 1 or more are skipped. |
 
-`FilterType` also accepts `"Whitelist"` for `"Include"` and `"Blacklist"` for `"Exclude"`. Any other string errors with `Unknown FilterType ...`. Any table with these fields works in place of `RaycastParams.new()`; missing fields use the defaults.
+Reading `FilterType` from a `RaycastParams.new()` table always returns an `Enum.RaycastFilterType` item. Assigning checks the value at once: anything other than an `Enum.RaycastFilterType` item or one of the strings below errors with `Unknown FilterType ...`.
+
+> **Deprecated: strings.** `FilterType` still accepts the strings `"Exclude"` and `"Include"`, and the old Roblox names `"Blacklist"` (Exclude) and `"Whitelist"` (Include), which are also items of the enum (`Enum.RaycastFilterType.Blacklist == Enum.RaycastFilterType.Exclude`). They keep working, but new code should use `Enum.RaycastFilterType.Exclude` and `Enum.RaycastFilterType.Include`. A string assigned to a `RaycastParams.new()` table reads back as the enum item.
+
+Any table with these fields works in place of `RaycastParams.new()`, with an enum item or a string as `FilterType`; missing fields use the defaults.
 
 The ray's length is the length of `direction`, so scale it to the distance you want. A zero direction hits nothing. A `Union` is never returned itself; the parts inside it are tested instead.
 
 ```lua
 local params = RaycastParams.new()
-params.FilterType = "Exclude"
+params.FilterType = Enum.RaycastFilterType.Exclude
 params.FilterDescendantsInstances = { workspace.Player }
 local result = workspace:Raycast(Vector3.new(0, 50, 0), Vector3.new(0, -100, 0), params)
 if result then
@@ -603,12 +607,12 @@ end
 
 ## OverlapParams
 
-Options for the [Workspace](services/Workspace.md) overlap queries `GetPartBoundsInBox`, `GetPartBoundsInRadius` and `GetPartsInPart`. `OverlapParams.new()` returns a plain table with these fields:
+Options for the [Workspace](services/Workspace.md) overlap queries `GetPartBoundsInBox`, `GetPartBoundsInRadius` and `GetPartsInPart`. `OverlapParams.new()` returns a table with these fields:
 
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `FilterDescendantsInstances` | { Instance } | `{}` | The instances the filter applies to, with all their descendants. |
-| `FilterType` | string | `"Exclude"` | `"Exclude"` skips the listed parts. `"Include"` returns only the listed parts. |
+| `FilterType` | [Enum.RaycastFilterType](enums.md#raycastfiltertype) | `Exclude` | `Exclude` skips the listed parts. `Include` returns only the listed parts. Strings still work, as for [RaycastParams](#raycastparams) (deprecated). |
 | `RespectCanCollide` | boolean | false | When true, parts with `CanCollide` off are skipped. |
 | `MaxParts` | number | 0 | Stops after this many parts. 0 means no limit. |
 | `CollisionGroup` | string | `"Default"` | Only parts whose collision group can collide with this group are returned. An empty string turns the check off. |
@@ -619,7 +623,7 @@ Any table with these fields works in place of `OverlapParams.new()`. Missing fie
 
 ```lua
 local params = OverlapParams.new()
-params.FilterType = "Include"
+params.FilterType = Enum.RaycastFilterType.Include
 params.FilterDescendantsInstances = { workspace.Pickups }
 for _, part in workspace:GetPartBoundsInRadius(Vector3.new(0, 3, 0), 6, params) do
 	print("near", part.Name)

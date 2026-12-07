@@ -93,21 +93,34 @@ pub fn menu_bar(ui: &mut egui::Ui, state: &StudioState, settings: &StudioSetting
                 actions.push(Action::NewExtension);
                 ui.close();
             }
-            let building = state.building_studio;
+            if ui.button("Packages…").on_hover_text("Browse, install, update and remove extension packages from the Shade package index").clicked() {
+                actions.push(Action::OpenPackages);
+                ui.close();
+            }
+            let busy = state.reload.busy() || state.is_playing();
+            let label = match &state.reload.phase {
+                crate::extension_reload::Phase::Building { .. } => "Building Extensions…",
+                crate::extension_reload::Phase::Restarting { .. } => "Restarting Studio…",
+                crate::extension_reload::Phase::Idle => "Reload Extensions",
+            };
             if ui
-                .add_enabled(!building, egui::Button::new(if building { "Building Studio…" } else { "Build Studio with Extensions" }))
-                .on_hover_text("Compile a Studio that links the crates in extensions/, so their classes can be inserted and saved")
+                .add_enabled(!busy, egui::Button::new(label).shortcut_text("Ctrl+Shift+R"))
+                .on_hover_text("Rebuild Studio with the crates in extensions/ and restart into it. Unsaved changes, camera, selection and layout are kept. Stop Play first.")
                 .clicked()
             {
-                actions.push(Action::BuildStudio);
+                actions.push(Action::ReloadExtensions { force: false });
+                ui.close();
+            }
+            if ui
+                .add_enabled(!busy, egui::Button::new("Rebuild and Reload Extensions"))
+                .on_hover_text("Build and restart even when no extension source changed")
+                .clicked()
+            {
+                actions.push(Action::ReloadExtensions { force: true });
                 ui.close();
             }
             if !state.missing_extensions.is_empty() {
                 ui.weak(format!("Not loaded in this Studio: {}", state.missing_extensions.join(", ")));
-            }
-            if state.studio_build.is_some() && ui.button("Restart Studio with Extensions").clicked() {
-                actions.push(Action::RestartStudio);
-                ui.close();
             }
             if ui.button("Open Extensions Folder").clicked() {
                 actions.push(Action::OpenPath(state.project.extensions_dir()));
@@ -121,6 +134,10 @@ pub fn menu_bar(ui: &mut egui::Ui, state: &StudioState, settings: &StudioSetting
         ui.menu_button("Help", |ui| {
             if ui.button("About Shade Studio").clicked() {
                 actions.push(Action::About);
+                ui.close();
+            }
+            if ui.button("Support Shade on Patreon").clicked() {
+                actions.push(Action::OpenUrl(super::settings::SUPPORT_URL));
                 ui.close();
             }
             ui.separator();
@@ -210,7 +227,11 @@ fn home_tab(ui: &mut egui::Ui, state: &StudioState, actions: &mut Vec<Action>) {
             actions.push(Action::Save);
         }
         let can_compile = !state.compiling && !playing;
-        if clicked(&ribbon_button(ui, Icon::Package, "Compile", can_compile, "Build for the platforms selected in Settings > Compile"), can_compile) {
+        if state.compiling {
+            if clicked(&ribbon_button(ui, Icon::Package, "Building…", true, "Show the compile progress"), true) {
+                actions.push(Action::ShowCompile(true));
+            }
+        } else if clicked(&ribbon_button(ui, Icon::Package, "Compile", can_compile, "Build for the platforms selected in Settings > Compile"), can_compile) {
             actions.push(Action::Compile);
         }
         let compile_to = ribbon_button(ui, Icon::Target, "Compile To…", can_compile, "Build for a specific platform");

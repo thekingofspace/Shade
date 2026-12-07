@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -40,6 +40,8 @@ pub trait ShadeExtension: Send + Sync + 'static {
     }
 
     fn setup_network(&self, _hub: &NetworkHub) {}
+
+    fn connection_opened(&self, _connection: &crate::connection::Connection) {}
 
     fn transports(&self) -> Vec<Arc<dyn NetworkTransport>> {
         Vec::new()
@@ -111,6 +113,42 @@ impl HostInfo {
     pub fn runs_server(&self) -> bool {
         matches!(self.kind, HostKind::Studio | HostKind::Server)
     }
+}
+
+pub const RUNTIME_DIR: &str = "runtime";
+
+pub fn asset_path(crate_name: &str, relative: &str) -> String {
+    let relative = relative.replace('\\', "/");
+    format!("{}/{crate_name}/{}", crate::project::EXTENSIONS_DIR, relative.trim_start_matches('/'))
+}
+
+pub fn asset_file(project_root: &Path, crate_name: &str, relative: &str) -> PathBuf {
+    asset_path(crate_name, relative)
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .fold(project_root.join(crate::project::ASSETS_DIR), |path, part| path.join(part))
+}
+
+pub fn read_asset(crate_name: &str, relative: &str) -> std::io::Result<Vec<u8>> {
+    let root = host().project_root.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no project is open"))?;
+    crate::pack::read(&asset_file(&root, crate_name, relative))
+}
+
+pub fn runtime_dir() -> Option<PathBuf> {
+    let info = host();
+    if info.packed
+        && let Some(root) = info.project_root.as_ref()
+    {
+        let root = root.canonicalize().unwrap_or_else(|_| root.clone());
+        if let Some(parent) = root.parent() {
+            return Some(parent.to_path_buf());
+        }
+    }
+    std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf))
+}
+
+pub fn runtime_file(name: &str) -> Option<PathBuf> {
+    runtime_dir().map(|directory| name.split('/').filter(|part| !part.is_empty()).fold(directory, |path, part| path.join(part)))
 }
 
 static HOST: RwLock<Option<HostInfo>> = RwLock::new(None);

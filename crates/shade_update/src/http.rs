@@ -65,6 +65,31 @@ pub(crate) fn status_error(url: &str, response: &mut Response<Body>) -> Error {
     }
 }
 
+pub(crate) enum Conditional {
+    NotModified,
+    Body { bytes: Vec<u8>, etag: Option<String> },
+}
+
+pub(crate) fn get_bytes(url: &str, etag: Option<&str>, limit: u64) -> Result<Conditional> {
+    let headers: Vec<(&str, &str)> = etag.map(|etag| ("If-None-Match", etag)).into_iter().collect();
+    let mut response = get(url, &headers)?;
+    let status = response.status().as_u16();
+    if status == 304 && etag.is_some() {
+        return Ok(Conditional::NotModified);
+    }
+    if !response.status().is_success() {
+        return Err(status_error(url, &mut response));
+    }
+    let etag = header(&response, "etag");
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(limit)
+        .read_to_vec()
+        .map_err(|error| Error::new(format!("Could not read {url}: {error}")))?;
+    Ok(Conditional::Body { bytes, etag })
+}
+
 pub(crate) fn get_text(url: &str) -> Result<String> {
     let mut response = get(url, &[])?;
     if !response.status().is_success() {

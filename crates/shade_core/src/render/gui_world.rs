@@ -262,7 +262,7 @@ fn collect(game: &Instance) -> Vec<Instance> {
     if let Some(workspace) = crate::instance::game::get_service(game, "Workspace") {
         layers.extend(
             workspace
-                .cached_matching("world-guis", |instance| matches!(instance.class_name(), "SurfaceGui" | "BillboardGui"))
+                .cached_class_matching("world-guis", &["SurfaceGui", "BillboardGui"], |instance| matches!(instance.class_name(), "SurfaceGui" | "BillboardGui"))
                 .iter()
                 .filter(|instance| instance.parent().is_some_and(|parent| parent.is_a("BasePart")))
                 .cloned(),

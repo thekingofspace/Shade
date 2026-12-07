@@ -177,7 +177,7 @@ This is the file Studio writes:
   "runnableScriptClasses": ["Script"],
   "scriptGlobal": "script",
   "serverContainers": ["ServerScriptService"],
-  "serverScriptClasses": [],
+  "serverScriptClasses": ["ServerScript", "SpawnableScript"],
   "serviceGetter": "GetService",
   "serviceProvider": "DataModel",
   "tree": "sourcemap.json",
@@ -200,7 +200,7 @@ This is the file Studio writes:
 | `findAncestor` | The ancestor lookup method. | Not written. Falls back to `FindFirstAncestor`. |
 | `moduleClasses` | Classes that `require` treats as modules. | `["ModuleScript"]` |
 | `runnableScriptClasses` | Classes checked as scripts rather than modules. | `["Script"]` |
-| `serverScriptClasses` | Classes that always run on the server. | `[]` |
+| `serverScriptClasses` | Classes that always run on the server. | `["ServerScript", "SpawnableScript"]` |
 | `clientScriptClasses` | Classes that always run on the client. | `[]` |
 | `serverContainers` | Containers whose descendants run on the server. | `["ServerScriptService"]` |
 | `clientContainers` | Containers whose descendants run on the client. | `["GameScriptService"]` |

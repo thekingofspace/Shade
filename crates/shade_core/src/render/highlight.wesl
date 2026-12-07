@@ -9,6 +9,8 @@ struct HighlightMask {
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+@if(SHADE_OVERLAP)
+    _ = shade_overlap_clip(mask.slot.y, in.world_position.xyz, in.position.xy);
     let distance = -position_world_to_view(in.world_position.xyz).z;
     return vec4<f32>(distance, mask.slot.x, 0.0, 1.0);
 }

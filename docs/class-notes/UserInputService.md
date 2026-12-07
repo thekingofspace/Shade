@@ -6,7 +6,7 @@ In Studio, the game receives input during Play while the mouse is over the viewp
 
 Positions are in pixels from the top-left corner of the game view.
 
-Only ProcessInputWhenUnfocused is saved with the scene. Studio shows UserInputService in the Explorer, below SoundService, so you can set it; nothing can be parented to it.
+Only ProcessInputWhenUnfocused is saved with the scene; the mouse properties are set by scripts at runtime. Studio shows UserInputService in the Explorer, below SoundService, so you can set it; nothing can be parented to it.
 
 `InputBegan`, `InputChanged` and `InputEnded` pass an [InputObject](../services/UserInputService.md#inputobject) and a boolean. The boolean is true when Studio's own interface was using the keyboard at the time, for example while you type in an editor panel during Play. Input taken by a [UISink](UISink.md) (a focused text field, or a sink that sinks input) or by a scrolling frame does not reach these events. See [signals](../signals.md) for binding.
 
@@ -28,6 +28,27 @@ UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
 ### MouseIconEnabled
 
 Whether the cursor is visible. `ShowMouse` and `HideMouse` set it.
+
+### MouseCursor
+
+The system cursor shown over the game, as an [Enum.CursorType](../enums.md#cursortype) item: `Pointer` (the pointing finger), `Text` (I-beam), `Crosshair`, `Move`, `Grab`/`Grabbing`, `Wait`, `NotAllowed`, the resize arrows and more. `Default` shows the system arrow. A hovered [UISink](UISink.md) or [InputSinkDetector](InputSinkDetector.md) with its own `HoverCursor` wins over it.
+
+The cursor is only changed while the game has input: always in the player, and during Play in Studio while the viewport has focus and the mouse is over it. In edit mode Studio's own cursor wins. How each cursor looks depends on the system's cursor theme.
+
+```lua
+local UserInputService = game:GetService("UserInputService")
+UserInputService.MouseCursor = Enum.CursorType.Crosshair
+```
+
+### MouseIcon
+
+A custom image cursor, as an AssetRef (`AssetService:GetAsset("ui/cursor.png")`), or `nil`. While it is set and loaded it replaces `MouseCursor`; hovered sinks and detectors with a `HoverCursor` still win. Images larger than 128x128 pixels are scaled down, and the hotspot (the click point) is the image's center, as in Roblox. The image is decoded off the main thread; `MouseCursor` shows until it is ready. `Mouse.Icon` is the same property.
+
+```lua
+local UserInputService = game:GetService("UserInputService")
+local AssetService = game:GetService("AssetService")
+UserInputService.MouseIcon = AssetService:GetAsset("ui/cursor.png")
+```
 
 ### MouseDeltaSensitivity
 

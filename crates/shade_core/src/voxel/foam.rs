@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use bevy::math::{IVec2, Vec2, Vec3};
 use parking_lot::{Mutex, RwLock};
@@ -11,9 +11,23 @@ pub const FOAM_TEXEL: f32 = 0.5;
 pub const FOAM_SPAN: f32 = FOAM_SIZE as f32 * FOAM_TEXEL;
 pub const FOAM_FADE: f32 = FOAM_SPAN * 0.42;
 
-const DECAY_SECONDS: f32 = 4.0;
+pub const DECAY_SECONDS: f32 = 4.0;
 const LINE_SECONDS: f32 = 0.18;
-const SPREAD_RATE: f32 = 3.0;
+pub const SPREAD_RATE: f32 = 3.0;
+
+static DECAY: AtomicU32 = AtomicU32::new(DECAY_SECONDS.to_bits());
+static SPREAD: AtomicU32 = AtomicU32::new(SPREAD_RATE.to_bits());
+
+pub fn set_tuning(decay: f32, spread: f32) {
+    let decay = if decay.is_finite() { decay.clamp(0.1, 60.0) } else { DECAY_SECONDS };
+    let spread = if spread.is_finite() { spread.clamp(0.0, 20.0) } else { SPREAD_RATE };
+    DECAY.store(decay.to_bits(), Ordering::Relaxed);
+    SPREAD.store(spread.to_bits(), Ordering::Relaxed);
+}
+
+pub fn tuning() -> (f32, f32) {
+    (f32::from_bits(DECAY.load(Ordering::Relaxed)), f32::from_bits(SPREAD.load(Ordering::Relaxed)))
+}
 const KELVIN: f32 = 0.354;
 const PARTICLE_LIFE: f32 = 4.5;
 const MAX_PARTICLES: usize = 6000;
@@ -269,8 +283,9 @@ impl FoamField {
         if !self.active && stamps.is_empty() && self.particles.is_empty() {
             return false;
         }
-        let decay = (-delta / DECAY_SECONDS).exp();
-        let spread = (SPREAD_RATE * delta).min(0.45);
+        let (decay_seconds, spread_rate) = tuning();
+        let decay = (-delta / decay_seconds).exp();
+        let spread = (spread_rate * delta).min(0.45);
         let size = FOAM_SIZE as usize;
         let values = &self.values;
         self.scratch.par_chunks_mut(size).enumerate().for_each(|(row, out)| {

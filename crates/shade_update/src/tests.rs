@@ -21,17 +21,17 @@ use crate::version::{is_newer, same};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
-struct Scratch(PathBuf);
+pub(crate) struct Scratch(PathBuf);
 
 impl Scratch {
-    fn new(name: &str) -> Self {
+    pub(crate) fn new(name: &str) -> Self {
         let path = std::env::temp_dir().join(format!("shade-update-test-{}-{}-{name}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
         Self(path)
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -393,14 +393,14 @@ fn finds_installs_and_checks_folders() {
     assert!(check_folder(Path::new("relative/path")).blocked().is_some());
 }
 
-struct Server {
-    base: String,
-    hits: Arc<AtomicUsize>,
+pub(crate) struct Server {
+    pub(crate) base: String,
+    pub(crate) hits: Arc<AtomicUsize>,
 }
 
-const ETAG: &str = "\"release-etag\"";
+pub(crate) const ETAG: &str = "\"release-etag\"";
 
-fn serve(build: impl FnOnce(&str) -> HashMap<String, Vec<u8>>) -> Server {
+pub(crate) fn serve(build: impl FnOnce(&str) -> HashMap<String, Vec<u8>>) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let routes = Arc::new(build(&base));

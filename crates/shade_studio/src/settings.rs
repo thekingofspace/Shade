@@ -72,6 +72,9 @@ pub struct StudioSettings {
     pub output: OutputSettings,
     pub check_updates: bool,
     pub skipped_version: String,
+    pub reload_extensions_on_change: bool,
+    pub packages_index: String,
+    pub trusted_packages: Vec<String>,
 }
 
 impl Default for StudioSettings {
@@ -86,6 +89,9 @@ impl Default for StudioSettings {
             output: OutputSettings::default(),
             check_updates: true,
             skipped_version: String::new(),
+            reload_extensions_on_change: false,
+            packages_index: String::new(),
+            trusted_packages: Vec::new(),
         }
     }
 }
@@ -133,6 +139,17 @@ impl StudioSettings {
             .and_then(|path| std::fs::read(path).ok())
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default()
+    }
+
+    pub fn save_now(&self) -> std::io::Result<()> {
+        let Some(path) = Self::path() else {
+            return Ok(());
+        };
+        let bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
+        if let Some(directory) = path.parent() {
+            std::fs::create_dir_all(directory)?;
+        }
+        shade_core::project::write_atomic(&path, &bytes)
     }
 
     pub fn save_in_background(&self) {

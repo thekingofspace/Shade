@@ -54,7 +54,7 @@ impl From<serde_json::Error> for ProjectError {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SerializedInstance {
     pub class: String,
     pub uuid: Uuid,
@@ -126,12 +126,20 @@ pub struct ProjectSettings {
     pub author: String,
     pub version: String,
     pub icon: String,
+    pub show_splash: bool,
     pub compile: CompileSettings,
 }
 
 impl Default for ProjectSettings {
     fn default() -> Self {
-        Self { game_name: String::new(), author: String::new(), version: String::from("0.1.0"), icon: String::new(), compile: CompileSettings::default() }
+        Self {
+            game_name: String::new(),
+            author: String::new(),
+            version: String::from("0.1.0"),
+            icon: String::new(),
+            show_splash: true,
+            compile: CompileSettings::default(),
+        }
     }
 }
 
@@ -198,7 +206,7 @@ impl Project {
 
     pub fn open(root: impl Into<PathBuf>) -> Result<Self, ProjectError> {
         let root = root.into();
-        let file: ProjectFile = serde_json::from_slice(&std::fs::read(root.join(PROJECT_FILE))?)?;
+        let file: ProjectFile = serde_json::from_slice(&crate::pack::read(&root.join(PROJECT_FILE))?)?;
         if file.format > FORMAT_VERSION {
             return Err(ProjectError::Invalid(format!(
                 "project format {} is newer than supported format {FORMAT_VERSION}",
@@ -469,6 +477,17 @@ pub fn encode_snapshot(root: SerializedInstance) -> Result<Vec<u8>, ProjectError
     Ok(serde_json::to_vec_pretty(&SceneFile { format: FORMAT_VERSION, game: root })?)
 }
 
+pub fn parse_tree_file(bytes: &[u8]) -> Result<SerializedInstance, ProjectError> {
+    read_tree(bytes)
+}
+
+pub fn parse_model_file(bytes: &[u8]) -> Result<SerializedInstance, ProjectError> {
+    if crate::binary::is_binary(bytes) {
+        return crate::binary::decode(bytes).map_err(|error| ProjectError::Invalid(error.to_string()));
+    }
+    Ok(serde_json::from_slice(bytes)?)
+}
+
 fn read_tree(bytes: &[u8]) -> Result<SerializedInstance, ProjectError> {
     if crate::binary::is_binary(bytes) {
         return crate::binary::decode(bytes).map_err(|error| ProjectError::Invalid(error.to_string()));
@@ -481,6 +500,25 @@ fn read_tree(bytes: &[u8]) -> Result<SerializedInstance, ProjectError> {
         )));
     }
     Ok(file.game)
+}
+
+pub fn strip_server_only(tree: &mut SerializedInstance) {
+    tree.children.retain(|child| !matches!(child.class.as_str(), "ServerScript" | "SpawnableScript"));
+    for child in &mut tree.children {
+        strip_server_only(child);
+    }
+}
+
+pub fn compile_client_tree_file(bytes: &[u8]) -> Result<Vec<u8>, ProjectError> {
+    let mut tree = match crate::binary::is_binary(bytes) {
+        true => read_tree(bytes)?,
+        false => match serde_json::from_slice::<SceneFile>(bytes) {
+            Ok(file) => file.game,
+            Err(_) => serde_json::from_slice::<SerializedInstance>(bytes)?,
+        },
+    };
+    strip_server_only(&mut tree);
+    Ok(crate::binary::encode(&tree))
 }
 
 pub fn compile_tree_file(bytes: &[u8]) -> Result<Vec<u8>, ProjectError> {
@@ -532,6 +570,14 @@ fn serialize_with(instance: &Instance, include_file_storage: bool) -> Option<Ser
         return None;
     }
     let skip_children = !include_file_storage && instance.class_name() == "FileStorage";
+    let mut node = serialize_node(instance);
+    if !skip_children {
+        node.children = instance.children().iter().filter_map(|child| serialize_with(child, include_file_storage)).collect();
+    }
+    Some(node)
+}
+
+pub fn serialize_node(instance: &Instance) -> SerializedInstance {
     let properties = instance
         .class()
         .all_properties()
@@ -549,7 +595,7 @@ fn serialize_with(instance: &Instance, include_file_storage: bool) -> Option<Ser
         })
         .chain(crate::custom::extra_values(instance))
         .collect();
-    Some(SerializedInstance {
+    SerializedInstance {
         class: instance.class_name().to_string(),
         uuid: instance.uuid(),
         name: instance.name(),
@@ -565,12 +611,8 @@ fn serialize_with(instance: &Instance, include_file_storage: bool) -> Option<Ser
         })
         .unwrap_or_default(),
         shader_textures: crate::shading::parameters::read_shader_data(instance, |_, textures| textures.clone()).unwrap_or_default(),
-        children: if skip_children {
-            Vec::new()
-        } else {
-            instance.children().iter().filter_map(|child| serialize_with(child, include_file_storage)).collect()
-        },
-    })
+        children: Vec::new(),
+    }
 }
 
 pub fn populate_file_storage(root: &Instance, project: &Project) {
@@ -611,18 +653,18 @@ pub fn encode_file_storage(root: &Instance) -> Result<Vec<(String, Vec<u8>)>, Pr
         .collect()
 }
 
-enum ReferenceSlot {
+pub(crate) enum ReferenceSlot {
     Property(&'static PropertyDescriptor),
     Raw(String),
 }
 
-struct PendingReference {
+pub(crate) struct PendingReference {
     instance: Instance,
     slot: ReferenceSlot,
     target: Option<Uuid>,
 }
 
-fn apply(instance: &Instance, property: &'static PropertyDescriptor, value: Variant) {
+pub(crate) fn apply(instance: &Instance, property: &'static PropertyDescriptor, value: Variant) {
     let Some(setter) = property.set else {
         return;
     };
@@ -643,6 +685,17 @@ fn build(
     by_uuid: &mut HashMap<Uuid, Instance>,
     references: &mut Vec<PendingReference>,
 ) -> Option<Instance> {
+    let instance = build_node(data, fresh_uuids.then(Uuid::new_v4), by_uuid, references)?;
+    for child in &data.children {
+        if let Some(child) = build(child, fresh_uuids, by_uuid, references) {
+            child.attach_unchecked(&instance);
+        }
+    }
+    crate::instance::overlap::normalize(&instance);
+    Some(instance)
+}
+
+pub(crate) fn resolve_class(data: &SerializedInstance) -> Option<&'static crate::instance::ClassDescriptor> {
     let class = match class_registry().get(&data.class) {
         Some(class) => class,
         None if crate::custom::parse::is_identifier(&data.class) => {
@@ -658,7 +711,17 @@ fn build(
         bevy::log::warn!("skipping {} \"{}\": class is abstract", data.class, data.name);
         return None;
     }
-    let instance = Instance::with_uuid(class, if fresh_uuids { Uuid::new_v4() } else { data.uuid });
+    Some(class)
+}
+
+pub(crate) fn build_node(
+    data: &SerializedInstance,
+    uuid: Option<Uuid>,
+    by_uuid: &mut HashMap<Uuid, Instance>,
+    references: &mut Vec<PendingReference>,
+) -> Option<Instance> {
+    let class = resolve_class(data)?;
+    let instance = Instance::with_uuid(class, uuid.unwrap_or(data.uuid));
     instance.set_name_raw(data.name.clone());
     by_uuid.insert(data.uuid, instance.clone());
     for (name, value) in &data.properties {
@@ -700,15 +763,10 @@ fn build(
             textures.extend(data.shader_textures.iter().map(|(name, path)| (name.clone(), path.clone())));
         });
     }
-    for child in &data.children {
-        if let Some(child) = build(child, fresh_uuids, by_uuid, references) {
-            child.attach_unchecked(&instance);
-        }
-    }
     Some(instance)
 }
 
-fn resolve_references(by_uuid: &HashMap<Uuid, Instance>, references: Vec<PendingReference>) {
+pub(crate) fn resolve_references(by_uuid: &HashMap<Uuid, Instance>, references: Vec<PendingReference>) {
     for reference in references {
         let target = reference.target.and_then(|uuid| by_uuid.get(&uuid).cloned());
         let property = match reference.slot {
@@ -735,7 +793,7 @@ fn deserialize_game(data: &SerializedInstance) -> Result<Instance, ProjectError>
     if data.class != "DataModel" {
         return Err(ProjectError::Invalid(format!("project root must be a DataModel, found {}", data.class)));
     }
-    let root = game::empty_game();
+    let root = game::empty_game_with_uuid(data.uuid);
     let mut by_uuid = HashMap::new();
     let mut references = Vec::new();
     for child in &data.children {
@@ -761,6 +819,9 @@ pub fn deserialize_instance(data: &SerializedInstance, fresh_uuids: bool) -> Res
     }
     resolve_references(&by_uuid, references);
     crate::custom::report_hierarchy(&instance);
+    if crate::instance::overlap::is_base_layer(&instance) {
+        crate::instance::overlap::demote(&instance);
+    }
     Ok(instance)
 }
 
@@ -815,6 +876,22 @@ mod tests {
         assert!(crate::binary::is_binary(&binary));
         assert_eq!(textures_of(&load_model_bytes(&binary).unwrap()), expected);
         assert_eq!(textures_of(&folder.instance().deep_clone()), expected);
+    }
+
+    #[test]
+    fn splash_setting_round_trips_and_defaults_on() {
+        let directory = std::env::temp_dir().join(format!("shade-splash-setting-{}", Uuid::new_v4()));
+        let mut project = Project::create(&directory, "Splash").unwrap();
+        assert!(project.settings().show_splash);
+        project.set_settings(ProjectSettings { show_splash: false, ..project.settings().clone() }).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(project.file_path()).unwrap()).unwrap();
+        let reopened = Project::open(&directory).unwrap();
+        std::fs::write(project.file_path(), br#"{"format": 1, "name": "Old", "start_scene": "Main", "settings": {"game_name": "Old"}}"#).unwrap();
+        let old = Project::open(&directory).unwrap();
+        let _ = std::fs::remove_dir_all(&directory);
+        assert_eq!(saved["settings"]["show_splash"], serde_json::Value::Bool(false));
+        assert!(!reopened.settings().show_splash);
+        assert!(old.settings().show_splash);
     }
 
     #[test]

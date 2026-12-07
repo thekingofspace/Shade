@@ -28,6 +28,7 @@ shade_update.workspace = true
 crossbeam-channel.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+uuid.workspace = true
 egui-snarl = "0.12.0"
 hex.workspace = true
 tokio.workspace = true

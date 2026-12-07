@@ -166,12 +166,93 @@ fn scan_packed(files: Vec<String>) -> Vec<VfsEntry> {
     entries
 }
 
+pub const EXTENSION_ASSETS_DIR: &str = "assets";
+
+pub fn extension_asset_crates(assets_root: &Path) -> Vec<(String, PathBuf)> {
+    if assets_root.file_name().is_none_or(|name| name != crate::project::ASSETS_DIR) {
+        return Vec::new();
+    }
+    let Some(project) = assets_root.parent() else {
+        return Vec::new();
+    };
+    let mut crates: Vec<(String, PathBuf)> = std::fs::read_dir(project.join(crate::project::EXTENSIONS_DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| (entry.file_name().to_string_lossy().to_string(), entry.path().join(EXTENSION_ASSETS_DIR)))
+        .filter(|(name, assets)| !name.starts_with('.') && assets.is_dir())
+        .collect();
+    crates.sort();
+    crates
+}
+
+pub fn is_extension_asset(relative: &str) -> bool {
+    let parts: Vec<&str> = relative.split('/').filter(|part| !part.is_empty()).collect();
+    parts.len() >= 3 && parts[0] == crate::project::EXTENSIONS_DIR
+}
+
+pub fn extension_asset_file(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let parts: Vec<Component> = path.components().collect();
+    let assets = std::ffi::OsStr::new(crate::project::ASSETS_DIR);
+    let extensions = std::ffi::OsStr::new(crate::project::EXTENSIONS_DIR);
+    let index = (0..parts.len().saturating_sub(3))
+        .rev()
+        .find(|&index| parts[index] == Component::Normal(assets) && parts[index + 1] == Component::Normal(extensions))?;
+    let Component::Normal(crate_name) = parts[index + 2] else {
+        return None;
+    };
+    let rest = &parts[index + 3..];
+    if rest.iter().any(|part| !matches!(part, Component::Normal(_))) {
+        return None;
+    }
+    let mut file: PathBuf = parts[..index].iter().collect();
+    file.push(extensions);
+    file.push(crate_name);
+    file.push(EXTENSION_ASSETS_DIR);
+    file.extend(rest);
+    file.exists().then_some(file)
+}
+
+pub fn modified(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path)
+        .ok()
+        .or_else(|| extension_asset_file(path).and_then(|file| std::fs::metadata(file).ok()))
+        .and_then(|metadata| metadata.modified().ok())
+}
+
 fn scan(root: &Path) -> Vec<VfsEntry> {
     if let Some(files) = crate::pack::files_under(root) {
         return scan_packed(files);
     }
     let mut entries = Vec::new();
-    let mut stack = vec![(root.to_path_buf(), String::new())];
+    scan_directory(root, String::new(), &mut entries);
+    let crates = extension_asset_crates(root);
+    if !crates.is_empty() {
+        let mut known: std::collections::HashSet<String> = entries.iter().map(|entry| entry.path.clone()).collect();
+        let folder = |path: String, parent: &str, name: &str| VfsEntry { path, parent: parent.to_string(), name: name.to_string(), extension: String::new(), is_dir: true };
+        let base = crate::project::EXTENSIONS_DIR;
+        let mut mounted = Vec::new();
+        if known.insert(base.to_string()) {
+            mounted.push(folder(base.to_string(), "", base));
+        }
+        for (name, directory) in crates {
+            let prefix = format!("{base}/{name}");
+            if known.insert(prefix.clone()) {
+                mounted.push(folder(prefix.clone(), base, &name));
+            }
+            let mut found = Vec::new();
+            scan_directory(&directory, prefix, &mut found);
+            mounted.extend(found.into_iter().filter(|entry| known.insert(entry.path.clone())));
+        }
+        entries.extend(mounted);
+    }
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    entries
+}
+
+fn scan_directory(root: &Path, base: String, entries: &mut Vec<VfsEntry>) {
+    let mut stack = vec![(root.to_path_buf(), base)];
     while let Some((directory, prefix)) = stack.pop() {
         let Ok(read_dir) = std::fs::read_dir(&directory) else {
             continue;
@@ -196,8 +277,6 @@ fn scan(root: &Path) -> Vec<VfsEntry> {
             entries.push(VfsEntry { path, parent: prefix.clone(), name, extension, is_dir });
         }
     }
-    entries.sort_by(|a, b| a.path.cmp(&b.path));
-    entries
 }
 
 pub fn storage_location(instance: &Instance) -> Option<(Vfs, String)> {
@@ -225,5 +304,62 @@ pub fn resolve_file_storage_child(storage: &Instance, name: &str) -> Option<Inst
             bevy::log::warn!("could not load asset {}: {error}", entry.path);
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("shade-vfs-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for directory in ["assets/textures", "extensions/radar/assets/icons", "extensions/radar/assets/server", "extensions/radar/src", "extensions/plain/src"] {
+            std::fs::create_dir_all(root.join(directory)).unwrap();
+        }
+        std::fs::write(root.join("assets/textures/brick.png"), b"brick").unwrap();
+        std::fs::write(root.join("extensions/radar/assets/icons/blip.png"), b"blip").unwrap();
+        std::fs::write(root.join("extensions/radar/assets/server/table.json"), b"{}").unwrap();
+        root
+    }
+
+    #[test]
+    fn extension_assets_mount_under_extensions() {
+        let root = project("mount");
+        let vfs = Vfs::new(root.join("assets"));
+        let paths: Vec<String> = vfs.entries().iter().map(|entry| entry.path.clone()).collect();
+        for expected in ["textures/brick.png", "extensions", "extensions/radar", "extensions/radar/icons", "extensions/radar/icons/blip.png", "extensions/radar/server/table.json"] {
+            assert!(paths.iter().any(|path| path == expected), "missing {expected}: {paths:?}");
+        }
+        assert!(!paths.iter().any(|path| path.starts_with("extensions/plain")), "{paths:?}");
+        let blip = vfs.find("extensions/radar/icons/blip.png").unwrap();
+        assert_eq!((blip.name.as_str(), blip.extension.as_str(), blip.parent.as_str()), ("blip", "png", "extensions/radar/icons"));
+        assert_eq!(vfs.read_now("extensions/radar/icons/blip.png").unwrap(), b"blip");
+        assert!(crate::pack::exists(&root.join("assets/extensions/radar/icons/blip.png")));
+        assert!(!crate::pack::exists(&root.join("assets/extensions/radar/icons/missing.png")));
+        assert_eq!(crate::pack::read(&root.join("assets/extensions/radar/server/table.json")).unwrap(), b"{}");
+        assert_eq!(crate::extension::asset_file(&root, "radar", "icons/blip.png"), root.join("assets").join("extensions").join("radar").join("icons").join("blip.png"));
+        assert_eq!(crate::extension::asset_path("radar", "/icons/blip.png"), "extensions/radar/icons/blip.png");
+        assert!(modified(&root.join("assets/extensions/radar/icons/blip.png")).is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn real_assets_win_and_paths_cannot_escape() {
+        let root = project("shadow");
+        std::fs::create_dir_all(root.join("assets/extensions/radar/icons")).unwrap();
+        std::fs::write(root.join("assets/extensions/radar/icons/blip.png"), b"project copy").unwrap();
+        assert_eq!(crate::pack::read(&root.join("assets/extensions/radar/icons/blip.png")).unwrap(), b"project copy");
+        let vfs = Vfs::new(root.join("assets"));
+        assert_eq!(vfs.entries().iter().filter(|entry| entry.path == "extensions/radar/icons/blip.png").count(), 1);
+        assert!(extension_asset_file(&root.join("assets/extensions/radar/../radar/server/table.json")).is_none());
+        assert!(extension_asset_file(&root.join("assets/extensions/radar")).is_none());
+        assert!(extension_asset_file(&root.join("other/extensions/radar/server/table.json")).is_none());
+        assert!(extension_asset_file(&root.join("assets/extensions/radar/server/table.json")).is_some());
+        assert!(Vfs::new(root.join("extensions")).entries().iter().all(|entry| !entry.path.starts_with("extensions/")));
+        assert!(is_extension_asset("extensions/radar/icons/blip.png"));
+        assert!(!is_extension_asset("extensions/readme.txt"));
+        assert!(!is_extension_asset("textures/brick.png"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

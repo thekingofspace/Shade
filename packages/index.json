@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "packages": [
+    {
+      "name": "discord-presence",
+      "display_name": "Discord Rich Presence",
+      "description": "Show what players are doing on their Discord profile. Adds DiscordService with SetActivity and ClearActivity. Talks to the Discord app on the player's computer, needs no SDK and does nothing on servers.",
+      "author": "Shade",
+      "license": "MIT",
+      "tags": [
+        "discord",
+        "social",
+        "presence"
+      ],
+      "homepage": "https://github.com/thekingofspace/Shade/tree/master/packages/discord-presence",
+      "path": "discord-presence",
+      "crate": "shade_discord_presence",
+      "latest": "0.1.0",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "min_shade": "0.2.2",
+          "platforms": [
+            "linux",
+            "windows"
+          ],
+          "files": [
+            {
+              "path": "Cargo.toml",
+              "size": 379,
+              "sha256": "bc6fd6a258dc8908a0652b0c160ce45f088bcecb42a1f21ed5eff2a9ff500b6b"
+            },
+            {
+              "path": "README.md",
+              "size": 4112,
+              "sha256": "ce04c2ea88046d4e1e22098cf4103f1b3c2162e763c33c9c56ef223be7c398c3"
+            },
+            {
+              "path": "icons/DiscordService.svg",
+              "size": 320,
+              "sha256": "0aea127e48b0756b96027549dfec4cd2373e3aff28993201969101d489e51c1a"
+            },
+            {
+              "path": "shade-package.json",
+              "size": 541,
+              "sha256": "0fc1eeb096f7f1517e7a0c364d73c36ef08e9b823b0ac4dd6b5cc934bdafbf83"
+            },
+            {
+              "path": "src/activity.rs",
+              "size": 7361,
+              "sha256": "f2f65b53f2c9f622a1248c4c2d627d90be9ee02d3836afbdb901241498db240e"
+            },
+            {
+              "path": "src/ipc.rs",
+              "size": 8258,
+              "sha256": "7ac2cf49a1c509afefc85dda85c120310ae8a3c26dcc3d8529f243e56a578153"
+            },
+            {
+              "path": "src/lib.rs",
+              "size": 6140,
+              "sha256": "d003bb872c4b4ae0c2f0f3cb23188b363a2d3146eec50fcf36d0098cc01361ac"
+            },
+            {
+              "path": "src/tests.rs",
+              "size": 11182,
+              "sha256": "2cb480962db7dd71b7e957d4a3d0e4d4ba41a97b2df6fc01e08b38211771cefd"
+            },
+            {
+              "path": "src/worker.rs",
+              "size": 7393,
+              "sha256": "d091ca92c198e8484fcad343b0cf4f6f2145b0c007cffe8a10f7f5f189324128"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

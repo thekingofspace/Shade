@@ -1,4 +1,6 @@
-NetworkingService connects clients to a server and moves data between them.
+NetworkingService connects clients to a server and moves data between them. Deprecated: use ConnectionService.
+
+**Deprecated.** NetworkingService was the first networking API and made choices that are hard to build on: one implicit connection, streams that both sides create by name, approval through a separate request object and the client passed last. It keeps working, but new code should use [ConnectionService](ConnectionService.md) and its [guide](../../connections.md#from-networkingservice). Both share the server's port. Servers can close a stream they created with `NetworkStream:Close(reason)`; clients' streams fire `Closed` (see the [NetworkingService reference](../services/NetworkingService.md#close)).
 
 Data travels over named streams that both sides create. It exists on the client and on the server. See [Server](../../server.md) for running a server.
 

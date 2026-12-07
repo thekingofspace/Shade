@@ -32,6 +32,31 @@ RunService.VSync = false
 RunService.MaxFrameRate = 144
 ```
 
+### GraphicsQuality
+
+A quality preset for players' graphics settings: `Automatic` (the default), `Low`, `Medium`, `High` or `Ultra`. It only ever lowers what the game turns on in [LightManager](LightManager.md) and [PostProcessing](PostProcessing.md); it never turns a feature on and never changes those instances' properties, so setting it back restores the game's look. `Automatic` and `Ultra` leave everything as the game sets it.
+
+| Feature | Low | Medium | High |
+| --- | --- | --- | --- |
+| Part-light shadows | off | as set | as set |
+| Ambient occlusion (Realistic) | off | as set | as set |
+| Glow, transmission, triplanar mapping | off | as set | as set |
+| Organic patterns | off | off | as set |
+| FogVolumes and light beams | off | at most 24 steps | at most 48 steps |
+| VolumetricClouds | off | at most `Low` | at most `Medium` |
+| EffectMedium `Steps` | at most 16 | at most 24 | at most 48 |
+| Reflection probes | off | as set | as set |
+| Screen-space reflections | off | off | at most `Medium` |
+| Depth of field | off | as set | as set |
+| Motion blur | off | off | as set |
+
+Lens flares, light textures, sky lighting, post volumes and trails are cheap and stay as set; switch them off with their `LightManager` switches if needed. Combine the preset with `RenderScale` for slow GPUs. See [Performance](../../performance.md).
+
+```lua
+local RunService = game:GetService("RunService")
+RunService.GraphicsQuality = Enum.GraphicsQuality.Low
+```
+
 ### AntiAliasing
 
 How edges are smoothed.

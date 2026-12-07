@@ -1,12 +1,12 @@
 # GUI objects
 
-GUI objects are the visible pieces of a GUI: frames, text, images, scroll areas, groups and 3D views. Read [GUI](gui.md) first for layers, `UDim2` sizing, `AnchorPoint` and draw order.
+GUI objects are the visible pieces of a GUI: frames, text, images, videos, scroll areas, groups and 3D views. Read [GUI](gui.md) first for layers, `UDim2` sizing, `AnchorPoint` and draw order.
 
 A GUI object is drawn when it sits directly under a layer or under another GUI object. Add [GUI modifiers](gui-modifiers.md) as children to round corners, add strokes, lay out children or take input.
 
 ## GuiObject
 
-The abstract base of every visible GUI object. Inherits from [GuiBase2d](gui.md#guibase2d). Frame, TextLabel, ImageLabel, ScrollingFrame, CanvasGroup and ViewportFrame all share these properties.
+The abstract base of every visible GUI object. Inherits from [GuiBase2d](gui.md#guibase2d). Frame, TextLabel, ImageLabel, ScrollingFrame, CanvasGroup, ViewportFrame and VideoFrame all share these properties.
 
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -320,4 +320,16 @@ local camera = Instance.new("Camera")
 camera.CFrame = CFrame.lookAt(Vector3.new(0, 2, 6), Vector3.new(0, 0, 0))
 camera.Parent = view
 view.CurrentCamera = camera
+```
+
+## VideoFrame
+
+Plays a WebM or Matroska video (AV1 with Opus or Vorbis sound) like an image: `ScaleType`, `ImageColor3` and `ImageTransparency` work as on an [ImageLabel](#imagelabel). Inherits from [GuiObject](#guiobject). See [Video](video.md) for the properties, the supported formats and the ffmpeg command that converts other videos.
+
+```lua
+local video = Instance.new("VideoFrame")
+video.Size = UDim2.fromOffset(640, 360)
+video.Video = game:GetService("AssetService"):GetAsset("videos/intro.webm")
+video.Parent = screen
+video:Play()
 ```

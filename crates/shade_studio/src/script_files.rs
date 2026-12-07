@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crossbeam_channel::{Sender, unbounded};
+use serde::{Deserialize, Serialize};
 use shade_core::instance::{Instance, Variant};
 use shade_core::layout::{ScriptMove, execute_moves};
 use shade_core::project::Project;
@@ -11,19 +12,21 @@ use crate::state::StudioEvent;
 pub const TRASH_DIR: &str = ".shade/trash";
 const SCRIPTS_DIR: &str = "scripts";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScriptTree {
     Scene,
     Shared,
     Server,
 }
 
+#[derive(Serialize, Deserialize)]
 struct Location {
     path: PathBuf,
     trash: PathBuf,
     stop: PathBuf,
 }
 
+#[derive(Serialize, Deserialize)]
 enum Change {
     Created(Location),
     Trashed(Location),
@@ -38,6 +41,18 @@ enum FileOp {
     Layout { project: Project, moves: Vec<(ScriptMove, ScriptTree)>, done: Sender<StudioEvent> },
     Commit,
     Discard { keep: Vec<ScriptTree>, done: Option<Sender<()>> },
+    Export(Sender<JournalSnapshot>),
+    Import(JournalSnapshot),
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct JournalSnapshot(serde_json::Value);
+
+impl JournalSnapshot {
+    pub fn len(&self) -> usize {
+        self.0.as_array().map_or(0, Vec::len)
+    }
 }
 
 fn trash_file(location: &Location) -> bool {
@@ -116,6 +131,14 @@ impl FileOp {
                 }
             }
             FileOp::Commit => journal.changes.clear(),
+            FileOp::Export(reply) => {
+                let _ = reply.send(JournalSnapshot(serde_json::to_value(&journal.changes).unwrap_or_default()));
+            }
+            FileOp::Import(snapshot) => {
+                if let Ok(changes) = serde_json::from_value::<Vec<(ScriptTree, Change)>>(snapshot.0) {
+                    journal.changes.extend(changes);
+                }
+            }
             FileOp::Discard { keep, done } => {
                 let changes = std::mem::take(&mut journal.changes);
                 let (kept, undone): (Vec<_>, Vec<_>) = changes.into_iter().partition(|(tree, _)| keep.contains(tree));
@@ -229,6 +252,18 @@ impl ScriptFiles {
 
     pub fn commit(&self) {
         let _ = self.sender.send(FileOp::Commit);
+    }
+
+    pub fn export(&self) -> crossbeam_channel::Receiver<JournalSnapshot> {
+        let (reply, receiver) = crossbeam_channel::bounded(1);
+        let _ = self.sender.send(FileOp::Export(reply));
+        receiver
+    }
+
+    pub fn import(&self, snapshot: JournalSnapshot) {
+        if snapshot.len() > 0 {
+            let _ = self.sender.send(FileOp::Import(snapshot));
+        }
     }
 
     pub fn discard(&self, keep: Vec<ScriptTree>, wait: bool) {

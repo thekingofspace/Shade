@@ -1,24 +1,86 @@
 use crate::render::queries::{QueryKind, QueryRequest};
-use mlua::{Function, Lua, Table, Value};
+use mlua::{Function, IntoLua, Lua, Table, Value};
 
 use super::instance_api::to_lua_error;
 use crate::datatypes::{CFrame, Vector3};
+use crate::enums::{RAYCAST_FILTER_TYPE, RaycastFilterType, ShadeEnum};
 use crate::instance::{BasePart, ClassHandle, Instance, InstanceError, Model, TimeOfDay};
 use crate::raycast::{CastResult, FilterMode, RayFilter};
 use crate::render::ray_queries::RayBatch;
 
-fn filter_mode(value: Value) -> mlua::Result<FilterMode> {
-    let name = match &value {
-        Value::Nil => return Ok(FilterMode::Exclude),
-        Value::String(text) => text.to_str()?.to_string(),
-        Value::UserData(data) => data.borrow::<super::enum_api::LuaEnumItem>()?.0.name().to_string(),
-        other => return Err(mlua::Error::runtime(format!("FilterType must be \"Include\" or \"Exclude\", got {}", other.type_name()))),
-    };
-    match name.as_str() {
-        "Include" | "Whitelist" => Ok(FilterMode::Include),
-        "Exclude" | "Blacklist" => Ok(FilterMode::Exclude),
-        other => Err(mlua::Error::runtime(format!("Unknown FilterType {other}"))),
+pub fn filter_type(value: &Value) -> mlua::Result<RaycastFilterType> {
+    match value {
+        Value::Nil => Ok(RaycastFilterType::Exclude),
+        Value::String(text) => {
+            let name = text.to_str()?.to_string();
+            RAYCAST_FILTER_TYPE
+                .item_by_name(&name)
+                .and_then(RaycastFilterType::from_item)
+                .ok_or_else(|| mlua::Error::runtime(format!("Unknown FilterType \"{name}\": use Enum.RaycastFilterType.Exclude or Enum.RaycastFilterType.Include")))
+        }
+        Value::UserData(data) => {
+            let item = data.borrow::<super::enum_api::LuaEnumItem>().map_err(|_| mlua::Error::runtime("FilterType must be an Enum.RaycastFilterType item"))?.0;
+            RaycastFilterType::from_item(item).ok_or_else(|| mlua::Error::runtime(format!("FilterType must be an Enum.RaycastFilterType item, got {item}")))
+        }
+        other => Err(mlua::Error::runtime(format!("FilterType must be an Enum.RaycastFilterType item, got {}", other.type_name()))),
     }
+}
+
+fn filter_mode(value: Value) -> mlua::Result<FilterMode> {
+    Ok(match filter_type(&value)? {
+        RaycastFilterType::Exclude => FilterMode::Exclude,
+        RaycastFilterType::Include => FilterMode::Include,
+    })
+}
+
+const PARAMS_META: &str = "shade.filter_params_meta";
+const PARAMS_STORE: &str = "shade.filter_params_store";
+
+fn is_filter_key(key: &Value) -> bool {
+    matches!(key, Value::String(text) if *text.as_bytes() == *b"FilterType")
+}
+
+fn params_metatable(lua: &Lua) -> mlua::Result<Table> {
+    if let Ok(meta) = lua.named_registry_value::<Table>(PARAMS_META) {
+        return Ok(meta);
+    }
+    let store = lua.create_table()?;
+    let weak = lua.create_table()?;
+    weak.raw_set("__mode", "k")?;
+    store.set_metatable(Some(weak))?;
+    lua.set_named_registry_value(PARAMS_STORE, &store)?;
+    let meta = lua.create_table()?;
+    meta.raw_set(
+        "__index",
+        lua.create_function(|lua, (params, key): (Table, Value)| {
+            if !is_filter_key(&key) {
+                return Ok(Value::Nil);
+            }
+            match lua.named_registry_value::<Table>(PARAMS_STORE)?.raw_get::<Value>(params)? {
+                Value::Nil => RaycastFilterType::Exclude.to_item().into_lua(lua),
+                value => Ok(value),
+            }
+        })?,
+    )?;
+    meta.raw_set(
+        "__newindex",
+        lua.create_function(|lua, (params, key, value): (Table, Value, Value)| {
+            if !is_filter_key(&key) {
+                return params.raw_set(key, value);
+            }
+            let item = filter_type(&value)?.to_item().into_lua(lua)?;
+            lua.named_registry_value::<Table>(PARAMS_STORE)?.raw_set(params, item)
+        })?,
+    )?;
+    lua.set_named_registry_value(PARAMS_META, &meta)?;
+    Ok(meta)
+}
+
+fn filter_params(lua: &Lua) -> mlua::Result<Table> {
+    let params = lua.create_table()?;
+    params.set_metatable(Some(params_metatable(lua)?))?;
+    params.raw_set("FilterDescendantsInstances", lua.create_table()?)?;
+    Ok(params)
 }
 
 fn ray_filter(params: Option<Table>) -> mlua::Result<RayFilter> {
@@ -62,9 +124,7 @@ pub fn create_overlap_params(lua: &Lua) -> mlua::Result<Table> {
     library.set(
         "new",
         lua.create_function(|lua, ()| {
-            let params = lua.create_table()?;
-            params.set("FilterDescendantsInstances", lua.create_table()?)?;
-            params.set("FilterType", "Exclude")?;
+            let params = filter_params(lua)?;
             params.set("RespectCanCollide", false)?;
             params.set("MaxParts", 0)?;
             params.set("CollisionGroup", "Default")?;
@@ -79,9 +139,7 @@ pub fn create_raycast_params(lua: &Lua) -> mlua::Result<Table> {
     library.set(
         "new",
         lua.create_function(|lua, ()| {
-            let params = lua.create_table()?;
-            params.set("FilterDescendantsInstances", lua.create_table()?)?;
-            params.set("FilterType", "Exclude")?;
+            let params = filter_params(lua)?;
             params.set("RespectCanCollide", false)?;
             params.set("IncludeTransparent", false)?;
             Ok(params)
@@ -298,7 +356,7 @@ pub fn time_of_day_methods(lua: &Lua) -> mlua::Result<Vec<(&'static str, Functio
 }
 
 crate::luau_types!(crate::typedefs::TypeSection::Declarations, 50, r#"
-export type RaycastFilterType = "Include" | "Exclude"
+export type RaycastFilterType = EnumRaycastFilterType | "Include" | "Exclude" | "Whitelist" | "Blacklist"
 export type RaycastParams = {
     FilterDescendantsInstances: { Instance },
     FilterType: RaycastFilterType,

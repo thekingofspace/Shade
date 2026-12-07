@@ -4,7 +4,7 @@ use super::classes::{
     BASE_INSTANCE, BASE_SCRIPT, CAMERA, CameraState, DATA_MODEL, FILE_ASSET, FILE_DIRECTORY, FILE_STORAGE, FOLDER,
     FileAssetState,
     FileStorageState, GAME_MODULE_SERVICE, GAME_STORAGE, GAME_SCRIPT_SERVICE, GAME_UI, LIGHTING_SERVICE, LightingState, MODULE_SCRIPT,
-    NETWORKING_SERVICE, NetworkingState, RENDERED_STORAGE, SCRIPT, SERVER_SCRIPT_SERVICE, SERVICE_INSTANCE, SKYBOX,
+    NETWORKING_SERVICE, NetworkingState, RENDERED_STORAGE, SCRIPT, SERVER_SCRIPT, SERVER_SCRIPT_SERVICE, SERVICE_INSTANCE, SKYBOX, SPAWNABLE_SCRIPT,
     SOUND_SERVICE, ScriptServiceState, ScriptState, WORKSPACE, WorkspaceState,
     clamp_field_of_view, normalize_source_path,
 };
@@ -114,6 +114,8 @@ class_handle!(Camera: Instance => CAMERA);
 class_handle!(BaseScript: Instance => BASE_SCRIPT);
 class_handle!(Script: BaseScript => SCRIPT);
 class_handle!(ModuleScript: BaseScript => MODULE_SCRIPT);
+class_handle!(ServerScript: BaseScript => SERVER_SCRIPT);
+class_handle!(SpawnableScript: BaseScript => SPAWNABLE_SCRIPT);
 class_handle!(FileAsset: Instance => FILE_ASSET);
 class_handle!(FileDirectory: Instance => FILE_DIRECTORY);
 
@@ -122,6 +124,8 @@ creatable!(Skybox => SKYBOX);
 creatable!(Camera => CAMERA);
 creatable!(Script => SCRIPT);
 creatable!(ModuleScript => MODULE_SCRIPT);
+creatable!(ServerScript => SERVER_SCRIPT);
+creatable!(SpawnableScript => SPAWNABLE_SCRIPT);
 
 impl DataModel {
     pub fn new(vfs: Option<Vfs>) -> Self {
@@ -365,6 +369,35 @@ impl Script {
 
     pub fn set_enabled(&self, enabled: bool) {
         self.update(|state| state.enabled = enabled);
+    }
+}
+
+impl ServerScript {
+    pub fn enabled(&self) -> bool {
+        self.read(|state| state.enabled)
+    }
+
+    pub fn set_enabled(&self, enabled: bool) {
+        self.update(|state| state.enabled = enabled);
+    }
+}
+
+impl SpawnableScript {
+    pub fn enabled(&self) -> bool {
+        self.read(|state| state.enabled)
+    }
+
+    pub fn set_enabled(&self, enabled: bool) {
+        self.update(|state| state.enabled = enabled);
+    }
+
+    pub fn spawn_signal_name(&self) -> String {
+        self.read(|state| state.spawn_signal_name.clone())
+    }
+
+    pub fn set_spawn_signal_name(&self, name: impl Into<String>) {
+        let name = name.into();
+        self.update(|state| state.spawn_signal_name = name);
     }
 }
 

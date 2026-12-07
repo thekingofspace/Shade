@@ -21,6 +21,7 @@ pub enum ElementKind {
     Canvas,
     Viewport,
     Medium,
+    Video,
 }
 
 impl ElementKind {
@@ -33,6 +34,7 @@ impl ElementKind {
             "CanvasGroup" => Self::Canvas,
             "ViewportFrame" => Self::Viewport,
             "EffectMedium2D" => Self::Medium,
+            "VideoFrame" => Self::Video,
             _ => return None,
         })
     }
@@ -271,6 +273,48 @@ fn sort_children(children: &mut [&Child], order: SortOrder) {
         SortOrder::Name => children.sort_by(|a, b| a.instance.name().cmp(&b.instance.name()).then(a.order.cmp(&b.order))),
         SortOrder::Custom => children.sort_by_key(|child| child.order),
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EditBasis {
+    pub area: Vec2,
+    pub size_basis: Vec2,
+    pub parent_scale: f32,
+    pub own_scale: f32,
+}
+
+fn modifier_scale(instance: &Instance) -> f32 {
+    gather(instance).scale.map(|scale| scale.scale.max(0.0)).unwrap_or(1.0)
+}
+
+pub fn edit_basis(instance: &Instance) -> EditBasis {
+    let parent = instance.parent();
+    let mut parent_scale = 1.0;
+    let mut cursor = parent.clone();
+    while let Some(node) = cursor {
+        let layer = node.with_state(|_: &LayerState| ()).is_some();
+        if !layer && ElementKind::of(node.class_name()).is_none() {
+            break;
+        }
+        parent_scale *= modifier_scale(&node);
+        if layer {
+            break;
+        }
+        cursor = node.parent();
+    }
+    let area = parent
+        .as_ref()
+        .and_then(|parent| {
+            let rect = crate::instance::gui::computed_rect(parent)?;
+            Some(padding_rect(&gather(parent), Vec2::new(rect.size.x, rect.size.y), parent_scale).1)
+        })
+        .unwrap_or(Vec2::ONE);
+    let size_basis = match instance.with_state(|state: &GuiObjectState| state.size_constraint).unwrap_or(SizeConstraint::RelativeXY) {
+        SizeConstraint::RelativeXY => area,
+        SizeConstraint::RelativeXX => Vec2::splat(area.x),
+        SizeConstraint::RelativeYY => Vec2::splat(area.y),
+    };
+    EditBasis { area, size_basis, parent_scale, own_scale: modifier_scale(instance) }
 }
 
 fn own_scale(child: &Child) -> f32 {

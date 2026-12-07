@@ -90,11 +90,32 @@ pub struct FileStorageState {
     pub path: String,
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ScriptServiceState {
     pub allow_load_string: bool,
     pub default_path: String,
     pub defer_window: bool,
+    pub max_threads: u32,
+    pub max_spawnables: u32,
+    pub thread_timeout: f64,
+}
+
+pub const DEFAULT_MAX_THREADS: u32 = 64;
+pub const DEFAULT_MAX_SPAWNABLES: u32 = 32;
+pub const HARD_MAX_THREADS: u32 = 512;
+pub const DEFAULT_THREAD_TIMEOUT: f64 = 10.0;
+
+impl Default for ScriptServiceState {
+    fn default() -> Self {
+        Self {
+            allow_load_string: false,
+            default_path: String::new(),
+            defer_window: false,
+            max_threads: DEFAULT_MAX_THREADS,
+            max_spawnables: DEFAULT_MAX_SPAWNABLES,
+            thread_timeout: DEFAULT_THREAD_TIMEOUT,
+        }
+    }
 }
 
 impl TrackedState for ScriptServiceState {
@@ -108,6 +129,15 @@ impl TrackedState for ScriptServiceState {
         }
         if before.defer_window != after.defer_window {
             changed.push("DeferWindow");
+        }
+        if before.max_threads != after.max_threads {
+            changed.push("MaxThreads");
+        }
+        if before.max_spawnables != after.max_spawnables {
+            changed.push("MaxSpawnables");
+        }
+        if before.thread_timeout != after.thread_timeout {
+            changed.push("ThreadTimeout");
         }
         changed
     }
@@ -168,6 +198,7 @@ pub struct ScriptState {
     pub yield_for_instance: bool,
     pub expose_instances: String,
     pub container: WeakInstance,
+    pub spawn_signal_name: String,
 }
 
 impl Default for ScriptState {
@@ -178,6 +209,7 @@ impl Default for ScriptState {
             yield_for_instance: false,
             expose_instances: String::new(),
             container: WeakInstance::new(),
+            spawn_signal_name: String::new(),
         }
     }
 }
@@ -196,6 +228,9 @@ impl TrackedState for ScriptState {
         }
         if before.expose_instances != after.expose_instances {
             changed.push("ExposeInstances");
+        }
+        if before.spawn_signal_name != after.spawn_signal_name {
+            changed.push("SpawnSignalName");
         }
         changed
     }
@@ -525,7 +560,7 @@ pub static MESSAGING_SERVICE: ClassDescriptor = ClassDescriptor {
     name: "MessagingService",
     superclass: Some(&SERVICE_INSTANCE),
     is_abstract: false,
-    meta: meta("✉").hidden(),
+    meta: meta("✉").scope(ServiceScope::Both).hidden(),
     properties: &[],
     new_state: no_state,
 };
@@ -566,7 +601,47 @@ pub static SERVER_SCRIPT_SERVICE: ClassDescriptor = ClassDescriptor {
     superclass: Some(&SERVICE_INSTANCE),
     is_abstract: false,
     meta: meta("🛡").scope(ServiceScope::Server),
-    properties: &[ALLOW_LOAD_STRING, DEFAULT_PATH],
+    properties: &[
+        ALLOW_LOAD_STRING,
+        DEFAULT_PATH,
+        PropertyDescriptor {
+            name: "MaxThreads",
+            kind: PropertyKind::Number,
+            category: "Threads",
+            read_only: false,
+            serialized: true,
+            get: |instance| Variant::Number(read(instance, |state: &ScriptServiceState| state.max_threads) as f64),
+            set: Some(|instance, value| {
+                let count = value.number_value()?.round().clamp(0.0, HARD_MAX_THREADS as f64) as u32;
+                write(instance, |state: &mut ScriptServiceState| state.max_threads = count)
+            }),
+        },
+        PropertyDescriptor {
+            name: "MaxSpawnables",
+            kind: PropertyKind::Number,
+            category: "Threads",
+            read_only: false,
+            serialized: true,
+            get: |instance| Variant::Number(read(instance, |state: &ScriptServiceState| state.max_spawnables) as f64),
+            set: Some(|instance, value| {
+                let count = value.number_value()?.round().clamp(0.0, HARD_MAX_THREADS as f64) as u32;
+                write(instance, |state: &mut ScriptServiceState| state.max_spawnables = count)
+            }),
+        },
+        PropertyDescriptor {
+            name: "ThreadTimeout",
+            kind: PropertyKind::Number,
+            category: "Threads",
+            read_only: false,
+            serialized: true,
+            get: |instance| Variant::Number(read(instance, |state: &ScriptServiceState| state.thread_timeout)),
+            set: Some(|instance, value| {
+                let seconds = value.number_value()?;
+                let seconds = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
+                write(instance, |state: &mut ScriptServiceState| state.thread_timeout = seconds)
+            }),
+        },
+    ],
     new_state: || Box::new(ScriptServiceState::default()),
 };
 
@@ -618,6 +693,7 @@ pub struct RunServiceState {
     pub window_position: crate::datatypes::Vector2,
     pub resizable: bool,
     pub frame_rate: f32,
+    pub graphics_quality: crate::enums::GraphicsQuality,
 }
 
 impl Default for RunServiceState {
@@ -634,6 +710,7 @@ impl Default for RunServiceState {
             window_position: crate::datatypes::Vector2::new(-1.0, -1.0),
             resizable: true,
             frame_rate: 0.0,
+            graphics_quality: crate::enums::GraphicsQuality::Automatic,
         }
     }
 }
@@ -649,6 +726,7 @@ super::props::tracked_fields!(RunServiceState {
     window_size => "WindowSize",
     window_position => "WindowPosition",
     resizable => "Resizable",
+    graphics_quality => "GraphicsQuality",
 });
 
 macro_rules! runtime_property {
@@ -665,6 +743,14 @@ pub static RUN_SERVICE: ClassDescriptor = ClassDescriptor {
     properties: &[
         runtime_property!(super::props::number_property!(RunServiceState, "MaxFrameRate", "Performance", max_frame_rate, 0.0, 1000.0)),
         runtime_property!(super::props::bool_property!(RunServiceState, "VSync", "Performance", vsync)),
+        runtime_property!(super::props::enum_property!(
+            RunServiceState,
+            "GraphicsQuality",
+            "Performance",
+            graphics_quality,
+            crate::enums::GraphicsQuality,
+            crate::enums::GRAPHICS_QUALITY
+        )),
         runtime_property!(super::props::enum_property!(
             RunServiceState,
             "AntiAliasing",
@@ -727,19 +813,30 @@ pub static RUN_SERVICE: ClassDescriptor = ClassDescriptor {
 pub struct InputServiceState {
     pub mouse_behavior: crate::enums::MouseBehavior,
     pub mouse_icon_enabled: bool,
+    pub mouse_cursor: crate::enums::CursorType,
+    pub mouse_icon: String,
     pub mouse_delta_sensitivity: f32,
     pub process_when_unfocused: bool,
 }
 
 impl Default for InputServiceState {
     fn default() -> Self {
-        Self { mouse_behavior: crate::enums::MouseBehavior::Default, mouse_icon_enabled: true, mouse_delta_sensitivity: 1.0, process_when_unfocused: true }
+        Self {
+            mouse_behavior: crate::enums::MouseBehavior::Default,
+            mouse_icon_enabled: true,
+            mouse_cursor: crate::enums::CursorType::Default,
+            mouse_icon: String::new(),
+            mouse_delta_sensitivity: 1.0,
+            process_when_unfocused: true,
+        }
     }
 }
 
 super::props::tracked_fields!(InputServiceState {
     mouse_behavior => "MouseBehavior",
     mouse_icon_enabled => "MouseIconEnabled",
+    mouse_cursor => "MouseCursor",
+    mouse_icon => "MouseIcon",
     mouse_delta_sensitivity => "MouseDeltaSensitivity",
     process_when_unfocused => "ProcessInputWhenUnfocused",
 });
@@ -756,6 +853,11 @@ pub static USER_INPUT_SERVICE: ClassDescriptor = ClassDescriptor {
             ..super::props::enum_property!(InputServiceState, "MouseBehavior", "Mouse", mouse_behavior, crate::enums::MouseBehavior, crate::enums::MOUSE_BEHAVIOR)
         },
         PropertyDescriptor { serialized: false, ..super::props::bool_property!(InputServiceState, "MouseIconEnabled", "Mouse", mouse_icon_enabled) },
+        PropertyDescriptor {
+            serialized: false,
+            ..super::props::enum_property!(InputServiceState, "MouseCursor", "Mouse", mouse_cursor, crate::enums::CursorType, crate::enums::CURSOR_TYPE)
+        },
+        PropertyDescriptor { serialized: false, ..super::props::asset_property!(InputServiceState, "MouseIcon", "Mouse", mouse_icon, Image) },
         PropertyDescriptor {
             serialized: false,
             ..super::props::number_property!(InputServiceState, "MouseDeltaSensitivity", "Mouse", mouse_delta_sensitivity, 0.0, 10.0)
@@ -825,6 +927,30 @@ pub static BUILD_SERVICE: ClassDescriptor = ClassDescriptor {
     meta: meta("🔌").scope(ServiceScope::Server).hidden(),
     properties: &[],
     new_state: no_state,
+};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HttpServiceState {
+    pub http_enabled: bool,
+}
+
+impl Default for HttpServiceState {
+    fn default() -> Self {
+        Self { http_enabled: true }
+    }
+}
+
+super::props::tracked_fields!(HttpServiceState {
+    http_enabled => "HttpEnabled",
+});
+
+pub static HTTP_SERVICE: ClassDescriptor = ClassDescriptor {
+    name: "HttpService",
+    superclass: Some(&SERVICE_INSTANCE),
+    is_abstract: false,
+    meta: meta("🌐").scope(ServiceScope::Both).hidden(),
+    properties: &[super::props::bool_property!(HttpServiceState, "HttpEnabled", "Security", http_enabled)],
+    new_state: || Box::new(HttpServiceState::default()),
 };
 
 pub static COLLECTION_SERVICE: ClassDescriptor = ClassDescriptor {
@@ -936,6 +1062,15 @@ pub static NETWORKING_SERVICE: ClassDescriptor = ClassDescriptor {
         },
     ],
     new_state: || Box::new(NetworkingState::default()),
+};
+
+pub static CONNECTION_SERVICE: ClassDescriptor = ClassDescriptor {
+    name: "ConnectionService",
+    superclass: Some(&SERVICE_INSTANCE),
+    is_abstract: false,
+    meta: meta("🔌").scope(ServiceScope::Both).hidden(),
+    properties: &[],
+    new_state: no_state,
 };
 
 pub static FOLDER: ClassDescriptor = ClassDescriptor {
@@ -1057,25 +1192,63 @@ pub fn normalize_source_path(path: &str) -> String {
     path.replace('\\', "/")
 }
 
+const SCRIPT_ENABLED: PropertyDescriptor = PropertyDescriptor {
+    name: "Enabled",
+    kind: PropertyKind::Bool,
+    category: "Behavior",
+    read_only: false,
+    serialized: true,
+    get: |instance| Variant::Bool(read(instance, |state: &ScriptState| state.enabled)),
+    set: Some(|instance, value| {
+        let enabled = value.bool_value()?;
+        write(instance, |state: &mut ScriptState| state.enabled = enabled)
+    }),
+};
+
 pub static SCRIPT: ClassDescriptor = ClassDescriptor {
     name: "Script",
     superclass: Some(&BASE_SCRIPT),
     is_abstract: false,
     meta: meta("📜").creatable("Scripting"),
-    properties: &[PropertyDescriptor {
-        name: "Enabled",
-        kind: PropertyKind::Bool,
-        category: "Behavior",
-        read_only: false,
-        serialized: true,
-        get: |instance| Variant::Bool(read(instance, |state: &ScriptState| state.enabled)),
-        set: Some(|instance, value| {
-            let enabled = value.bool_value()?;
-            write(instance, |state: &mut ScriptState| state.enabled = enabled)
-        }),
-    }],
+    properties: &[SCRIPT_ENABLED],
     new_state: || Box::new(ScriptState::default()),
 };
+
+pub static SERVER_SCRIPT: ClassDescriptor = ClassDescriptor {
+    name: "ServerScript",
+    superclass: Some(&BASE_SCRIPT),
+    is_abstract: false,
+    meta: meta("🧵").creatable("Scripting"),
+    properties: &[SCRIPT_ENABLED],
+    new_state: || Box::new(ScriptState::default()),
+};
+
+pub static SPAWNABLE_SCRIPT: ClassDescriptor = ClassDescriptor {
+    name: "SpawnableScript",
+    superclass: Some(&BASE_SCRIPT),
+    is_abstract: false,
+    meta: meta("🪺").creatable("Scripting"),
+    properties: &[
+        SCRIPT_ENABLED,
+        PropertyDescriptor {
+            name: "SpawnSignalName",
+            kind: PropertyKind::String,
+            category: "Behavior",
+            read_only: false,
+            serialized: true,
+            get: |instance| Variant::String(read(instance, |state: &ScriptState| state.spawn_signal_name.clone())),
+            set: Some(|instance, value| {
+                let name = value.string_value()?;
+                write(instance, |state: &mut ScriptState| state.spawn_signal_name = name)
+            }),
+        },
+    ],
+    new_state: || Box::new(ScriptState::default()),
+};
+
+pub fn is_server_only_script(instance: &super::Instance) -> bool {
+    matches!(instance.class_name(), "ServerScript" | "SpawnableScript")
+}
 
 pub static BEHAVIOUR_SCRIPT: ClassDescriptor = ClassDescriptor {
     name: "BehaviourScript",
@@ -1115,7 +1288,7 @@ pub static FILE_ASSET: ClassDescriptor = ClassDescriptor {
     new_state: || Box::new(FileAssetState::default()),
 };
 
-pub static CORE_CLASSES: [&ClassDescriptor; 44] = [
+pub static CORE_CLASSES: [&ClassDescriptor; 48] = [
     &BASE_INSTANCE,
     &SERVICE_INSTANCE,
     &DATA_MODEL,
@@ -1133,11 +1306,13 @@ pub static CORE_CLASSES: [&ClassDescriptor; 44] = [
     &SOUND_SERVICE,
     &SERVER_SCRIPT_SERVICE,
     &NETWORKING_SERVICE,
+    &CONNECTION_SERVICE,
     &ENVIRONMENT_SERVICE,
     &ASSET_SERVICE,
     &RUN_SERVICE,
     &MEMORY_SERVICE,
     &DEBRIS_SERVICE,
+    &HTTP_SERVICE,
     &COLLECTION_SERVICE,
     &BUILD_SERVICE,
     &SCENE_SERVICE,
@@ -1159,6 +1334,8 @@ pub static CORE_CLASSES: [&ClassDescriptor; 44] = [
     &SCRIPT,
     &MODULE_SCRIPT,
     &BEHAVIOUR_SCRIPT,
+    &SERVER_SCRIPT,
+    &SPAWNABLE_SCRIPT,
     &FILE_ASSET,
 ];
 
@@ -1166,6 +1343,7 @@ pub fn all_classes() -> Vec<&'static ClassDescriptor> {
     CORE_CLASSES
         .iter()
         .chain(super::lighting::LIGHTING_CLASSES.iter())
+        .chain(super::sky::SKY_CLASSES.iter())
         .chain(super::animation::ANIMATION_CLASSES.iter())
         .chain(super::texture::TEXTURE_CLASSES.iter())
         .chain(super::shadable::SHADABLE_CLASSES.iter())
@@ -1175,10 +1353,14 @@ pub fn all_classes() -> Vec<&'static ClassDescriptor> {
         .chain(super::detector::DETECTOR_CLASSES.iter())
         .chain(super::plugin::PLUGIN_CLASSES.iter())
         .chain(super::medium::MEDIUM_CLASSES.iter())
+        .chain(super::light_effects::LIGHT_EFFECT_CLASSES.iter())
         .chain(super::voxel::VOXEL_CLASSES.iter())
         .chain(super::physics_object::PHYSICS_OBJECT_CLASSES.iter())
         .chain(super::editable::EDITABLE_CLASSES.iter())
         .chain(super::nanite::NANITE_CLASSES.iter())
+        .chain(super::overlap::OVERLAP_CLASSES.iter())
+        .chain(super::trail::TRAIL_CLASSES.iter())
+        .chain(super::post_volume::POST_VOLUME_CLASSES.iter())
         .copied()
         .collect()
 }

@@ -217,6 +217,10 @@ if hit:IsA("BasePart") then
 end
 ```
 
+### Implements
+
+Returns `true` if the instance's class, or a class it inherits from, implements the Shade Script trait `traitName`. See [Shade Script](../../shade-script.md).
+
 ### IsAncestorOf
 
 Returns `true` if `descendant` is somewhere inside this instance.

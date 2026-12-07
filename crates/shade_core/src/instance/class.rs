@@ -237,6 +237,31 @@ pub fn set_custom_classes(custom: Vec<&'static ClassDescriptor>) -> Result<(), s
     Ok(())
 }
 
+type LiveSets = Option<(Arc<ClassRegistry>, std::collections::HashMap<&'static str, Vec<&'static ClassDescriptor>>)>;
+
+static LIVE_SETS: parking_lot::Mutex<LiveSets> = parking_lot::Mutex::new(None);
+
+pub fn live_count(class_name: &'static str) -> usize {
+    let registry = class_registry();
+    let mut sets = LIVE_SETS.lock();
+    if sets.as_ref().is_none_or(|(current, _)| !Arc::ptr_eq(current, &registry)) {
+        *sets = Some((registry.clone(), std::collections::HashMap::new()));
+    }
+    let Some((_, classes)) = sets.as_mut() else {
+        return 0;
+    };
+    classes
+        .entry(class_name)
+        .or_insert_with(|| registry.all().iter().copied().filter(|class| class.is_a(class_name)).collect())
+        .iter()
+        .map(|class| class.meta.live())
+        .sum()
+}
+
+pub fn any_live(class_names: &[&'static str]) -> bool {
+    class_names.iter().any(|name| live_count(name) > 0)
+}
+
 pub fn is_builtin_class(name: &str) -> bool {
     REGISTRY.read().base.iter().any(|class| class.name == name)
 }

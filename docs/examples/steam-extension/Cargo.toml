@@ -6,3 +6,9 @@ edition = "2024"
 [dependencies]
 shade_core = { path = "../../../crates/shade_core" }
 steamworks = "0.13.1"
+
+[package.metadata.shade]
+runtime = [
+    { package = "steamworks-sys", path = "lib/steam/redistributable_bin/linux64/libsteam_api.so", platform = "linux" },
+    { package = "steamworks-sys", path = "lib/steam/redistributable_bin/win64/steam_api64.dll", platform = "windows" },
+]

@@ -319,6 +319,7 @@ pub fn process_scene_switches(
             runtime.0 = launch_runtime(&game, &project, &output, &director, Some(network.connection.clone()));
             crate::extension::notify_scene_started(&scene, &game);
             active.0 = Some(game);
+            crate::render::view_gate::hold();
             director.set_transition_gui(None);
             crate::memory::release_soon();
         }

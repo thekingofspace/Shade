@@ -132,3 +132,7 @@ All seven files are attached and the sizes look right (the Windows zip and the
 Linux archive are each tens of megabytes, the installers a few megabytes). Then
 check that the updater sees it: `shade-installer-linux-x64 --check` prints the
 new version as the latest release.
+
+## 8. Announce it
+
+Once the release is public (not a draft), post its changelog and any deprecations to Discord with the `announce` skill (`.claude/skills/announce/SKILL.md`): the changelog goes to the changelog webhook, and every entry in `.claude/skills/announce/pending-deprecations.md` (plus anything else this release deprecates) goes to the deprecations webhook. Dry-run first, then post, then move the posted deprecations to `posted-deprecations.md` with the version.

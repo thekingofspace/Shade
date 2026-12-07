@@ -232,6 +232,14 @@ pub struct GuiObjectState {
     pub medium_steps: i32,
     pub medium_depth: f32,
     pub unit_size: f32,
+    pub video: String,
+    pub video_playing: bool,
+    pub video_looped: bool,
+    pub video_volume: f32,
+    pub video_speed: f32,
+    pub video_time: f32,
+    pub video_length: f32,
+    pub video_resolution: Vector2,
     pub parameters: crate::shading::parameters::ShaderParameters,
     pub textures: crate::shading::parameters::ShaderTextures,
     pub computed: ComputedRect,
@@ -312,6 +320,14 @@ impl Default for GuiObjectState {
             medium_steps: 32,
             medium_depth: 0.0,
             unit_size: 20.0,
+            video: String::new(),
+            video_playing: false,
+            video_looped: false,
+            video_volume: 1.0,
+            video_speed: 1.0,
+            video_time: 0.0,
+            video_length: 0.0,
+            video_resolution: Vector2::ZERO,
             parameters: Default::default(),
             textures: Default::default(),
             computed: ComputedRect::default(),
@@ -392,6 +408,13 @@ gui_tracked!(GuiObjectState {
     medium_steps => "Steps",
     medium_depth => "Depth",
     unit_size => "UnitSize",
+    video => "Video",
+    video_playing => "Playing",
+    video_looped => "Looped",
+    video_volume => "Volume",
+    video_speed => "PlaybackSpeed",
+    video_length => "TimeLength",
+    video_resolution => "Resolution",
 });
 
 #[derive(Clone, Debug, PartialEq)]
@@ -644,6 +667,7 @@ pub struct UISinkState {
     pub sink_input: bool,
     pub hide_mouse_on_focus: bool,
     pub release_on_escape: bool,
+    pub hover_cursor: crate::enums::CursorType,
     pub hovered: bool,
     pub pressed: bool,
     pub focused: bool,
@@ -657,6 +681,7 @@ impl Default for UISinkState {
             sink_input: true,
             hide_mouse_on_focus: true,
             release_on_escape: true,
+            hover_cursor: crate::enums::CursorType::Default,
             hovered: false,
             pressed: false,
             focused: false,
@@ -670,6 +695,7 @@ tracked_fields!(UISinkState {
     sink_input => "SinkInput",
     hide_mouse_on_focus => "HideMouseOnFocus",
     release_on_escape => "ReleaseFocusOnEscape",
+    hover_cursor => "HoverCursor",
     hovered => "Hovered",
     pressed => "Pressed",
     focused => "HasFocus",
@@ -962,6 +988,49 @@ pub static EFFECT_MEDIUM_2D: ClassDescriptor = ClassDescriptor {
     },
 };
 
+pub static VIDEO_FRAME: ClassDescriptor = ClassDescriptor {
+    name: "VideoFrame",
+    superclass: Some(&GUI_OBJECT),
+    is_abstract: false,
+    meta: ClassMeta::new("🎞").creatable(GUI_CATEGORY),
+    properties: &[
+        asset_property!(GuiObjectState, "Video", "Video", video, Video),
+        bool_property!(GuiObjectState, "Playing", "Video", video_playing),
+        bool_property!(GuiObjectState, "Looped", "Video", video_looped),
+        number_property!(GuiObjectState, "Volume", "Video", video_volume, 0.0, 10.0),
+        number_property!(GuiObjectState, "PlaybackSpeed", "Video", video_speed, 0.1, 4.0),
+        PropertyDescriptor {
+            name: "TimePosition",
+            kind: PropertyKind::Number,
+            category: "Video",
+            read_only: false,
+            serialized: false,
+            get: |instance| Variant::Number(read(instance, |state: &GuiObjectState| state.video_time) as f64),
+            set: Some(|instance, value| {
+                let time = value.number_value()?;
+                let time = if time.is_finite() { time.max(0.0) as f32 } else { 0.0 };
+                crate::video::seek(instance, time);
+                super::classes::write(instance, |state: &mut GuiObjectState| state.video_time = time)
+            }),
+        },
+        readonly_property!(GuiObjectState, "TimeLength", "Video", Number, |state| Variant::Number(state.video_length as f64)),
+        readonly_property!(GuiObjectState, "Resolution", "Video", Vector2, |state| Variant::Vector2(state.video_resolution)),
+        readonly_property!(GuiObjectState, "IsLoaded", "Video", Bool, |state| Variant::Bool(state.is_loaded)),
+        color_property!(GuiObjectState, "ImageColor3", "Image", image_color),
+        number_property!(GuiObjectState, "ImageTransparency", "Image", image_transparency, 0.0, 1.0),
+        enum_property!(GuiObjectState, "ResampleMode", "Image", resample_mode, ResamplerMode, RESAMPLER_MODE),
+        enum_property!(GuiObjectState, "ScaleType", "Image", scale_type, ScaleType, SCALE_TYPE),
+    ],
+    new_state: || {
+        Box::new(GuiObjectState {
+            background_color: Color3::BLACK,
+            size: UDim2::from_offset(320.0, 180.0),
+            scale_type: ScaleType::Fit,
+            ..GuiObjectState::default()
+        })
+    },
+};
+
 pub static UI_COMPONENT: ClassDescriptor = ClassDescriptor {
     name: "UIComponent",
     superclass: Some(&BASE_INSTANCE),
@@ -1135,6 +1204,7 @@ pub static UI_SINK: ClassDescriptor = ClassDescriptor {
         bool_property!(UISinkState, "SinkInput", "Behavior", sink_input),
         bool_property!(UISinkState, "HideMouseOnFocus", "Behavior", hide_mouse_on_focus),
         bool_property!(UISinkState, "ReleaseFocusOnEscape", "Behavior", release_on_escape),
+        super::props::enum_property!(UISinkState, "HoverCursor", "Behavior", hover_cursor, crate::enums::CursorType, crate::enums::CURSOR_TYPE),
         readonly_property!(UISinkState, "Hovered", "State", Bool, |state| Variant::Bool(state.hovered)),
         readonly_property!(UISinkState, "Pressed", "State", Bool, |state| Variant::Bool(state.pressed)),
         readonly_property!(UISinkState, "HasFocus", "State", Bool, |state| Variant::Bool(state.focused)),
@@ -1173,7 +1243,7 @@ pub fn read_gui<R>(instance: &Instance, reader: impl FnOnce(&GuiObjectState) -> 
     read(instance, reader)
 }
 
-pub static GUI_CLASSES: [&ClassDescriptor; 26] = [
+pub static GUI_CLASSES: [&ClassDescriptor; 27] = [
     &GUI_BASE_2D,
     &LAYER_COLLECTOR,
     &SCREEN_GUI,
@@ -1187,6 +1257,7 @@ pub static GUI_CLASSES: [&ClassDescriptor; 26] = [
     &CANVAS_GROUP,
     &VIEWPORT_FRAME,
     &EFFECT_MEDIUM_2D,
+    &VIDEO_FRAME,
     &UI_COMPONENT,
     &UI_STROKE,
     &UI_CORNER,

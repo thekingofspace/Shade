@@ -21,8 +21,19 @@ Also has everything from [BaseInstance](BaseInstance.md): the properties, method
 | Enabled | `boolean` | `true` | A disabled detector ignores the mouse. |
 | MaxActivationDistance | `number` | `32` | Largest distance in studs from the camera to the hit point (0 to 1000000). |
 | SinkInput | `boolean` | `true` | When `true`, clicks on the detector are not passed on to [UserInputService](UserInputService.md) and other listeners. |
+| HoverCursor | [Enum.CursorType](../enums.md#cursortype) | `Enum.CursorType.Default` | The mouse cursor while the mouse is over the detector or drags it, as an [Enum.CursorType](../enums.md#cursortype) item such as `Pointer` or `Grab`. `Default` leaves the cursor alone. A hovered [UISink](UISink.md)'s `HoverCursor` wins over it; it wins over `UserInputService.MouseCursor` and `MouseIcon`. [More](#hovercursor) |
 | Hovered | `boolean` | `false` | Whether the mouse is over the detector. *Read only.* *Not saved.* |
 | Dragging | `boolean` | `false` | Whether a drag is in progress. *Read only.* *Not saved.* |
+
+### HoverCursor
+
+The mouse cursor while the mouse is over the detector or drags it, as an [Enum.CursorType](../enums.md#cursortype) item such as `Pointer` or `Grab`. `Default` leaves the cursor alone. A hovered [UISink](UISink.md)'s `HoverCursor` wins over it; it wins over `UserInputService.MouseCursor` and `MouseIcon`.
+
+```lua
+local detector = Instance.new("InputSinkDetector")
+detector.HoverCursor = Enum.CursorType.Grab
+detector.Parent = workspace.Lever
+```
 
 ## Events
 

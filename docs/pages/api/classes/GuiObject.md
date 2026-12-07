@@ -3,10 +3,10 @@
 The abstract base of every visible GUI object.
 
 - **Inherits:** [BaseInstance](BaseInstance.md) › [GuiBase2d](GuiBase2d.md) › **GuiObject**
-- **Inherited by:** [CanvasGroup](CanvasGroup.md), [EffectMedium2D](EffectMedium2D.md), [Frame](Frame.md), [ImageLabel](ImageLabel.md), [ScrollingFrame](ScrollingFrame.md), [TextLabel](TextLabel.md), [ViewportFrame](ViewportFrame.md)
+- **Inherited by:** [CanvasGroup](CanvasGroup.md), [EffectMedium2D](EffectMedium2D.md), [Frame](Frame.md), [ImageLabel](ImageLabel.md), [ScrollingFrame](ScrollingFrame.md), [TextLabel](TextLabel.md), [VideoFrame](VideoFrame.md), [ViewportFrame](ViewportFrame.md)
 - **Abstract:** it can't be created. It describes what the classes that inherit it share.
 
-Frame, TextLabel, ImageLabel, ScrollingFrame, CanvasGroup and ViewportFrame all share these properties.
+Frame, TextLabel, ImageLabel, ScrollingFrame, CanvasGroup, ViewportFrame and VideoFrame all share these properties.
 
 Children of a GuiObject are laid out inside the area left after its [UIPadding](UIPadding.md). A [Shadable](Shadable.md) child draws its shader over the object, with the object's rounded corners.
 
@@ -21,7 +21,7 @@ Also has everything from [GuiBase2d](GuiBase2d.md): the properties, methods and 
 | Active | `boolean` | Varies by class | Stored for compatibility. The engine does not use it. Use a [UISink](UISink.md) to make an object interactive. |
 | AnchorPoint | [Vector2](../datatypes.md#vector2) | `Vector2.new(0, 0)` | The point of the object placed at `Position`, as a fraction of its size. `(0.5, 0.5)` is the center. |
 | AutomaticSize | [Enum.AutomaticSize](../enums.md#automaticsize) | `Enum.AutomaticSize.None` | Grow on `X`, `Y` or `XY` to fit the content. A TextLabel grows to fit its text; other objects grow to fit their visible children and padding. `Size` is the minimum. |
-| BackgroundColor3 | [Color3](../datatypes.md#color3) | `Color3.fromRGB(255, 255, 255)` | Background color. |
+| BackgroundColor3 | [Color3](../datatypes.md#color3) | Varies by class | Background color. |
 | BackgroundTransparency | `number` | Varies by class | 0 is opaque, 1 is invisible (0 to 1). |
 | BorderColor3 | [Color3](../datatypes.md#color3) | `Color3.fromRGB(27, 42, 53)` | Border color. The border uses `BackgroundTransparency`. |
 | BorderMode | [Enum.BorderMode](../enums.md#bordermode) | `Enum.BorderMode.Outline` | Where the border sits: `Outline` outside the edge, `Middle` centered on it, `Inset` inside. |

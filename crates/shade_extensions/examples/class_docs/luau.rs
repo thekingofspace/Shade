@@ -72,6 +72,7 @@ pub fn class_members(class: &'static str) -> Vec<Member> {
 }
 
 pub fn parse_line(line: &str) -> Option<Member> {
+    let line = line.strip_prefix("@deprecated ").unwrap_or(line);
     if let Some(rest) = line.strip_prefix("function ") {
         return parse_method(rest).map(Member::Method);
     }

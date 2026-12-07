@@ -198,6 +198,9 @@ fn plan_for(class: &str, has_children: bool, properties: &rbx_dom_weak::Instance
         }),
         "ImageLabel" if has_asset(&["Image", "ImageContent"]) => noted("ImageLabel", NoteKind::Emptied, String::from("the image is empty: Roblox images can't be downloaded")),
         "Sound" if has_asset(&["SoundId", "AudioContent"]) => noted("Sound", NoteKind::Emptied, String::from("the sound is empty: Roblox audio can't be downloaded")),
+        "VideoFrame" if has_asset(&["Video", "VideoContent"]) => noted("VideoFrame", NoteKind::Emptied, String::from("the video is empty: Roblox videos can't be downloaded")),
+        "VideoFrame" => plan("VideoFrame"),
+        "Trail" if has_asset(&["Texture"]) => noted("Trail", NoteKind::Emptied, String::from("the texture is empty: Roblox images can't be downloaded")),
         "WeldConstraint" => noted("Weld", NoteKind::Replaced, String::from("WeldConstraint became a Weld")),
         "Motor6D" | "ManualWeld" | "Snap" | "Glue" => noted("Weld", NoteKind::Replaced, format!("{class} became a Weld")),
         "ClickDetector" => noted("InputSinkDetector", NoteKind::Replaced, String::from("ClickDetector became an InputSinkDetector")),
@@ -205,7 +208,7 @@ fn plan_for(class: &str, has_children: bool, properties: &rbx_dom_weak::Instance
         name if VALUE_CLASSES.contains(&name) => noted("Folder", NoteKind::Replaced, format!("{name} became a Folder with a Value attribute")),
         "Part" | "Model" | "Folder" | "ScreenGui" | "BillboardGui" | "SurfaceGui" | "Frame" | "TextLabel" | "ImageLabel" | "ScrollingFrame" | "CanvasGroup" | "ViewportFrame" | "UIStroke"
         | "UICorner" | "UIGradient" | "UIPadding" | "UIListLayout" | "UIGridLayout" | "UIScale" | "UISizeConstraint" | "UIAspectRatioConstraint" | "UITextSizeConstraint" | "PointLight"
-        | "SpotLight" | "SurfaceLight" | "Weld" | "Highlight" | "Sound" | "Animation" | "AnimationController" | "Animator" => plan(match class {
+        | "SpotLight" | "SurfaceLight" | "Weld" | "Highlight" | "Sound" | "Animation" | "AnimationController" | "Animator" | "Trail" => plan(match class {
             "Part" => "Part",
             "Model" => "Model",
             "Folder" => "Folder",
@@ -236,6 +239,7 @@ fn plan_for(class: &str, has_children: bool, properties: &rbx_dom_weak::Instance
             "Sound" => "Sound",
             "Animation" => "Animation",
             "AnimationController" => "AnimationController",
+            "Trail" => "Trail",
             _ => "Animator",
         }),
         name if IGNORED.contains(&name) => None,
@@ -250,6 +254,8 @@ struct Importer<'a> {
     made: HashMap<Ref, Instance>,
     references: Vec<(Instance, &'static str, Ref)>,
     welds: Vec<(Instance, Ref, Ref)>,
+    trails: Vec<(Instance, Ref, Option<Ref>, Option<Ref>)>,
+    attachments: Vec<Ref>,
     sources: Vec<(Instance, String)>,
     notes: Vec<Note>,
     count: usize,
@@ -307,14 +313,70 @@ impl Importer<'_> {
         self.made.insert(referent, instance.clone());
         self.count += 1;
         for child in source.children().to_vec() {
-            if let Some(converted) = self.convert(child) {
-                if let Err(error) = converted.set_parent(Some(&instance)) {
-                    let message = format!("could not be placed inside {}: {error}", instance.name());
-                    self.note(child, NoteKind::Skipped, message);
-                }
-            }
+            self.adopt(child, &instance);
         }
         Some(instance)
+    }
+
+    fn adopt(&mut self, child: Ref, parent: &Instance) {
+        let Some(item) = self.dom.get_by_ref(child) else {
+            return;
+        };
+        if item.class.as_str() == "Attachment" {
+            self.attachments.push(child);
+            for grandchild in item.children().to_vec() {
+                self.adopt(grandchild, parent);
+            }
+            return;
+        }
+        if let Some(converted) = self.convert(child)
+            && let Err(error) = converted.set_parent(Some(parent))
+        {
+            let message = format!("could not be placed inside {}: {error}", parent.name());
+            self.note(child, NoteKind::Skipped, message);
+        }
+    }
+
+    fn attachment_point(&self, attachment: Option<Ref>) -> Option<(Ref, Vector3)> {
+        let item = self.dom.get_by_ref(attachment?)?;
+        if item.class.as_str() != "Attachment" {
+            return None;
+        }
+        let position = match item.properties.get(&rbx_dom_weak::ustr("CFrame")) {
+            Some(Rbx::CFrame(value)) => v3(value.position),
+            _ => Vector3::ZERO,
+        };
+        Some((item.parent(), position))
+    }
+
+    fn place_trails(&mut self) {
+        let mut used = std::collections::HashSet::new();
+        for (trail, referent, first, second) in std::mem::take(&mut self.trails) {
+            let placed = match (self.attachment_point(first), self.attachment_point(second)) {
+                (Some((owner, point0)), Some((other, point1))) if owner == other => match self.made.get(&owner).filter(|part| part.is_a("BasePart")).cloned() {
+                    Some(part) => {
+                        if trail.parent().as_ref() != Some(&part) {
+                            let _ = trail.set_parent(Some(&part));
+                        }
+                        let _ = trail.set_property("Point0", Variant::Vector3(point0));
+                        let _ = trail.set_property("Point1", Variant::Vector3(point1));
+                        used.extend(first);
+                        used.extend(second);
+                        true
+                    }
+                    None => false,
+                },
+                _ => false,
+            };
+            if !placed {
+                self.note(referent, NoteKind::Replaced, String::from("the Trail's attachments aren't both on one part, so it uses the default Point0 and Point1"));
+            }
+        }
+        for attachment in std::mem::take(&mut self.attachments) {
+            if !used.contains(&attachment) {
+                self.note(attachment, NoteKind::Skipped, String::from("Attachment isn't supported in Shade and was left out; its children moved to its parent"));
+            }
+        }
     }
 
     fn copy_properties(&mut self, referent: Ref, instance: &Instance, class: &str) {
@@ -390,6 +452,13 @@ impl Importer<'_> {
         {
             let _ = instance.set_property("Shape", Variant::Enum(item));
         }
+        if class == "Trail" {
+            let reference = |name: &str| match source.properties.get(&rbx_dom_weak::ustr(name)) {
+                Some(Rbx::Ref(target)) if !target.is_none() => Some(*target),
+                _ => None,
+            };
+            self.trails.push((instance.clone(), referent, reference("Attachment0"), reference("Attachment1")));
+        }
         if class == "WeldConstraint" {
             let part = |name: &str| match source.properties.get(&rbx_dom_weak::ustr(name)) {
                 Some(Rbx::Ref(target)) if !target.is_none() => Some(*target),
@@ -409,6 +478,7 @@ impl Importer<'_> {
     }
 
     fn link(&mut self) {
+        self.place_trails();
         for (instance, property, target) in std::mem::take(&mut self.references) {
             if let Some(found) = self.made.get(&target) {
                 let _ = instance.set_property(property, Variant::Instance(Some(found.clone())));
@@ -446,6 +516,8 @@ pub fn import(bytes: &[u8], file: String) -> Result<Imported, String> {
         made: HashMap::new(),
         references: Vec::new(),
         welds: Vec::new(),
+        trails: Vec::new(),
+        attachments: Vec::new(),
         sources: Vec::new(),
         notes: Vec::new(),
         count: 0,
@@ -508,6 +580,7 @@ pub fn import(bytes: &[u8], file: String) -> Result<Imported, String> {
         }
     }
     importer.link();
+    roots.retain(|root| root.instance.parent().is_none());
     importer.notes.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.path.cmp(&b.path)));
     Ok(Imported { title: String::from("Roblox import"), file, roots, sources: importer.sources, notes: importer.notes, count: importer.count })
 }
@@ -610,7 +683,7 @@ fn export_class(instance: &Instance) -> (Option<&'static str>, Option<(NoteKind,
         "InputSinkDetector" => (Some("ClickDetector"), Some((NoteKind::Replaced, String::from("InputSinkDetector became a ClickDetector")))),
         "Union" => (Some("Model"), Some((NoteKind::Replaced, String::from("the Union became a Model of its parts")))),
         "MeshPart" | "EditableMesh" => (Some("MeshPart"), Some((NoteKind::Emptied, String::from("the mesh isn't exported; set MeshId in Roblox")))),
-        "Sound" | "ImageLabel" => (Some(class), None),
+        "Sound" | "ImageLabel" | "VideoFrame" => (Some(class), None),
         _ => match rbx_reflection_database::get().ok().and_then(|database| database.classes.get(class)) {
             Some(descriptor) => (Some(descriptor.name), None),
             None => (None, None),
@@ -689,9 +762,22 @@ impl Exporter<'_> {
         }
         self.referents.insert(instance.ptr_id(), builder.referent());
         self.count += 1;
+        let part = instance.is_a("BasePart");
         for child in instance.children() {
-            if let Some(child) = self.build(&child, path) {
-                builder.add_child(child);
+            if let Some(mut built) = self.build(&child, path) {
+                if part && child.class_name() == "Trail" {
+                    for (index, property) in ["Point0", "Point1"].into_iter().enumerate() {
+                        let Ok(Variant::Vector3(point)) = child.get_property(property) else {
+                            continue;
+                        };
+                        let attachment = InstanceBuilder::new("Attachment")
+                            .with_name(format!("{}Attachment{index}", child.name()))
+                            .with_property("CFrame", Rbx::CFrame(rbx_cframe(&CFrame::new(point))));
+                        built.add_property(format!("Attachment{index}"), Rbx::Ref(attachment.referent()));
+                        builder.add_child(attachment);
+                    }
+                }
+                builder.add_child(built);
             }
         }
         Some(builder)
@@ -824,7 +910,8 @@ mod tests {
         assert_eq!(car.find_first_child("Horn", false).unwrap().class_name(), "Sound");
         assert_eq!(car.find_first_child("Owner", false).unwrap().attribute("Value"), Some(Variant::String("Ann".into())));
         assert!(car.find_first_child("Humanoid", false).is_none());
-        assert_eq!(car.find_first_child("Holder", false).unwrap().class_name(), "Folder");
+        assert!(car.find_first_child("Holder", false).is_none());
+        assert_eq!(car.find_first_child("Inside", false).unwrap().class_name(), "Folder");
         assert!(car.find_first_child("Floor", false).unwrap().has_tag("Ground"));
         let weld = car.find_first_child("Join", false).unwrap();
         assert_eq!(weld.class_name(), "Weld");
@@ -843,7 +930,70 @@ mod tests {
         assert!(has("the sound is empty"), "{messages:#?}");
         assert!(has("Logo the image is empty"), "{messages:#?}");
         assert!(has("Humanoid isn't supported"), "{messages:#?}");
-        assert!(has("Attachment isn't supported; it became a Folder"), "{messages:#?}");
+        assert!(has("Workspace.Car.Holder Attachment isn't supported in Shade and was left out"), "{messages:#?}");
         assert_eq!(imported.sources[0].1, "print('vroom')");
+    }
+
+    #[test]
+    fn roblox_trails_take_their_attachment_points() {
+        let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+        let root = dom.root_ref();
+        let workspace = dom.insert(root, InstanceBuilder::new("Workspace").with_name("Workspace"));
+        let attachment = |name: &str, y: f32| InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", RbxCFrame::new(RbxVector3::new(0.0, y, 0.5), Matrix3::identity()));
+        let tip = attachment("Tip", 3.0);
+        let hilt = attachment("Hilt", 1.0);
+        let (tip_ref, hilt_ref) = (tip.referent(), hilt.referent());
+        let sword = dom.insert(workspace, InstanceBuilder::new("Part").with_name("Sword").with_child(tip).with_child(hilt));
+        let fade = RbxNumberSequence { keypoints: vec![RbxNumberKeypoint::new(0.0, 0.0, 0.0), RbxNumberKeypoint::new(1.0, 1.0, 0.0)] };
+        dom.insert(
+            tip_ref,
+            InstanceBuilder::new("Trail")
+                .with_name("Swing")
+                .with_property("Attachment0", tip_ref)
+                .with_property("Attachment1", hilt_ref)
+                .with_property("Lifetime", 0.4f32)
+                .with_property("Transparency", fade)
+                .with_property("FaceCamera", true),
+        );
+        let other = dom.insert(workspace, InstanceBuilder::new("Part").with_name("Other").with_child(attachment("Far", 0.0)));
+        let far = dom.get_by_ref(other).unwrap().children()[0];
+        dom.insert(workspace, InstanceBuilder::new("Trail").with_name("Split").with_property("Attachment0", tip_ref).with_property("Attachment1", far));
+        let _ = sword;
+        let top: Vec<Ref> = dom.root().children().to_vec();
+        let mut bytes = Vec::new();
+        rbx_binary::to_writer(&mut bytes, &dom, &top).unwrap();
+        let imported = import(&bytes, "sword.rbxm".into()).unwrap();
+        let sword = imported.roots.iter().find(|root| root.instance.name() == "Sword").unwrap().instance.clone();
+        assert!(sword.find_first_child("Tip", false).is_none());
+        let swing = sword.find_first_child("Swing", false).expect("the trail moves onto the attachments' part");
+        assert_eq!(swing.class_name(), "Trail");
+        assert_eq!(swing.get_property("Point0").unwrap(), Variant::Vector3(Vector3::new(0.0, 3.0, 0.5)));
+        assert_eq!(swing.get_property("Point1").unwrap(), Variant::Vector3(Vector3::new(0.0, 1.0, 0.5)));
+        assert_eq!(swing.get_property("Lifetime").unwrap(), Variant::Number(0.4f32 as f64));
+        assert_eq!(swing.get_property("FaceCamera").unwrap(), Variant::Bool(true));
+        assert_eq!(swing.get_property("Transparency").unwrap(), Variant::NumberSequence(NumberSequence::between(0.0, 1.0)));
+        let split = imported.roots.iter().find(|root| root.instance.name() == "Split").unwrap().instance.clone();
+        assert_eq!(split.get_property("Point0").unwrap(), Variant::Vector3(Vector3::new(0.0, 0.5, 0.0)));
+        let messages: Vec<String> = imported.notes.iter().map(|note| format!("{:?} {} {}", note.kind, note.path, note.message)).collect();
+        assert!(messages.iter().any(|message| message.contains("Workspace.Split the Trail's attachments aren't both on one part")), "{messages:#?}");
+        assert!(!messages.iter().any(|message| message.contains("Sword.Tip ") || message.contains("Sword.Hilt ")), "{messages:#?}");
+        assert!(messages.iter().any(|message| message.contains("Workspace.Other.Far Attachment isn't supported")), "{messages:#?}");
+
+        let exported = export(&[sword], &|_| None, false).unwrap();
+        let dom = decode(&exported.bytes).unwrap();
+        let trail = dom.descendants().find(|item| item.class.as_str() == "Trail").unwrap();
+        let Some(Rbx::Ref(first)) = trail.properties.get(&rbx_dom_weak::ustr("Attachment0")) else {
+            panic!("the exported trail links Attachment0");
+        };
+        let first = dom.get_by_ref(*first).unwrap();
+        assert_eq!(first.class.as_str(), "Attachment");
+        assert_eq!(dom.get_by_ref(first.parent()).unwrap().class.as_str(), "Part");
+        let Some(Rbx::CFrame(offset)) = first.properties.get(&rbx_dom_weak::ustr("CFrame")) else {
+            panic!("the attachment carries its offset");
+        };
+        assert_eq!(v3(offset.position), Vector3::new(0.0, 3.0, 0.5));
+        let reimported = import(&exported.bytes, "again.rbxm".into()).unwrap();
+        let again = reimported.roots[0].instance.find_first_child("Swing", false).unwrap();
+        assert_eq!(again.get_property("Point1").unwrap(), Variant::Vector3(Vector3::new(0.0, 1.0, 0.5)));
     }
 }

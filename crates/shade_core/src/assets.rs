@@ -13,17 +13,19 @@ pub enum AssetKind {
     Model,
     Mesh,
     Text,
+    Video,
     Binary,
 }
 
 impl AssetKind {
     pub fn from_extension(extension: &str) -> Self {
         match extension.to_ascii_lowercase().as_str() {
-            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tga" | "gif" => Self::Image,
+            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tga" | "gif" | "hdr" | "exr" => Self::Image,
             "wav" | "ogg" | "mp3" | "flac" => Self::Audio,
             "shademodel" => Self::Model,
             "glb" | "gltf" | "obj" | "fbx" => Self::Mesh,
             "txt" | "json" | "luau" | "lua" | "csv" | "md" => Self::Text,
+            "webm" | "mkv" => Self::Video,
             _ => Self::Binary,
         }
     }
@@ -32,7 +34,7 @@ impl AssetKind {
         Self::ALL.into_iter().find(|kind| kind.name().eq_ignore_ascii_case(name))
     }
 
-    pub const ALL: [AssetKind; 6] = [Self::Image, Self::Audio, Self::Model, Self::Mesh, Self::Text, Self::Binary];
+    pub const ALL: [AssetKind; 7] = [Self::Image, Self::Audio, Self::Model, Self::Mesh, Self::Text, Self::Video, Self::Binary];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -41,6 +43,7 @@ impl AssetKind {
             Self::Model => "Model",
             Self::Mesh => "Mesh",
             Self::Text => "Text",
+            Self::Video => "Video",
             Self::Binary => "Binary",
         }
     }

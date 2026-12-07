@@ -229,6 +229,49 @@ pub enum WaveSource {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct SurfaceLook {
+    pub color: [f32; 3],
+    pub roughness: f32,
+    pub metalness: f32,
+    pub repeat: f32,
+    pub color_map: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterLook {
+    pub shallow: [f32; 3],
+    pub deep: [f32; 3],
+    pub clarity: f32,
+    pub whitecaps: f32,
+    pub shore_foam: f32,
+    pub ripples: f32,
+    pub scatter: f32,
+    pub reflectance: f32,
+    pub foam_color: [f32; 3],
+}
+
+impl Default for WaterLook {
+    fn default() -> Self {
+        Self { shallow: [0.22, 0.62, 0.62], deep: [0.03, 0.12, 0.2], clarity: 10.0, whitecaps: 1.0, shore_foam: 1.0, ripples: 1.0, scatter: 1.0, reflectance: 0.36, foam_color: [0.9, 0.94, 0.96] }
+    }
+}
+
+#[derive(Clone)]
+pub struct GrassHandle(pub Arc<crate::voxel::terrain::grass::GrassSet>);
+
+impl PartialEq for GrassHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for GrassHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "GrassHandle({} layers)", self.0.layers.len())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct PaletteEntry {
     pub material: WeakInstance,
     pub wave: Option<WaveSpec>,
@@ -236,11 +279,26 @@ pub struct PaletteEntry {
     pub blades: WeakInstance,
     pub water: bool,
     pub wave_sources: Vec<WaveSource>,
+    pub surface: Option<SurfaceLook>,
+    pub water_look: Option<WaterLook>,
+    pub grass: Option<GrassHandle>,
+    pub owner: u64,
 }
 
 impl Default for PaletteEntry {
     fn default() -> Self {
-        Self { material: WeakInstance::new(), wave: None, can_collide: true, blades: WeakInstance::new(), water: false, wave_sources: Vec::new() }
+        Self {
+            material: WeakInstance::new(),
+            wave: None,
+            can_collide: true,
+            blades: WeakInstance::new(),
+            water: false,
+            wave_sources: Vec::new(),
+            surface: None,
+            water_look: None,
+            grass: None,
+            owner: 0,
+        }
     }
 }
 
@@ -255,8 +313,46 @@ impl Block {
         Self { density: vec![LIMIT; BLOCK_VOLUME], material: vec![0; BLOCK_VOLUME] }
     }
 
+    pub fn uniform(density: f32, material: u8) -> Self {
+        Self { density: vec![density], material: vec![material] }
+    }
+
+    pub fn is_uniform(&self) -> bool {
+        self.density.len() == 1
+    }
+
+    #[inline]
+    pub fn get(&self, index: usize) -> (f32, u8) {
+        if self.density.len() == 1 { (self.density[0], self.material[0]) } else { (self.density[index], self.material[index]) }
+    }
+
+    pub fn expanded(&self) -> Self {
+        if self.is_uniform() { Self { density: vec![self.density[0]; BLOCK_VOLUME], material: vec![self.material[0]; BLOCK_VOLUME] } } else { self.clone() }
+    }
+
+    pub fn compact(self) -> Self {
+        let (Some(first), Some(material)) = (self.density.first().copied(), self.material.first().copied()) else {
+            return self;
+        };
+        if self.is_uniform() || !(self.density.iter().all(|value| value.to_bits() == first.to_bits()) && self.material.iter().all(|value| *value == material)) {
+            return self;
+        }
+        Self::uniform(first, material)
+    }
+
+    pub fn same_as(&self, other: &Block) -> bool {
+        match (self.is_uniform(), other.is_uniform()) {
+            (true, true) | (false, false) => self.density == other.density && self.material == other.material,
+            _ => false,
+        }
+    }
+
     pub fn index(local: IVec3) -> usize {
         (local.x + local.y * BLOCK + local.z * BLOCK * BLOCK) as usize
+    }
+
+    pub fn memory(&self) -> usize {
+        self.density.len() * 5 + std::mem::size_of::<Self>()
     }
 
     fn is_air(&self) -> bool {
@@ -270,6 +366,7 @@ pub struct VoxelField {
     palette: Vec<PaletteEntry>,
     dirty: HashSet<IVec3>,
     palette_revision: u64,
+    free_palette: Vec<u8>,
 }
 
 pub type SharedField = Arc<RwLock<VoxelField>>;
@@ -293,7 +390,7 @@ pub fn block_of(voxel: IVec3) -> (IVec3, IVec3) {
 
 impl VoxelField {
     pub fn new(voxel_size: f32) -> Self {
-        Self { voxel_size: voxel_size.max(0.05), blocks: HashMap::new(), palette: vec![PaletteEntry::default()], dirty: HashSet::new(), palette_revision: 0 }
+        Self { voxel_size: voxel_size.max(0.05), blocks: HashMap::new(), palette: vec![PaletteEntry::default()], dirty: HashSet::new(), palette_revision: 0, free_palette: Vec::new() }
     }
 
     pub fn voxel_size(&self) -> f32 {
@@ -326,6 +423,81 @@ impl VoxelField {
         self.palette.push(entry);
         self.palette_revision += 1;
         (self.palette.len() - 1) as u8
+    }
+
+    pub fn reserve_palette(&mut self, entry: PaletteEntry) -> Option<u8> {
+        if let Some(index) = self.free_palette.pop() {
+            self.palette[index as usize] = entry;
+            self.palette_revision += 1;
+            return Some(index);
+        }
+        if self.palette.len() >= MAX_PALETTE {
+            return None;
+        }
+        self.palette.push(entry);
+        self.palette_revision += 1;
+        Some((self.palette.len() - 1) as u8)
+    }
+
+    pub fn set_palette(&mut self, index: u8, entry: PaletteEntry) -> bool {
+        match self.palette.get_mut(index as usize) {
+            Some(existing) if index > 0 && *existing != entry => {
+                *existing = entry;
+                self.palette_revision += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn release_palette(&mut self, index: u8) {
+        if index == 0 || index as usize >= self.palette.len() || self.free_palette.contains(&index) {
+            return;
+        }
+        self.palette[index as usize] = PaletteEntry { can_collide: false, owner: u64::MAX, ..PaletteEntry::default() };
+        self.free_palette.push(index);
+        self.palette_revision += 1;
+    }
+
+    pub fn block(&self, coord: IVec3) -> Option<&Block> {
+        self.blocks.get(&coord)
+    }
+
+    pub fn memory(&self) -> usize {
+        self.blocks.values().map(Block::memory).sum()
+    }
+
+    pub fn apply_blocks(&mut self, blocks: Vec<(IVec3, Option<Block>)>, force: bool) -> usize {
+        let mut changed = 0;
+        for (coord, block) in blocks {
+            let differs = match (&block, self.blocks.get(&coord)) {
+                (Some(new), Some(old)) => !new.same_as(old),
+                (None, None) => false,
+                _ => true,
+            };
+            if !differs && !force {
+                continue;
+            }
+            changed += 1;
+            match block {
+                Some(block) => {
+                    self.blocks.insert(coord, block);
+                }
+                None => {
+                    self.blocks.remove(&coord);
+                }
+            }
+            self.mark(coord);
+        }
+        changed
+    }
+
+    pub fn mark_blocks(&mut self, coords: impl IntoIterator<Item = IVec3>) {
+        for coord in coords {
+            if self.blocks.contains_key(&coord) {
+                self.mark(coord);
+            }
+        }
     }
 
     pub fn set_wave(&mut self, index: usize, wave: Option<WaveSpec>) {
@@ -362,10 +534,7 @@ impl VoxelField {
     pub fn sample(&self, voxel: IVec3) -> (f32, u8) {
         let (block, local) = block_of(voxel);
         match self.blocks.get(&block) {
-            Some(data) => {
-                let index = Block::index(local);
-                (data.density[index], data.material[index])
-            }
+            Some(data) => data.get(Block::index(local)),
             None => (LIMIT, 0),
         }
     }
@@ -450,7 +619,7 @@ impl VoxelField {
         let results: Vec<(IVec3, Option<Block>)> = coords
             .par_iter()
             .filter_map(|coord| {
-                let mut block = field.blocks.get(coord).cloned().unwrap_or_else(Block::empty);
+                let mut block = field.blocks.get(coord).map(Block::expanded).unwrap_or_else(Block::empty);
                 let start = (low - *coord * BLOCK).max(IVec3::ZERO);
                 let end = (high - *coord * BLOCK).min(IVec3::splat(BLOCK - 1));
                 if start.cmpgt(end).any() {
@@ -475,7 +644,7 @@ impl VoxelField {
                         }
                     }
                 }
-                changed.then(|| (*coord, (!block.is_air()).then_some(block)))
+                changed.then(|| (*coord, (!block.is_air()).then(|| block.compact())))
             })
             .collect();
         let count = results.len();

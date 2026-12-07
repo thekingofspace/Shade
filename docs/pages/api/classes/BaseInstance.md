@@ -77,6 +77,7 @@ enemy.Awake = true
 | [GetDescendants](#getdescendants)`(): { Instance }` | Returns a new array of every descendant. |
 | [GetPropertyNames](#getpropertynames)`(): { string }` | Returns the names of every property of this class, inherited ones included. |
 | [IsA](#isa)`(className: ClassName): boolean` | Returns `true` if the instance's class is `className` or inherits from it. |
+| [Implements](#implements)`(traitName: string): boolean` | Returns `true` if the instance's class, or a class it inherits from, implements the Shade Script trait `traitName`. |
 | [IsAncestorOf](#isancestorof)`(descendant: Instance): boolean` | Returns `true` if `descendant` is somewhere inside this instance. |
 | [IsDescendantOf](#isdescendantof)`(ancestor: Instance): boolean` | Returns `true` if this instance is somewhere inside `ancestor`. |
 | [GetFullName](#getfullname)`(): string` | Returns the names from the top of the tree down to this instance, joined with dots, for example `Workspace.Car.Wheel`. |
@@ -325,6 +326,14 @@ if hit:IsA("BasePart") then
 	hit.Color = Color3.fromRGB(255, 0, 0)
 end
 ```
+
+### Implements
+
+```lua
+BaseInstance:Implements(traitName: string): boolean
+```
+
+Returns `true` if the instance's class, or a class it inherits from, implements the Shade Script trait `traitName`. See [Shade Script](../../shade-script.md).
 
 ### IsAncestorOf
 

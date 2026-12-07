@@ -36,6 +36,18 @@
         "title": "Server-side code"
       },
       {
+        "path": "connections",
+        "title": "Connections and channels"
+      },
+      {
+        "path": "connection-protocol",
+        "title": "Connection protocol"
+      },
+      {
+        "path": "server-threads",
+        "title": "Server threads"
+      },
+      {
         "path": "shaders",
         "title": "Shaders"
       },
@@ -60,8 +72,24 @@
         "title": "Importing and exporting models"
       },
       {
+        "path": "performance",
+        "title": "Performance"
+      },
+      {
         "path": "large-maps",
         "title": "Large maps"
+      },
+      {
+        "path": "overlap-boxes",
+        "title": "Overlap boxes"
+      },
+      {
+        "path": "post-volumes",
+        "title": "Post-processing volumes"
+      },
+      {
+        "path": "terrain-graphs",
+        "title": "Terrain graphs"
       },
       {
         "path": "building",
@@ -78,6 +106,10 @@
       {
         "path": "steam-extension",
         "title": "Example: Steam extension"
+      },
+      {
+        "path": "packages",
+        "title": "Packages"
       }
     ]
   },
@@ -161,6 +193,10 @@
       {
         "path": "api/gui-modifiers",
         "title": "GUI modifiers and UISink"
+      },
+      {
+        "path": "api/video",
+        "title": "Video"
       }
     ]
   },
@@ -212,6 +248,10 @@
         "title": "DebrisService"
       },
       {
+        "path": "api/services/HttpService",
+        "title": "HttpService"
+      },
+      {
         "path": "api/services/CollectionService",
         "title": "CollectionService"
       },
@@ -248,8 +288,12 @@
         "title": "MessagingService"
       },
       {
+        "path": "api/services/ConnectionService",
+        "title": "ConnectionService"
+      },
+      {
         "path": "api/services/NetworkingService",
-        "title": "NetworkingService"
+        "title": "NetworkingService (deprecated)"
       },
       {
         "path": "api/services/EnvironmentService",
@@ -365,6 +409,10 @@
             "title": "CollectionService"
           },
           {
+            "path": "api/classes/ConnectionService",
+            "title": "ConnectionService"
+          },
+          {
             "path": "api/classes/DataStoreService",
             "title": "DataStoreService"
           },
@@ -395,6 +443,10 @@
           {
             "path": "api/classes/GameUI",
             "title": "GameUI"
+          },
+          {
+            "path": "api/classes/HttpService",
+            "title": "HttpService"
           },
           {
             "path": "api/classes/LightingService",
@@ -494,6 +546,10 @@
             "title": "InputSinkDetector"
           },
           {
+            "path": "api/classes/LayerInstance",
+            "title": "LayerInstance"
+          },
+          {
             "path": "api/classes/Material",
             "title": "Material"
           },
@@ -510,6 +566,10 @@
             "title": "NaniteGroup"
           },
           {
+            "path": "api/classes/OverlapBox",
+            "title": "OverlapBox"
+          },
+          {
             "path": "api/classes/Part",
             "title": "Part"
           },
@@ -524,6 +584,10 @@
           {
             "path": "api/classes/Texture",
             "title": "Texture"
+          },
+          {
+            "path": "api/classes/Trail",
+            "title": "Trail"
           },
           {
             "path": "api/classes/Union",
@@ -643,6 +707,10 @@
             "title": "UITextSizeConstraint"
           },
           {
+            "path": "api/classes/VideoFrame",
+            "title": "VideoFrame"
+          },
+          {
             "path": "api/classes/ViewportFrame",
             "title": "ViewportFrame"
           }
@@ -666,6 +734,14 @@
           {
             "path": "api/classes/Script",
             "title": "Script"
+          },
+          {
+            "path": "api/classes/ServerScript",
+            "title": "ServerScript"
+          },
+          {
+            "path": "api/classes/SpawnableScript",
+            "title": "SpawnableScript"
           }
         ]
       },
@@ -677,8 +753,28 @@
             "title": "Atmosphere"
           },
           {
+            "path": "api/classes/BlurEffect",
+            "title": "BlurEffect"
+          },
+          {
+            "path": "api/classes/CelShadingEffect",
+            "title": "CelShadingEffect"
+          },
+          {
             "path": "api/classes/Clouds",
             "title": "Clouds"
+          },
+          {
+            "path": "api/classes/ColorGradeEffect",
+            "title": "ColorGradeEffect"
+          },
+          {
+            "path": "api/classes/FogVolume",
+            "title": "FogVolume"
+          },
+          {
+            "path": "api/classes/LensFlare",
+            "title": "LensFlare"
           },
           {
             "path": "api/classes/Light",
@@ -689,16 +785,52 @@
             "title": "LightManager"
           },
           {
+            "path": "api/classes/LightTexture",
+            "title": "LightTexture"
+          },
+          {
+            "path": "api/classes/OutlineEffect",
+            "title": "OutlineEffect"
+          },
+          {
             "path": "api/classes/PartLight",
             "title": "PartLight"
+          },
+          {
+            "path": "api/classes/PixelateEffect",
+            "title": "PixelateEffect"
           },
           {
             "path": "api/classes/PointLight",
             "title": "PointLight"
           },
           {
+            "path": "api/classes/PostEffect",
+            "title": "PostEffect"
+          },
+          {
             "path": "api/classes/PostProcessing",
             "title": "PostProcessing"
+          },
+          {
+            "path": "api/classes/PostProcessingVolume",
+            "title": "PostProcessingVolume"
+          },
+          {
+            "path": "api/classes/PosterizeEffect",
+            "title": "PosterizeEffect"
+          },
+          {
+            "path": "api/classes/ReflectionProbe",
+            "title": "ReflectionProbe"
+          },
+          {
+            "path": "api/classes/ShaderEffect",
+            "title": "ShaderEffect"
+          },
+          {
+            "path": "api/classes/SkyImage",
+            "title": "SkyImage"
           },
           {
             "path": "api/classes/Skybox",
@@ -715,6 +847,10 @@
           {
             "path": "api/classes/TimeOfDay",
             "title": "TimeOfDay"
+          },
+          {
+            "path": "api/classes/VolumetricClouds",
+            "title": "VolumetricClouds"
           }
         ]
       },
@@ -826,6 +962,10 @@
           {
             "path": "api/classes/BladeModifier",
             "title": "BladeModifier"
+          },
+          {
+            "path": "api/classes/TerrainGenerator",
+            "title": "TerrainGenerator"
           },
           {
             "path": "api/classes/VoxelChunk",

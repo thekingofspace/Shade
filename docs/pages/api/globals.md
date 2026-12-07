@@ -434,6 +434,7 @@ Returns a table of current figures. Counts that belong to the renderer are refre
 | `GuiElements` | GUI objects the renderer has drawn. |
 | `PhysicsBodies` | Physics assemblies. |
 | `GpuMeshes`, `GpuImages` | Every mesh and image asset the renderer holds. |
+| `Entities` | Spawned entities in the main Bevy world (part visuals, GUI nodes, cameras, lights, effect entities). |
 | `AllocBuffers`, `AllocMemory` | Live [Alloc buffers](alloc.md) in the whole process, and the memory they hold, in KB. |
 | `GcPending`, `GcCollected` | Instances [ShadeGC](#shadegc) is watching, and how many it has seen freed so far. |
 

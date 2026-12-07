@@ -1,4 +1,6 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
@@ -20,7 +22,7 @@ const SHARED_PREFIX: &str = "Shared";
 const SERVER_PREFIX: &str = "Server";
 
 pub const ACTIONS: &[(&str, &str)] = &[
-    ("ping", "{} -> project, scene, playing, dirty"),
+    ("ping", "{} -> project, scene, playing, dirty, pid, extensions { linked, fingerprint, phase }"),
     ("help", "{} -> every action and its arguments"),
     ("scenes", "{} -> scene names, current and start scene"),
     ("open_scene", "{ name } -> switches the edited scene"),
@@ -43,12 +45,19 @@ pub const ACTIONS: &[(&str, &str)] = &[
     ("classes", "{} -> creatable class names"),
     ("sourcemap", "{} -> rewrites sourcemap.json now"),
     ("run", "{ source, target? } -> runs Luau like the command bar (target scene, shared, server or client)"),
-    ("screenshot", "{ path } -> saves a PNG of the Studio window"),
-    ("compile", "{} -> compiles the project with Settings > Compile, in the background (watch output)"),
-    ("import_model", "{ file } -> imports a .ssmf, .rbxm, .rbxmx, .rbxl or .rbxlx file in the background (see output and the report window)"),
-    ("export_model", "{ paths, file } -> exports instances to .ssmf (with scripts and assets), .rbxm or .rbxmx in the background"),
-    ("open_window", "{ name } -> opens a Studio window (collision_groups)"),
+    ("screenshot", "{ path, viewport? } -> saves a PNG of the Studio window, or only the 3D viewport with viewport = true"),
+    ("compile", "{} -> compiles the project with Settings > Compile, in the background; watch ping's compile field"),
+    ("compile_cancel", "{} -> cancels the running compile: stops cargo and its child processes and keeps the previous build output"),
+    ("import_model", "{ file } -> imports a .ssmf, .rbxm, .rbxmx, .rbxl or .rbxlx file in the background; output gets an \"Imported ...\" or \"Import failed\" line"),
+    ("export_model", "{ paths, file } -> exports instances to .ssmf (with scripts and assets), .rbxm or .rbxmx in the background; output gets an \"Exported ...\" or \"Export failed\" line"),
+    ("open_window", "{ name, tab? } -> opens a Studio window (collision_groups, settings, support, packages)"),
+    ("packages_list", "{ refresh? } -> packages in the index (Settings > Studio > Package index or SHADE_PACKAGES_INDEX) with installed version, local changes and compatibility"),
+    ("packages_install", "{ name, version?, overwrite?, prompt? } -> downloads, verifies and installs a package into extensions/<name>, answering when done; prompt = true opens the Packages window's confirmation instead"),
+    ("packages_remove", "{ name } -> moves extensions/<name> to .shade/trash/packages and drops it from extensions/packages.lock.json"),
+    ("reload_extensions", "{ force? } -> rebuilds Studio with the crates in extensions/ in the background and restarts into it, keeping unsaved edits; watch ping's extensions.phase and pid"),
 ];
+
+const RESTART_SAFE: &[&str] = &["ping", "help", "scenes", "tree", "find", "get", "selection", "output", "classes", "screenshot", "compile_cancel"];
 
 pub struct Request {
     pub action: String,
@@ -60,6 +69,8 @@ pub struct IpcServer {
     requests: Receiver<Request>,
     task: tokio::task::JoinHandle<()>,
     info: PathBuf,
+    token: String,
+    published: Arc<AtomicBool>,
 }
 
 impl IpcServer {
@@ -67,26 +78,41 @@ impl IpcServer {
         let (sender, requests) = unbounded();
         let token = hex::encode(shade_core::pack::random_key());
         let info = project_root.join(".shade").join(INFO_FILE);
-        let task = shade_core::tasks::spawn(serve(sender, token, info.clone(), project_root.to_path_buf()));
-        Self { requests, task, info }
+        let published = Arc::new(AtomicBool::new(false));
+        let task = shade_core::tasks::spawn(serve(sender, token.clone(), info.clone(), project_root.to_path_buf(), published.clone()));
+        Self { requests, task, info, token, published }
     }
 
     pub fn next(&self) -> Option<Request> {
         self.requests.try_recv().ok()
     }
+
+    pub fn published(&self) -> bool {
+        self.published.load(Ordering::Acquire)
+    }
+}
+
+fn owns_info(info: &Path, token: &str) -> bool {
+    std::fs::read(info)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|details| details.get("token").and_then(Value::as_str) == Some(token))
 }
 
 impl Drop for IpcServer {
     fn drop(&mut self) {
         self.task.abort();
         let info = self.info.clone();
+        let token = std::mem::take(&mut self.token);
         shade_core::tasks::spawn_blocking(move || {
-            let _ = std::fs::remove_file(info);
+            if owns_info(&info, &token) {
+                let _ = std::fs::remove_file(&info);
+            }
         });
     }
 }
 
-async fn serve(sender: Sender<Request>, token: String, info: PathBuf, root: PathBuf) {
+async fn serve(sender: Sender<Request>, token: String, info: PathBuf, root: PathBuf, published: Arc<AtomicBool>) {
     let listener = match TcpListener::bind(("127.0.0.1", 0)).await {
         Ok(listener) => listener,
         Err(error) => {
@@ -99,8 +125,11 @@ async fn serve(sender: Sender<Request>, token: String, info: PathBuf, root: Path
     if let Some(parent) = info.parent() {
         let _ = tokio::fs::create_dir_all(parent).await;
     }
-    if let Err(error) = tokio::fs::write(&info, serde_json::to_vec_pretty(&details).unwrap_or_default()).await {
-        bevy::log::warn!("Studio IPC could not write {}: {error}", info.display());
+    let temporary = info.with_extension(format!("{}.tmp", std::process::id()));
+    let written = tokio::fs::write(&temporary, serde_json::to_vec_pretty(&details).unwrap_or_default()).await.and(tokio::fs::rename(&temporary, &info).await);
+    match written {
+        Ok(()) => published.store(true, Ordering::Release),
+        Err(error) => bevy::log::warn!("Studio IPC could not write {}: {error}", info.display()),
     }
     loop {
         let Ok((stream, _)) = listener.accept().await else {
@@ -431,7 +460,32 @@ pub fn write_sourcemap(context: &mut StudioContext, force: bool) -> Option<PathB
     force.then_some(path)
 }
 
+fn compile_json(context: &StudioContext) -> Value {
+    let Some(job) = &context.state.compile_job else {
+        return json!({ "running": false, "phase": "idle" });
+    };
+    let status = job.snapshot();
+    json!({
+        "running": status.phase.running(),
+        "phase": status.phase.label().to_lowercase(),
+        "detail": status.detail,
+        "step": status.step,
+        "steps": status.steps,
+        "progress": status.progress.map(|(done, total)| json!([done, total])),
+        "fraction": status.fraction(),
+        "crate": status.crates,
+        "elapsed": status.elapsed().as_secs_f32(),
+        "warnings": status.warnings,
+        "errors": status.errors,
+        "message": status.message,
+        "folders": status.folders,
+    })
+}
+
 pub fn handle(context: &mut StudioContext, actions: &mut Vec<Action>, action: &str, args: &Value) -> Result<Value, String> {
+    if context.state.reload.restarting() && !RESTART_SAFE.contains(&action) {
+        return Err(String::from("Studio is restarting to reload extensions; send this to the new Studio once ping shows a new pid"));
+    }
     let roots = Roots::of(context);
     match action {
         "ping" => Ok(json!({
@@ -441,7 +495,20 @@ pub fn handle(context: &mut StudioContext, actions: &mut Vec<Action>, action: &s
             "scene": context.state.scene,
             "playing": context.state.is_playing(),
             "dirty": context.state.dirty,
+            "pid": std::process::id(),
+            "extensions": {
+                "linked": crate::LINKED_EXTENSIONS.get().cloned().unwrap_or_default(),
+                "fingerprint": crate::extension_reload::running_fingerprint(&context.state.project),
+                "phase": context.state.reload.describe(),
+            },
+            "compile": compile_json(context),
+            "file_sync": { "pending": context.state.file_sync.pending_targets() },
         })),
+        "reload_extensions" => {
+            let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
+            let message = crate::extension_reload::request(context, force, false)?;
+            Ok(json!({ "queued": "reload_extensions", "force": force, "message": message, "pid": std::process::id() }))
+        }
         "help" => Ok(Value::Object(ACTIONS.iter().map(|(name, usage)| (name.to_string(), json!(usage))).collect())),
         "scenes" => Ok(json!({
             "scenes": context.state.assets.scenes,
@@ -518,9 +585,9 @@ pub fn handle(context: &mut StudioContext, actions: &mut Vec<Action>, action: &s
             }
             instance.set_parent(Some(&parent)).map_err(|error| error.to_string())?;
             if instance.is_a("BaseScript") {
-                crate::ui::create_script_file(context, &instance);
+                crate::ui::create_script_file(&mut context.state, &instance);
             }
-            crate::ui::record(context, Edit::Parent { instance: instance.clone(), from: None, to: Some(parent) });
+            crate::ui::record(context, Edit::parent(&instance, None, None));
             if let Some(Value::Object(values)) = args.get("properties") {
                 for (name, value) in values {
                     set_property(context, &roots, &instance, name, value)?;
@@ -535,11 +602,12 @@ pub fn handle(context: &mut StudioContext, actions: &mut Vec<Action>, action: &s
                 return Err(format!("{} cannot be deleted", instance.name()));
             }
             let parent = instance.parent();
+            let index = instance.child_index();
             let path = roots.path(&instance);
             context.state.remember_script_tree(&instance);
             instance.set_parent(None).map_err(|error| error.to_string())?;
             context.state.detach_script_files(&instance);
-            crate::ui::record(context, Edit::Parent { instance, from: parent, to: None });
+            crate::ui::record(context, Edit::parent(&instance, parent, index));
             context.state.mark_dirty();
             Ok(json!({ "deleted": path }))
         }
@@ -556,8 +624,9 @@ pub fn handle(context: &mut StudioContext, actions: &mut Vec<Action>, action: &s
             let instance = roots.resolve(args.get("path").unwrap_or(&Value::Null))?;
             let parent = roots.resolve(args.get("parent").unwrap_or(&Value::Null))?;
             let previous = instance.parent();
+            let index = instance.child_index();
             instance.set_parent(Some(&parent)).map_err(|error| error.to_string())?;
-            crate::ui::record(context, Edit::Parent { instance: instance.clone(), from: previous, to: Some(parent) });
+            crate::ui::record(context, Edit::parent(&instance, previous, index));
             context.state.mark_dirty();
             Ok(json!(roots.path(&instance)))
         }
@@ -607,19 +676,56 @@ pub fn handle(context: &mut StudioContext, actions: &mut Vec<Action>, action: &s
                 context.state.collision_groups_open = true;
                 Ok(json!({ "opened": "collision_groups" }))
             }
+            Some("settings") => {
+                use crate::state::SettingsTab;
+                let tab = match args.get("tab").and_then(Value::as_str) {
+                    None => None,
+                    Some("studio") => Some(SettingsTab::Studio),
+                    Some("project") => Some(SettingsTab::Project),
+                    Some("compile") => Some(SettingsTab::Compile),
+                    Some("environment") => Some(SettingsTab::Environment),
+                    Some("plugins") => Some(SettingsTab::Plugins),
+                    Some(other) => return Err(format!("unknown settings tab {other:?}")),
+                };
+                context.state.open_settings();
+                if let Some(tab) = tab {
+                    context.state.settings.tab = tab;
+                }
+                Ok(json!({ "opened": "settings" }))
+            }
+            Some("support") => {
+                context.state.settings.support = true;
+                Ok(json!({ "opened": "support" }))
+            }
+            Some("packages") => {
+                let state = &mut *context.state;
+                state.packages.open_window(&context.settings, &state.project);
+                Ok(json!({ "opened": "packages" }))
+            }
             other => Err(format!("unknown window {other:?}")),
         },
         "screenshot" => {
             let path = args.get("path").and_then(Value::as_str).filter(|path| !path.trim().is_empty()).ok_or("screenshot needs a path")?;
-            context.state.screenshot_request = Some(std::path::PathBuf::from(path));
-            Ok(json!({ "queued": path }))
+            let viewport = args.get("viewport").and_then(Value::as_bool).unwrap_or(false);
+            context.state.screenshot_request = Some((std::path::PathBuf::from(path), viewport));
+            Ok(json!({ "queued": path, "viewport": viewport }))
         }
         "compile" => {
             if context.state.compiling {
                 return Err(String::from("a compile is already running"));
             }
+            if context.state.is_playing() {
+                return Err(String::from("stop playing before compiling"));
+            }
             crate::ui::start_compile(context, None);
             Ok(json!({ "queued": "compile" }))
+        }
+        "compile_cancel" => {
+            if crate::ui::cancel_compile(context) {
+                Ok(json!({ "cancelling": true }))
+            } else {
+                Err(String::from("no compile is running"))
+            }
         }
         "import_model" => {
             let file = args.get("file").and_then(Value::as_str).filter(|file| !file.trim().is_empty()).ok_or("import_model needs a file")?;

@@ -254,6 +254,7 @@ Sinks also respond in Studio edit mode, so plugin GUI can use them.
 | SinkInput | boolean | `true` | Keep mouse buttons and wheel over the sink from reaching UserInputService. When false, events still fire but input passes through. |
 | HideMouseOnFocus | boolean | `true` | Hide the mouse cursor while the sink has focus. Only during play. |
 | ReleaseFocusOnEscape | boolean | `true` | Pressing Escape removes focus. |
+| HoverCursor | [Enum.CursorType](enums.md#cursortype) | `Default` | The mouse cursor while the pointer hovers the sink or drags it, for example `Pointer` (the pointing finger) on buttons or `Text` on text boxes. `Default` leaves the cursor alone. It wins over `UserInputService.MouseCursor` and `MouseIcon`. Only during play. See [Mouse cursor](services/UserInputService.md#mouse-cursor). |
 | Hovered | boolean | `false` | Read only. True while the pointer hovers the sink. |
 | Pressed | boolean | `false` | Read only. True while a mouse button that went down on the sink is held. |
 | HasFocus | boolean | `false` | Read only. True while the sink has keyboard focus. |
@@ -415,6 +416,7 @@ local down = Color3.fromRGB(25, 90, 200)
 button.BackgroundColor3 = normal
 
 local sink = Instance.new("UISink")
+sink.HoverCursor = Enum.CursorType.Pointer
 sink.Parent = button
 
 local function refresh()

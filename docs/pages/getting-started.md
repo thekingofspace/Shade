@@ -1,6 +1,50 @@
 # Getting started
 
-This page shows how to install Shade Studio (or build it from source), open a project, write a first Script and ModuleScript, and run them with Play.
+This page lists what Shade needs, then shows how to install Shade Studio (or build it from source), open a project, write a first Script and ModuleScript, and run them with Play.
+
+## Requirements
+
+Shade Studio runs on 64-bit Linux and Windows. Studio compiles games, and rebuilds itself for [project extensions](building.md#project-extensions), by running Rust's `cargo` on the engine source. Every machine that compiles games therefore needs a Rust toolchain and a C compiler. Players don't need any of this: a compiled game runs on its own.
+
+| | Linux | Windows |
+| --- | --- | --- |
+| Rust | Stable Rust with `cargo` and `rustc`, installed with [rustup](https://rustup.rs). | Stable Rust with `cargo` for `x86_64-pc-windows-gnu`, the target Shade builds Windows games for. |
+| C/C++ compiler | `cc` and `c++` (GCC or Clang). Some engine crates, such as the Luau VM, are C++. | MinGW-w64 `gcc` and `g++`, which the `x86_64-pc-windows-gnu` toolchain needs. |
+| System libraries | `pkg-config` and the development packages Bevy needs (ALSA, udev, X11, Wayland, xkbcommon). | None. |
+| Windows builds (optional) | The `x86_64-pc-windows-gnu` Rust target and the MinGW-w64 cross compiler. See [Cross-compiling for Windows](building.md#cross-compiling-for-windows). | Built-in. |
+
+The [installer](#with-the-installer) checks all of this. It can install Rust for you, and it shows the command for anything else that is missing.
+
+### Rust
+
+The installer's **Install Rust (rustup + cargo)** option, `shade_installer --install-rust` and the [install scripts](#with-a-script) download `rustup-init`, check its SHA-256 and run it. To install Rust yourself instead:
+
+- Linux: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal`, or follow [rustup.rs](https://rustup.rs).
+- Windows: download [rustup-init.exe for x86_64-pc-windows-gnu](https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-gnu/rustup-init.exe) and run `rustup-init.exe -y --default-host x86_64-pc-windows-gnu --profile minimal`.
+- If you already use Rust's MSVC toolchain on Windows, add the target instead: `rustup target add x86_64-pc-windows-gnu`. Build scripts still compile with MSVC, so keep the Visual Studio Build Tools your MSVC Rust uses.
+
+Studio looks for `cargo` in the `CARGO` environment variable, then on `PATH`, then in `~/.cargo/bin` (`%USERPROFILE%\.cargo\bin` on Windows, or `$CARGO_HOME/bin`), so a fresh rustup install works without restarting your session. If Compile can't find cargo, it says so and points here.
+
+### C compiler and system libraries (Linux)
+
+One command installs the compiler, `pkg-config` and Bevy's libraries:
+
+| Distribution | Command |
+| --- | --- |
+| Debian, Ubuntu, Mint | `sudo apt install build-essential pkg-config libx11-dev libasound2-dev libudev-dev libxkbcommon-x11-0 libwayland-dev libxkbcommon-dev` |
+| Arch, Manjaro, CachyOS | `sudo pacman -S --needed base-devel pkgconf libx11 alsa-lib systemd-libs libxcursor libxrandr libxi wayland libxkbcommon` |
+| Fedora | `sudo dnf install gcc gcc-c++ pkgconf-pkg-config libX11-devel alsa-lib-devel systemd-devel wayland-devel libxkbcommon-devel` |
+| openSUSE | `sudo zypper install gcc gcc-c++ pkg-config libX11-devel alsa-lib-devel libudev-devel wayland-devel libxkbcommon-devel` |
+
+The installer never runs these itself, because they need root.
+
+### MinGW-w64 (Windows)
+
+1. Install [MSYS2](https://www.msys2.org).
+2. Open the **MSYS2 MINGW64** shell and run `pacman -S --needed mingw-w64-x86_64-gcc`.
+3. Add `C:\msys64\mingw64\bin` to your `PATH`.
+
+When `gcc` isn't on `PATH`, Studio adds `C:\msys64\mingw64\bin` (or `C:\mingw64\bin`) to the `PATH` it gives cargo if `gcc.exe` is there. Any other MinGW-w64 GCC on `PATH` works too.
 
 ## Install
 
@@ -35,8 +79,17 @@ The installer window shows:
   - a folder with other files in it needs **Install into this folder anyway** ticked first, or **Use a Shade subfolder**;
   - a folder that already has a `bin` or `source` folder of its own, a file, or a folder you can't write to is refused.
 - **Shortcuts**: **Desktop**, **App menu** (Linux) or **Start menu** (Windows), and on Linux the `shade-studio` terminal command.
+- **Rust**: whether a working `cargo` was found (on `PATH` or in `~/.cargo/bin`). **Install Rust (rustup + cargo)** is ticked when it wasn't, and greyed out when Rust is already set up. Below it, **Also needed to compile games** lists the C compiler and system libraries (Linux) or MinGW-w64 (Windows), and on Linux the optional pieces for Windows builds, each with the command that installs it and a **Copy** button. See [Requirements](#requirements).
 
 **Install** downloads the archive for your system, checks its SHA-256 against the release's `SHA256SUMS`, puts the programs in `<folder>/bin` and the engine source in `<folder>/source` (with git when it is installed, otherwise the release's source archive), adds the shortcuts and records the version. A progress bar shows each step, and **Details** lists them. **Launch Studio** opens Studio when it's done.
+
+With **Install Rust** ticked, Install then sets up Rust:
+
+- Without rustup, it downloads `rustup-init` for `x86_64-unknown-linux-gnu` (`rustup-init.exe` for `x86_64-pc-windows-gnu` on Windows) from `static.rust-lang.org` over HTTPS, checks it against the published `rustup-init.sha256`, and runs `rustup-init -y --profile minimal --default-toolchain stable` (plus `--default-host x86_64-pc-windows-gnu` on Windows). rustup puts Rust in `~/.cargo` and `~/.rustup` (`CARGO_HOME` and `RUSTUP_HOME` if set) and adds `~/.cargo/bin` to `PATH`. If one of those folders already exists, it passes `--no-modify-path` so the undo below never touches your shell profile.
+- With rustup but no working toolchain, it runs `rustup toolchain install stable --profile minimal` and `rustup default stable` (`stable-x86_64-pc-windows-gnu` on Windows).
+- With Rust but without the target Shade builds for (the MSVC toolchain on Windows), it runs `rustup target add x86_64-pc-windows-gnu`.
+
+rustup's output appears in **Details**. **Cancel**, or a failure, removes what the unfinished Rust install added (with `rustup self uninstall` for a fresh install) and keeps everything that was there before. When Shade is already in the folder, **Install Rust only** does just this step.
 
 If Shade is already installed somewhere else and you choose another folder, the installer asks whether to **move** it (install into the new folder, then remove the old one, keeping the engine's build cache) or **keep** it and install a second copy. Either way the shortcuts point to the new folder, and the installer remembers it for next time.
 
@@ -60,6 +113,18 @@ irm https://raw.githubusercontent.com/thekingofspace/Shade/master/install/instal
 
 On Linux, Shade Studio appears in the app menu and on the desktop, and the `shade-studio` command opens it from a terminal. On Windows, it appears in the Start menu and on the desktop. To pin it to the dock, taskbar or Start, right-click it there and choose pin.
 
+When Rust isn't set up, the scripts ask whether to install it with rustup (checking `rustup-init`'s SHA-256 first). With no terminal to ask in, they install it. Set `SHADE_INSTALL_RUST` to `1` or `0` to decide in advance:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/thekingofspace/Shade/master/install/install.sh | SHADE_INSTALL_RUST=0 sh
+```
+
+```powershell
+$env:SHADE_INSTALL_RUST = '1'; irm https://raw.githubusercontent.com/thekingofspace/Shade/master/install/install.ps1 | iex
+```
+
+At the end they print the command for a missing C compiler and libraries (Linux) or the MinGW-w64 steps (Windows). If Rust can't be installed, the script still installs Shade and says so (`install.sh` then exits with status 1). When `rustup-init` fails on a machine that had no `~/.cargo` and `~/.rustup`, the script removes what it added with `rustup self uninstall`.
+
 ### Installer command line
 
 `shade_installer` (the installer, also copied into `<folder>/bin`) runs without a window when given one of `--install`, `--update`, `--uninstall` or `--check`:
@@ -70,7 +135,9 @@ On Linux, Shade Studio appears in the app menu and on the desktop, and the `shad
 | `--install` | Installs the latest release into the folder, or updates it. |
 | `--update` | Updates an existing install when a newer release exists. Shortcuts are left as they are. |
 | `--uninstall` | Removes the install and its shortcuts. |
-| `--check` | Prints the latest release and the version installed in the folder. |
+| `--check` | Prints the latest release, the version installed in the folder, and which [requirements](#requirements) for compiling games are found or missing. |
+| `--install-rust` | Also sets up Rust as described above. `--install` does this by default when no working cargo is found; with `--update` it runs even when Shade is already up to date. Without a mode, opens the window with the option ticked. |
+| `--no-install-rust` | Never sets up Rust. |
 | `--no-desktop`, `--no-menu`, `--no-command` | Skip the desktop shortcut, the app or Start menu shortcut, or the `shade-studio` command. |
 | `--keep-old` | When installing into a new folder, keep the previous install instead of moving it. |
 | `--force` | Reinstall even when the installed version is current. |
@@ -114,7 +181,7 @@ On Windows:
 Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Shade", "$([Environment]::GetFolderPath('Desktop'))\Shade Studio.lnk", "$([Environment]::GetFolderPath('Programs'))\Shade Studio.lnk"
 ```
 
-Projects and Studio's settings are not removed.
+Projects and Studio's settings are not removed, and neither is Rust. To remove Rust, run `rustup self uninstall`.
 
 ### Testing the installer and updates
 
@@ -128,6 +195,8 @@ Every location can be overridden with an environment variable, so installs and u
 | `SHADE_ICONS_DIR`, `SHADE_COMMAND_DIR` | Linux: the icon folder and the folder of the `shade-studio` link. |
 | `SHADE_UPDATE_API`, `SHADE_UPDATE_WEB`, `SHADE_UPDATE_REPO` | The GitHub API base (`https://api.github.com`), the web base used for the source (`https://github.com`) and the repository (`thekingofspace/Shade`). Point them at a local server that serves `repos/<repo>/releases/latest` to test a fake release. |
 | `SHADE_UPDATE_NO_GIT` | Fetch the engine source as an archive even when git is installed. |
+| `SHADE_RUSTUP_DIST` | The base URL `rustup-init` is downloaded from (`https://static.rust-lang.org/rustup/dist`), followed by `/<host triple>/rustup-init[.exe]` and `.sha256`. The installer refuses anything but HTTPS, except for `localhost` and `127.0.0.1`. The install scripts read it too. |
+| `CARGO_HOME`, `RUSTUP_HOME` | Where Rust is found and installed, as with rustup itself. |
 
 ## Build from source
 
@@ -135,8 +204,7 @@ To work on the engine itself, build Studio from the source instead.
 
 ### What you need
 
-- A stable Rust toolchain installed with `rustup`. The workspace uses Rust edition 2024.
-- On Linux, the system libraries Bevy needs (the ALSA and udev development packages).
+- Everything in [Requirements](#requirements): stable Rust with cargo (the workspace uses Rust edition 2024), a C/C++ compiler, and on Linux `pkg-config` and Bevy's system libraries.
 - The Shade source tree. Studio compiles games from this source later, so keep it on disk.
 
 ### Build and run Studio
@@ -168,6 +236,7 @@ If the folder has no `project.shade`, Studio creates a new project there, named 
 | `<project dir>` | Opens that project instead of the home screen. |
 | `--play` | Starts Play as soon as the project is open. |
 | `--screenshot <file.png>` | Waits about 420 frames, saves a PNG of the window, then exits. The saved window size is not used or changed. |
+| `--screenshot-viewport <file.png>` | The same, but the PNG holds only the 3D viewport, without Studio's panels. |
 | `--select <name>` | Selects every instance in the scene with that name. Can be repeated. |
 | `--tool <Select\|Move\|Scale\|Rotate>` | Opens the Modelling tab with that tool. |
 | `--tab modelling` | Opens the Modelling tab. |
@@ -175,6 +244,7 @@ If the folder has no `project.shade`, Studio creates a new project there, named 
 | `--open-sound-graph <path>` | Opens a `.shadsg` file in the sound graph editor. The path is relative to `assets/`. |
 | `--animate <path>` | Opens the animation editor with a `.shadanim` file (relative to `assets/`), using the selected Model as the rig. |
 | `--write-types <dir>` | Writes `types.d.luau` into that folder and exits. See [Generated types](types.md). |
+| `--resume <folder>` | Opens the project from a session snapshot in `.shade/reload/`. Reload Extensions passes it to the rebuilt Studio; you don't need it yourself. See [Reloading extensions](extensions.md#reloading-extensions-in-studio). |
 | `ipc <project dir> <action> [json]` | Sends one request to a running Studio. See [Studio IPC](ipc.md). |
 
 ## The home screen
@@ -238,9 +308,9 @@ Studio reads script files when you press Play, so edit them in any text editor. 
 A Script inserted somewhere other than GameScriptService does not run on the client. Server scripts go in **ServerScriptService**, under **Server** in the Explorer. A new server Script gets this template:
 
 ```lua
-local network = game:GetService("NetworkingService")
+local ConnectionService = game:GetService("ConnectionService")
 
-print("Server script started", network.IsServer)
+print("Server script started", ConnectionService.IsServer)
 ```
 
 ## Write a ModuleScript
@@ -316,4 +386,4 @@ Press Ctrl+S or **Save** on the Home tab. Save writes the open scene, `shared.sh
 - [Engine](engine.md): how the engine works.
 - [Services](api/services.md): what each service does.
 - [Server-side code](server.md): networking and data stores.
-- [Building games](building.md): compile a standalone game and server.
+- [Building games](building.md): compile a standalone game and server. Compiled games open with a short "Made with Shade" splash, which you can turn off in Settings > Project.

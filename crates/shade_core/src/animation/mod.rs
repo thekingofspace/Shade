@@ -421,7 +421,7 @@ pub fn release_animator(animator: &Instance) {
 }
 
 pub fn step_all(game: &Instance, delta: f32) {
-    for animator in crate::instance::game::live_matching(game, "animators", |instance| instance.class_name() == "Animator").iter() {
+    for animator in crate::instance::game::live_class_matching(game, "animators", &["Animator"], |instance| instance.class_name() == "Animator").iter() {
         step_animator(animator, delta);
     }
 }

@@ -286,12 +286,25 @@ fn cylinder(radius: f32, half_length: f32, origin: [f32; 3], direction: [f32; 3]
     (enter >= 0.0 && enter <= exit).then_some((enter, normal))
 }
 
-fn intersect_mesh_part(data: &MeshData, cframe: CFrame, size: Vector3, origin: Vector3, direction: Vector3) -> Option<(f32, Vector3)> {
+pub(crate) type Clip<'a> = Option<(&'a crate::overlap_box::Snapshot, crate::overlap_box::LayerKey)>;
+
+pub(crate) fn shown(clip: Clip, origin: Vector3, unit: Vector3, distance: f32) -> bool {
+    clip.is_none_or(|(snapshot, key)| snapshot.visible(key, (origin + unit * distance).to_vec3()))
+}
+
+pub(crate) fn overlap_snapshot() -> Option<Arc<crate::overlap_box::Snapshot>> {
+    crate::overlap_box::active().then(crate::overlap_box::snapshot).filter(|snapshot| !snapshot.is_empty())
+}
+
+fn intersect_mesh_part(data: &MeshData, cframe: CFrame, size: Vector3, origin: Vector3, direction: Vector3, clip: Clip) -> Option<(f32, Vector3)> {
     let scale = size.to_vec3() / data.size.max(Vec3::splat(1e-4));
     let inverse = cframe.inverse();
     let local_origin = inverse.point_to_world_space(origin).to_vec3() / scale;
     let local_direction = inverse.vector_to_world_space(direction).to_vec3() / scale;
-    let (distance, normal) = crate::mesh::intersect_mesh(data, local_origin, local_direction)?;
+    let (distance, normal) = match clip {
+        None => crate::mesh::intersect_mesh(data, local_origin, local_direction)?,
+        Some(_) => crate::mesh::intersect_mesh_where(data, local_origin, local_direction, |distance| shown(clip, origin, direction, distance))?,
+    };
     let world_normal = cframe.vector_to_world_space(Vector3::from_vec3((normal / scale).normalize_or_zero())).unit();
     Some((distance, world_normal))
 }
@@ -300,9 +313,16 @@ pub fn intersect_part(state: &BasePartState, origin: Vector3, direction: Vector3
     if !state.mesh_id.is_empty()
         && let Some(data) = crate::mesh::registered_mesh(&state.mesh_id)
     {
-        return intersect_mesh_part(&data, state.cframe, state.size, origin, direction);
+        return intersect_mesh_part(&data, state.cframe, state.size, origin, direction, None);
     }
     intersect_shape(state.shape, state.cframe, state.size, origin, direction)
+}
+
+pub(crate) fn intersect_clipped(mesh: Option<&MeshData>, shape: PartShape, cframe: CFrame, size: Vector3, origin: Vector3, unit: Vector3, clip: Clip) -> Option<(f32, Vector3)> {
+    match mesh {
+        Some(data) => intersect_mesh_part(data, cframe, size, origin, unit, clip),
+        None => intersect_shape(shape, cframe, size, origin, unit).filter(|(distance, _)| shown(clip, origin, unit, *distance)),
+    }
 }
 
 pub fn intersect_shape(shape: PartShape, cframe: CFrame, size: Vector3, origin: Vector3, direction: Vector3) -> Option<(f32, Vector3)> {
@@ -369,7 +389,7 @@ struct BrutePart {
     mesh: Option<String>,
 }
 
-fn part_hit(part: &BasePart, origin: Vector3, unit: Vector3, length: f32, mask: FlagMask, listed: &Listed, include: bool) -> Option<RayHit> {
+fn part_hit(part: &BasePart, origin: Vector3, unit: Vector3, length: f32, mask: FlagMask, listed: &Listed, include: bool, overlap: Option<&crate::overlap_box::Snapshot>) -> Option<RayHit> {
     let union = part.class_name() == "Union";
     let probe = part.read(|state| BrutePart {
         flags: state_flags(union, state),
@@ -385,10 +405,8 @@ fn part_hit(part: &BasePart, origin: Vector3, unit: Vector3, length: f32, mask: 
         return None;
     }
     let registered = probe.mesh.as_deref().and_then(crate::mesh::registered_mesh);
-    let (distance, normal) = match registered {
-        Some(data) => intersect_mesh_part(&data, probe.cframe, probe.size, origin, unit)?,
-        None => intersect_shape(probe.shape, probe.cframe, probe.size, origin, unit)?,
-    };
+    let clip = overlap.and_then(|snapshot| snapshot.part_key(part.instance()).map(|key| (snapshot, key)));
+    let (distance, normal) = intersect_clipped(registered.as_deref(), probe.shape, probe.cframe, probe.size, origin, unit, clip)?;
     (distance <= length).then(|| RayHit { part: part.clone(), position: origin + unit * distance, normal, distance })
 }
 
@@ -400,9 +418,10 @@ pub fn raycast_parts<'a>(parts: impl IntoIterator<Item = &'a BasePart>, origin: 
     let unit = direction * (1.0 / length);
     let mask = filter.flag_mask();
     let listed = Listed::ancestors(&filter.instances);
+    let overlap = overlap_snapshot();
     let mut best: Option<RayHit> = None;
     for part in parts {
-        let Some(hit) = part_hit(part, origin, unit, length, mask, &listed, filter.includes()) else {
+        let Some(hit) = part_hit(part, origin, unit, length, mask, &listed, filter.includes(), overlap.as_deref()) else {
             continue;
         };
         if best.as_ref().is_some_and(|best| best.distance <= hit.distance) {
@@ -421,7 +440,8 @@ pub fn raycast_all<'a>(parts: impl IntoIterator<Item = &'a BasePart>, origin: Ve
     let unit = direction * (1.0 / length);
     let mask = filter.flag_mask();
     let listed = Listed::ancestors(&filter.instances);
-    let mut hits: Vec<RayHit> = parts.into_iter().filter_map(|part| part_hit(part, origin, unit, length, mask, &listed, filter.includes())).collect();
+    let overlap = overlap_snapshot();
+    let mut hits: Vec<RayHit> = parts.into_iter().filter_map(|part| part_hit(part, origin, unit, length, mask, &listed, filter.includes(), overlap.as_deref())).collect();
     hits.sort_by(|a, b| a.distance.total_cmp(&b.distance));
     hits
 }

@@ -3,7 +3,7 @@
 A container that groups parts so they can be moved, scaled and measured as one.
 
 - **Inherits:** [BaseInstance](BaseInstance.md) › **Model**
-- **Inherited by:** [NaniteGroup](NaniteGroup.md)
+- **Inherited by:** [LayerInstance](LayerInstance.md), [NaniteGroup](NaniteGroup.md), [OverlapBox](OverlapBox.md)
 - **Creatable:** `Instance.new("Model")`. Studio's Insert menu lists it under Containers.
 
 A model's pivot is its `PrimaryPart`'s pivot when it has one. Otherwise it is the stored `WorldPivot`, and if none was ever set, the center of the parts' bounding box. Animated rigs are models too; see [Animation](Animation.md).

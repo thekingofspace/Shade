@@ -735,6 +735,57 @@ fn from_table(lua: &Lua, spec: Value, list: Value) -> mlua::Result<AnyUserData> 
     Ok(handle)
 }
 
+fn schema_value(layout: &Layout, item: Item) -> shade_net::Value {
+    match item {
+        Item::Scalar(kind) => shade_net::Value::EnumItem { enum_name: String::from("Allocation"), value: kind.value() },
+        Item::Record(id) => {
+            let mut table = shade_net::Table::new();
+            if let Some(record) = layout.record(id) {
+                for field in record.fields.iter() {
+                    table.map.push((shade_net::Value::String(field.name.as_bytes().to_vec()), schema_value(layout, field.item)));
+                }
+            }
+            shade_net::Value::Table(table)
+        }
+        Item::Array(id) => match layout.array(id) {
+            Some(array) => shade_net::Value::Table(shade_net::Table::array(vec![schema_value(layout, array.item), shade_net::Value::Number(array.count as f64)])),
+            None => shade_net::Value::Nil,
+        },
+    }
+}
+
+pub(crate) fn net_snapshot(lua: &Lua, value: &Value) -> Option<mlua::Result<shade_net::Value>> {
+    let node = alloc_raw::node_of(lua, value)?;
+    Some((|| {
+        let layout = node.core.layout.clone();
+        match node.view {
+            View::Record { record, base } => {
+                let size = layout.size(Item::Record(record));
+                let bytes = read_bytes(&node, base, size)?;
+                Ok(shade_net::Value::Alloc { schema: Box::new(schema_value(&layout, Item::Record(record))), count: 0, bytes })
+            }
+            View::Array { item, base, stride, .. } => {
+                let len = count(&node)?;
+                let size = layout.size(item);
+                let bytes = gather(&node, base, stride, size, 0, len)?;
+                Ok(shade_net::Value::Alloc { schema: Box::new(schema_value(&layout, item)), count: len as u64 + 1, bytes })
+            }
+        }
+    })())
+}
+
+pub(crate) fn net_restore(lua: &Lua, schema: Value, count: u64, bytes: &[u8]) -> mlua::Result<AnyUserData> {
+    let amount = if count == 0 { Value::Nil } else { Value::Number((count - 1) as f64) };
+    let handle = construct(lua, schema, amount)?;
+    let node = alloc_raw::node_of(lua, &Value::UserData(handle.clone())).ok_or_else(internal)?;
+    let expected = node.core.byte_len().map_err(fault)?;
+    if expected != bytes.len() {
+        return Err(failure(format!("the Alloc data is {} bytes but its schema needs {expected}", bytes.len())));
+    }
+    write_bytes(&node, 0, bytes)?;
+    Ok(handle)
+}
+
 fn spec(name: &'static str, label: &'static str, call: Call, dead_ok: bool, method: bool) -> MethodSpec {
     MethodSpec { name, label, call, dead_ok, method }
 }
@@ -886,3 +937,88 @@ crate::luau_types!(crate::typedefs::TypeSection::Globals, 45, r#"
 declare Alloc: AllocLibrary & AllocConstructor
 declare function Dealloc(buffer: AllocBuffer): ()
 "#);
+
+#[derive(Debug)]
+pub struct AllocSnapshot {
+    layout: Arc<Layout>,
+    item: Item,
+    len: usize,
+    array: bool,
+    bytes: Vec<u8>,
+}
+
+impl AllocSnapshot {
+    pub fn size(&self) -> usize {
+        self.bytes.len()
+    }
+}
+
+fn schema_of(layout: &Layout, item: Item) -> mlua::Result<Schema> {
+    Ok(match item {
+        Item::Scalar(kind) => Schema::Kind(kind),
+        Item::Record(id) => {
+            let record = layout.record(id).ok_or_else(internal)?;
+            let mut fields = Vec::with_capacity(record.fields.len());
+            for field in record.fields.iter() {
+                fields.push(SchemaField { name: field.name.to_string(), key: 0, schema: schema_of(layout, field.item)? });
+            }
+            Schema::Record(fields)
+        }
+        Item::Array(id) => {
+            let array = layout.array(id).ok_or_else(internal)?;
+            Schema::Array(Box::new(schema_of(layout, array.item)?), array.count)
+        }
+    })
+}
+
+fn pin_schema(lua: &Lua, pins: &Table, schema: &mut Schema) -> mlua::Result<()> {
+    match schema {
+        Schema::Kind(_) => {}
+        Schema::Array(element, _) => pin_schema(lua, pins, element)?,
+        Schema::Record(fields) => {
+            for field in fields {
+                let name = lua.create_string(&field.name)?;
+                pins.raw_set(&name, true)?;
+                field.key = name.as_bytes().as_ptr() as usize;
+                pin_schema(lua, pins, &mut field.schema)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn snapshot(lua: &Lua, value: &Value) -> Option<mlua::Result<AllocSnapshot>> {
+    let node = alloc_raw::node_of(lua, value)?;
+    let layout = node.core.layout.clone();
+    Some(match node.view {
+        View::Record { record, base } => {
+            let item = Item::Record(record);
+            read_bytes(&node, base, layout.size(item)).map(|bytes| AllocSnapshot { layout, item, len: 1, array: false, bytes })
+        }
+        View::Array { item, base, stride, .. } => count(&node).and_then(|len| {
+            let size = layout.size(item);
+            gather(&node, base, stride, size, 0, len).map(|bytes| AllocSnapshot { layout, item, len, array: true, bytes })
+        }),
+    })
+}
+
+pub(crate) fn restore(lua: &Lua, snapshot: &AllocSnapshot) -> mlua::Result<Value> {
+    let (pins, ledger) = state(lua)?;
+    let mut schema = schema_of(&snapshot.layout, snapshot.item)?;
+    pin_schema(lua, &pins, &mut schema)?;
+    let (layout, item) = Layout::build(schema).map_err(failure)?;
+    let view = if snapshot.array { View::Array { item, base: 0, stride: layout.size(item), count: Count::Root } } else { View::Record { record: record_id(item)?, base: 0 } };
+    let core = Core::new(Arc::new(layout), item, snapshot.len, snapshot.array, ledger.clone()).map_err(fault)?;
+    let node = Node { core, view, root: true };
+    write_bytes(&node, 0, &snapshot.bytes)?;
+    let handle = alloc_raw::push_node(lua, node)?;
+    charge(lua, &ledger, snapshot.bytes.len());
+    Ok(Value::UserData(handle))
+}
+
+fn record_id(item: Item) -> mlua::Result<u32> {
+    match item {
+        Item::Record(id) => Ok(id),
+        _ => Err(internal()),
+    }
+}

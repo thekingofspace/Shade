@@ -48,41 +48,45 @@ pub fn lua_to_variant(value: &Value) -> Variant {
     }
 }
 
-fn userdata_to_variant(userdata: &AnyUserData) -> Variant {
+pub(crate) fn userdata_variant(userdata: &AnyUserData) -> Option<Variant> {
     if let Ok(value) = userdata.borrow::<Vector3>() {
-        return Variant::Vector3(*value);
+        return Some(Variant::Vector3(*value));
     }
     if let Ok(value) = userdata.borrow::<CFrame>() {
-        return Variant::CFrame(*value);
+        return Some(Variant::CFrame(*value));
     }
     if let Ok(value) = userdata.borrow::<Color3>() {
-        return Variant::Color3(*value);
+        return Some(Variant::Color3(*value));
     }
     if let Ok(value) = userdata.borrow::<crate::datatypes::Vector2>() {
-        return Variant::Vector2(*value);
+        return Some(Variant::Vector2(*value));
     }
     if let Ok(value) = userdata.borrow::<crate::datatypes::UDim>() {
-        return Variant::UDim(*value);
+        return Some(Variant::UDim(*value));
     }
     if let Ok(value) = userdata.borrow::<crate::datatypes::UDim2>() {
-        return Variant::UDim2(*value);
+        return Some(Variant::UDim2(*value));
     }
     if let Ok(value) = userdata.borrow::<crate::datatypes::Rect>() {
-        return Variant::Rect(*value);
+        return Some(Variant::Rect(*value));
     }
     if let Ok(value) = userdata.borrow::<crate::datatypes::ColorSequence>() {
-        return Variant::ColorSequence(value.clone());
+        return Some(Variant::ColorSequence(value.clone()));
     }
     if let Ok(value) = userdata.borrow::<crate::datatypes::NumberSequence>() {
-        return Variant::NumberSequence(value.clone());
+        return Some(Variant::NumberSequence(value.clone()));
     }
     if let Ok(value) = userdata.borrow::<super::enum_api::LuaEnumItem>().map(|item| item.0) {
-        return Variant::Enum(value);
+        return Some(Variant::Enum(value));
     }
     if let Ok(value) = userdata.borrow::<LuaInstance>() {
-        return Variant::Instance(Some(value.0.clone()));
+        return Some(Variant::Instance(Some(value.0.clone())));
     }
-    Variant::Nil
+    None
+}
+
+fn userdata_to_variant(userdata: &AnyUserData) -> Variant {
+    userdata_variant(userdata).unwrap_or(Variant::Nil)
 }
 
 fn conversion_error(value: &Value, to: &'static str) -> Error {

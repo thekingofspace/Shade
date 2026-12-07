@@ -672,7 +672,9 @@ fn asset_filter(name: &str) -> Option<AssetFilter> {
         "Animation" => AssetFilter::Animation,
         "Audio" => AssetFilter::Audio,
         "SoundGraph" => AssetFilter::SoundGraph,
+        "TerrainGraph" => AssetFilter::TerrainGraph,
         "Font" => AssetFilter::Font,
+        "Video" => AssetFilter::Video,
         "Any" => AssetFilter::Any,
         _ => return None,
     })

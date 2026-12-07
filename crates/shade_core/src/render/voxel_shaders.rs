@@ -4,6 +4,10 @@ struct VoxelSlots {
     surface: array<vec4<f32>, 4>,
     emissive: array<vec4<f32>, 4>,
     waves: array<vec4<f32>, 4>,
+    water_a: array<vec4<f32>, 4>,
+    water_b: array<vec4<f32>, 4>,
+    water_c: array<vec4<f32>, 4>,
+    water_d: array<vec4<f32>, 4>,
     trains: array<vec4<f32>, VOXEL_TRAIN_SLOTS>,
 };
 
@@ -116,6 +120,9 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
         weights = voxel_weights(vertex.color);
         out.color = vertex.color;
     }
+    @if(VERTEX_UVS_A) {
+        out.uv = vertex.uv;
+    }
     let wave = voxel_wave(world.xz, weights, globals.time, 0.0);
     world = vec4<f32>(world.xyz + wave.offset, world.w);
     @if(VERTEX_NORMALS) {
@@ -181,6 +188,31 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
     var scatter = vec3<f32>(0.0);
     var reflectance = 0.5;
+    var shallow = vec3<f32>(0.0);
+    var deep = vec3<f32>(0.0);
+    var clarity = 0.0;
+    var custom = 0.0;
+    var tuning = vec4<f32>(0.0);
+    var foam_tone = vec3<f32>(0.0);
+    var water_reflectance = 0.0;
+    for (var slot = 0; slot < 4; slot++) {
+        if (voxel.waves[slot].x > 0.5) {
+            let share = weights[slot] / max(water, 0.0001);
+            shallow += voxel.water_a[slot].rgb * share;
+            clarity += voxel.water_a[slot].w * share;
+            deep += voxel.water_b[slot].rgb * share;
+            custom += voxel.water_b[slot].w * share;
+            tuning += voxel.water_c[slot] * share;
+            foam_tone += voxel.water_d[slot].rgb * share;
+            water_reflectance += voxel.water_d[slot].w * share;
+        }
+    }
+    var depth = -1.0;
+    @if(VERTEX_UVS_A) {
+        if (in.uv.y > 0.5) {
+            depth = in.uv.x;
+        }
+    }
     if (water > 0.01) {
         let time = globals.time;
         let to_eye = view.world_position - position;
@@ -205,7 +237,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let base_b = voxel_noise(detail_b);
         let slope_a = vec2<f32>(voxel_noise(detail_a + vec2<f32>(e, 0.0)) - base_a, voxel_noise(detail_a + vec2<f32>(0.0, e)) - base_a) / e;
         let slope_b = vec2<f32>(voxel_noise(detail_b + vec2<f32>(e, 0.0)) - base_b, voxel_noise(detail_b + vec2<f32>(0.0, e)) - base_b) / e;
-        let ripple = (slope_a * 0.1 + slope_b * 0.045) * water * top * near;
+        let ripple = (slope_a * 0.1 + slope_b * 0.045) * water * top * near * tuning.z;
         shading = normalize(shading + vec3<f32>(-ripple.x, 0.0, -ripple.y));
         let eye = to_eye / max(distance, 0.0001);
         let mirrored = reflect(-eye, shading);
@@ -218,16 +250,21 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let jacobian = (1.0 - wave.fold.x) * (1.0 - wave.fold.y) - wave.fold.z * wave.fold.z;
         let rough_sea = smoothstep(0.6, 3.2, wave.amplitude / max(water, 0.01));
         let breaking = smoothstep(mix(0.42, 0.22, rough_sea), mix(0.6, 0.42, rough_sea), 1.0 - jacobian) * smoothstep(-0.05, 0.35, height);
-        let whitecap = breaking * mix(0.4, 1.0, rough_sea) * smoothstep(0.3, 0.6, streaks) * top;
+        let whitecap = breaking * mix(0.4, 1.0, rough_sea) * smoothstep(0.3, 0.6, streaks) * top * tuning.x;
         let shore = smoothstep(0.2, 0.6, water) * (1.0 - smoothstep(0.82, 0.97, water));
         let surge = 0.5 + 0.5 * sin(time * 1.6 - (origin.x + origin.y) * 0.12);
         let wake = min(voxel_foam_coverage(vec3<f32>(origin.x, position.y, origin.y)), 1.0) * 0.84;
-        let coverage = clamp(wake + whitecap * 1.3 + shore * (0.35 + 0.45 * surge), 0.0, 1.0);
+        let coverage = clamp(wake + whitecap * 1.3 + shore * (0.35 + 0.45 * surge) * tuning.y, 0.0, 1.0);
         let bubbles = voxel_noise(origin * 1.3 + vec2<f32>(time * 0.21, -time * 0.16)) * 0.5 + voxel_noise(origin * 3.7 - vec2<f32>(time * 0.35, time * 0.27)) * 0.33 + voxel_noise(origin * 9.0 + vec2<f32>(time * 0.6, 0.0)) * 0.17;
         let threshold = 1.0 - coverage * 0.88;
         let foam = smoothstep(threshold - 0.12, threshold + 0.16, bubbles) * smoothstep(0.01, 0.12, coverage) * water;
+        if (custom > 0.01 && depth >= 0.0) {
+            let murk = 1.0 - exp(-depth / max(clarity, 0.01));
+            let body = mix(shallow, deep, murk);
+            color = mix(color, body, custom * 0.85 * water * (1.0 - foam));
+        }
         let hue = color / max(max(color.r, color.g), max(color.b, 0.0001));
-        let tint = mix(hue, vec3<f32>(0.1, 0.85, 0.7), 0.55) * 0.3;
+        let tint = mix(mix(hue, vec3<f32>(0.1, 0.85, 0.7), 0.55) * 0.3, shallow * 0.45, custom);
         let thickness = smoothstep(-0.3, 1.0, height);
         color = mix(color, tint * 0.6, (thickness * thickness * 0.22 + shore * 0.4) * water * (1.0 - foam));
         if (lights.n_directional_lights > 0u) {
@@ -237,12 +274,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let back = pow(clamp(dot(eye, -through), 0.0, 1.0), 3.0);
             let daylight = clamp(to_sun.y * 5.0 + 0.2, 0.0, 1.0);
             let amount = (0.1 + 1.8 * back) * thickness * thickness * daylight * water * (1.0 - foam) * top;
-            scatter = tint * amount * sun.color.rgb * view.exposure * 0.3183;
+            scatter = tint * amount * sun.color.rgb * view.exposure * 0.3183 * tuning.w;
         }
-        color = mix(color, vec3<f32>(0.9, 0.94, 0.96) * (0.86 + 0.14 * bubbles), foam * 0.9);
+        color = mix(color, foam_tone * (0.86 + 0.14 * bubbles), foam * 0.9);
         roughness = mix(roughness, max(roughness, 0.14), smoothstep(80.0, 400.0, distance) * water);
         roughness = mix(roughness, 0.7, foam);
-        reflectance = mix(mix(0.5, 0.36, water), 0.2, below);
+        reflectance = mix(mix(0.5, water_reflectance, water), 0.2, below);
         pbr_input.N = normalize(mix(shading, surface, foam * 0.6));
     }
     pbr_input.material.base_color = vec4<f32>(color, 1.0);

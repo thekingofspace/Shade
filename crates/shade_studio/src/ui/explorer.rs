@@ -27,7 +27,7 @@ struct Walk {
 }
 
 fn collapse_id(instance: &Instance) -> egui::Id {
-    egui::Id::new(("explorer", instance.uuid()))
+    super::explorer_collapse_id(instance.uuid())
 }
 
 fn add_child_popup_id(instance: &Instance) -> egui::Id {

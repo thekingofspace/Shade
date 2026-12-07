@@ -455,3 +455,140 @@ fn raycast_benchmark() {
         after_mutation.as_secs_f64() * 1000.0,
     );
 }
+
+fn clipped_reference(parts: &[BasePart], origin: Vector3, direction: Vector3, filter: &RayFilter) -> Vec<RayHit> {
+    let length = direction.magnitude();
+    if length < EPSILON {
+        return Vec::new();
+    }
+    let unit = direction * (1.0 / length);
+    let snapshot = crate::overlap_box::snapshot();
+    let mut hits: Vec<RayHit> = parts
+        .iter()
+        .filter_map(|part| reference_hit(part, origin, unit, length, filter))
+        .filter(|hit| snapshot.part_key(hit.part.instance()).is_none_or(|key| snapshot.visible(key, hit.position.to_vec3())))
+        .collect();
+    hits.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+    hits
+}
+
+fn layered_part(rng: &mut Rng, index: usize, extent: f32, parent: &Instance) {
+    let part = Part::new();
+    part.instance().set_name(format!("L{index}")).unwrap();
+    let shape = [PartShape::Block, PartShape::Wedge, PartShape::Ball, PartShape::Cylinder][rng.below(4)];
+    let size = Vector3::new(rng.range(0.5, 9.0), rng.range(0.5, 9.0), rng.range(0.5, 9.0));
+    let rotation = if rng.below(3) == 0 { CFrame::IDENTITY } else { CFrame::from_euler_angles_yxz(rng.range(-3.2, 3.2), rng.range(-3.2, 3.2), rng.range(-3.2, 3.2)) };
+    let position = rng.vector(extent);
+    part.set_shape(shape);
+    part.set_size(size);
+    part.set_property("CFrame", Variant::CFrame(rotation.with_position(position))).unwrap();
+    part.set_parent(Some(parent)).unwrap();
+}
+
+fn place_region(rng: &mut Rng, layer: &Instance, extent: f32) {
+    let size = Vector3::new(rng.range(6.0, 30.0), rng.range(6.0, 30.0), rng.range(6.0, 30.0));
+    let rotation = CFrame::from_euler_angles_yxz(rng.range(-3.2, 3.2), rng.range(-3.2, 3.2), rng.range(-3.2, 3.2));
+    layer.set_property("CFrame", Variant::CFrame(rotation.with_position(rng.vector(extent * 0.6)))).unwrap();
+    layer.set_property("Size", Variant::Vector3(size)).unwrap();
+}
+
+fn compare_layered(game: &Instance, rng: &mut Rng, rays: usize, extent: f32) -> usize {
+    let parts = workspace_parts(game);
+    let mut hits = 0;
+    for index in 0..rays {
+        let filter = RayFilter::default();
+        let (origin, direction) = random_ray(rng, extent);
+        let expected = clipped_reference(&parts, origin, direction, &filter);
+        let actual = raycast(game, origin, direction, &filter);
+        let nearest = expected.first().cloned();
+        assert!(same(&nearest, &actual), "layered ray {index} from {origin} dir {direction}: expected {} got {}", describe(&nearest), describe(&actual));
+        hits += usize::from(nearest.is_some());
+        if index % 4 == 0 {
+            let actual_all = raycast_all_in(game, origin, direction, &filter);
+            assert_eq!(expected.len(), actual_all.len(), "layered ray {index} all-hits count");
+            for (a, b) in expected.iter().zip(&actual_all) {
+                assert!(same(&Some(a.clone()), &Some(b.clone())), "layered ray {index} all-hits order");
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn layered_parts_are_clipped_like_brute_force() {
+    use crate::instance::overlap::{LAYER_INSTANCE_NAME, OVERLAP_BOX_NAME, base_layer};
+    let _guard = crate::overlap_box::STYLE_GUARD.read();
+    let extent = 40.0;
+    let mut rng = Rng(4242);
+    let game = DataModel::new(None);
+    let workspace = game.workspace().unwrap();
+    let overlap = Instance::new(OVERLAP_BOX_NAME).unwrap();
+    overlap.set_parent(Some(workspace.instance())).unwrap();
+    let base = base_layer(&overlap).unwrap();
+    let mut cuts = Vec::new();
+    for (index, shape) in ["Box", "Sphere", "Cylinder", "Sphere"].into_iter().enumerate() {
+        let layer = Instance::new(LAYER_INSTANCE_NAME).unwrap();
+        layer.set_name(format!("Cut{index}")).unwrap();
+        layer.set_parent(Some(&overlap)).unwrap();
+        layer.set_property("Shape", Variant::String(shape.to_string())).unwrap();
+        layer.set_property("Priority", Variant::Number(rng.below(3) as f64)).unwrap();
+        place_region(&mut rng, &layer, extent);
+        cuts.push(layer);
+    }
+    for index in 0..500 {
+        let parent = match rng.below(4) {
+            0 => workspace.instance().clone(),
+            1 | 2 => base.clone(),
+            _ => cuts[rng.below(cuts.len())].clone(),
+        };
+        layered_part(&mut rng, index, extent, &parent);
+    }
+    let hits = compare_layered(game.instance(), &mut rng, 1500, extent);
+    assert!(hits > 100, "random rays should hit something ({hits})");
+    for _ in 0..3 {
+        for layer in &cuts {
+            place_region(&mut rng, layer, extent);
+        }
+        compare_layered(game.instance(), &mut rng, 400, extent);
+    }
+    overlap.set_property("Enabled", Variant::Bool(false)).unwrap();
+    compare_layered(game.instance(), &mut rng, 300, extent);
+    overlap.set_property("Enabled", Variant::Bool(true)).unwrap();
+    compare_layered(game.instance(), &mut rng, 300, extent);
+}
+
+#[test]
+fn rays_pass_through_hidden_base_and_hit_the_cut_out() {
+    use crate::instance::overlap::{OVERLAP_BOX_NAME, base_layer, layers};
+    let _guard = crate::overlap_box::STYLE_GUARD.read();
+    let game = DataModel::new(None);
+    let workspace = game.workspace().unwrap();
+    let overlap = Instance::new(OVERLAP_BOX_NAME).unwrap();
+    overlap.set_parent(Some(workspace.instance())).unwrap();
+    let base = base_layer(&overlap).unwrap();
+    let cut = layers(&overlap).into_iter().find(|layer| layer != &base).unwrap();
+    cut.set_property("CFrame", Variant::CFrame(CFrame::IDENTITY)).unwrap();
+    cut.set_property("Size", Variant::Vector3(Vector3::new(10.0, 10.0, 10.0))).unwrap();
+    let wall = Part::new();
+    wall.set_size(Vector3::new(1.0, 40.0, 40.0));
+    wall.set_position(Vector3::new(0.0, 0.0, 0.0));
+    wall.set_parent(Some(&base)).unwrap();
+    let ruin = Part::new();
+    ruin.set_size(Vector3::new(1.0, 40.0, 40.0));
+    ruin.set_position(Vector3::new(2.0, 0.0, 0.0));
+    ruin.set_parent(Some(&cut)).unwrap();
+    let right = Vector3::new(40.0, 0.0, 0.0);
+    let inside = raycast(game.instance(), Vector3::new(-20.0, 0.0, 0.0), right, &RayFilter::default()).unwrap();
+    assert_eq!(inside.part.instance(), ruin.instance(), "inside the region the base wall is cut away");
+    let outside = raycast(game.instance(), Vector3::new(-20.0, 12.0, 0.0), right, &RayFilter::default()).unwrap();
+    assert_eq!(outside.part.instance(), wall.instance(), "outside the region the base wall stays");
+    cut.set_property("Position", Variant::Vector3(Vector3::new(0.0, 12.0, 0.0))).unwrap();
+    let moved = raycast(game.instance(), Vector3::new(-20.0, 12.0, 0.0), right, &RayFilter::default()).unwrap();
+    assert_eq!(moved.part.instance(), ruin.instance(), "moving the region moves the cut");
+    let behind = raycast(game.instance(), Vector3::new(-20.0, 0.0, 0.0), right, &RayFilter::default()).unwrap();
+    assert_eq!(behind.part.instance(), wall.instance());
+    ruin.set_parent(Some(workspace.instance())).unwrap();
+    let ruin_ray = Vector3::new(21.0, 0.0, 0.0);
+    let void = raycast(game.instance(), Vector3::new(-20.0, 12.0, 0.0), ruin_ray, &RayFilter::default());
+    assert!(void.is_none(), "an empty cut-out leaves a void");
+}

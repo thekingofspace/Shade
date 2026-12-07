@@ -59,6 +59,9 @@ pub fn properties_panel(ui: &mut egui::Ui, state: &StudioState, actions: &mut Ve
             }
         }
         shader_section(ui, state, &instance, actions);
+        if instance.class_name() == "TerrainGenerator" {
+            terrain_section(ui, state, &instance, actions);
+        }
         if !exposed {
             super::expose_section::expose_section(ui, state, &instance, actions);
         }
@@ -596,7 +599,7 @@ fn attributes_section(ui: &mut egui::Ui, instance: &Instance, actions: &mut Vec<
 }
 
 pub fn refresh_shader_panel(state: &mut StudioState, graphs: &mut shade_core::render::shad::ShaderGraphs, root: &std::path::Path) {
-    let Some(instance) = state.selection.clone().filter(|instance| !instance.is_destroyed() && parameters::has_shader_data(instance)) else {
+    let Some(instance) = state.selection.clone().filter(|instance| !instance.is_destroyed() && parameters::has_shader_data(instance) && instance.class_name() != "TerrainGenerator") else {
         state.shader_panel = None;
         return;
     };
@@ -641,6 +644,86 @@ fn parameter_editor(ui: &mut egui::Ui, kind: ParameterKind, value: [f32; 4]) -> 
             .then_some([rgb[0], rgb[1], rgb[2], 1.0])
         }
     }
+}
+
+fn terrain_section(ui: &mut egui::Ui, state: &StudioState, instance: &Instance, actions: &mut Vec<Action>) {
+    use shade_core::voxel::terrain::plan::ParamKind;
+    use shade_core::voxel::terrain::plans::{PlanState, request};
+    let Some(terrain) = instance.with_state(|state: &shade_core::instance::voxel::TerrainGeneratorState| state.clone()) else {
+        return;
+    };
+    egui::CollapsingHeader::new("Terrain Parameters").id_salt(("terrain_section", instance.uuid())).default_open(true).show(ui, |ui| {
+        if terrain.graph.trim().is_empty() {
+            ui.weak("Set Graph to a .shadterrain asset to list its parameters.");
+            return;
+        }
+        let path = state.vfs.root().join(&terrain.graph);
+        let plan = match request(&path) {
+            PlanState::Loading => {
+                ui.weak("Compiling terrain graph…");
+                return;
+            }
+            PlanState::Failed(error, _) => {
+                ui.colored_label(ui.visuals().error_fg_color, format!("Graph error: {}", error.message));
+                return;
+            }
+            PlanState::Ready(plan, _) => plan,
+        };
+        ui.horizontal(|ui| {
+            if ui.button("⟳ Generate").on_hover_text("Regenerate this terrain now").clicked() {
+                shade_core::render::terrain::request_regenerate(instance);
+            }
+            if ui.button("Clear").on_hover_text("Remove this generator's terrain").clicked() {
+                shade_core::render::terrain::clear_generator(instance);
+            }
+            if ui.button("Edit Graph").clicked() {
+                actions.push(Action::OpenTerrainGraph(path.clone()));
+            }
+        });
+        if plan.parameters.is_empty() {
+            ui.weak("This graph has no Parameter nodes.");
+            return;
+        }
+        egui::Grid::new(("terrain_parameters", instance.uuid())).num_columns(2).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
+            for parameter in &plan.parameters {
+                let stored = terrain.parameters.get(&parameter.name).copied();
+                let material = terrain.textures.get(&parameter.name).and_then(|value| value.strip_prefix(shade_core::scripting::terrain_api::MATERIAL_PREFIX)).map(str::to_string);
+                ui.horizontal(|ui| {
+                    let set = stored.is_some() || material.is_some();
+                    let label = if set { egui::RichText::new(&parameter.name).strong() } else { egui::RichText::new(&parameter.name) };
+                    ui.label(label).on_hover_text(format!("{} parameter", parameter.kind.name()));
+                    if set && ui.small_button("↺").on_hover_text("Use the graph's default").clicked() {
+                        actions.push(Action::SetShaderParameter { instance: instance.clone(), name: parameter.name.clone(), value: None });
+                        actions.push(Action::SetShaderTexture { instance: instance.clone(), name: parameter.name.clone(), path: None });
+                    }
+                });
+                let default = parameter.default.map(|value| if value.is_finite() { value } else { 0.0 });
+                let current = stored.map(|value| value.value).unwrap_or([default[0], default[1], default[2], 1.0]);
+                match parameter.kind {
+                    ParamKind::Material => {
+                        let mut name = material.clone().unwrap_or_default();
+                        let response = ui.add(egui::TextEdit::singleline(&mut name).hint_text(parameter.default_material.clone().unwrap_or_else(|| String::from("Material name"))).desired_width(140.0));
+                        if response.lost_focus() && Some(&name) != material.as_ref() {
+                            let path = (!name.trim().is_empty()).then(|| format!("{}{}", shade_core::scripting::terrain_api::MATERIAL_PREFIX, name.trim()));
+                            actions.push(Action::SetShaderTexture { instance: instance.clone(), name: parameter.name.clone(), path });
+                        }
+                    }
+                    kind => {
+                        let shader_kind = match kind {
+                            ParamKind::Bool => ParameterKind::Bool,
+                            ParamKind::Vector => ParameterKind::Vector3,
+                            ParamKind::Color => ParameterKind::Color3,
+                            _ => ParameterKind::Number,
+                        };
+                        if let Some(edited) = parameter_editor(ui, shader_kind, current) {
+                            actions.push(Action::SetShaderParameter { instance: instance.clone(), name: parameter.name.clone(), value: Some(ShaderParameter::new(shader_kind, edited)) });
+                        }
+                    }
+                }
+                ui.end_row();
+            }
+        });
+    });
 }
 
 fn shader_section(ui: &mut egui::Ui, state: &StudioState, instance: &Instance, actions: &mut Vec<Action>) {

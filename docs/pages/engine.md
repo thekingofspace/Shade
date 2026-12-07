@@ -56,7 +56,7 @@ Every service class has a scope that decides which tree it lives in:
 | Scope | Lives in | Services |
 | --- | --- | --- |
 | Client | every scene | Workspace, FileStorage, GameStorage, RenderedStorage, GameUI, GameScriptService, LightingService, SoundService, UserInputService (hidden), PhysicsService (hidden), TweenService (hidden) |
-| Both | every scene and the server | AssetService, DataStoreService, DebrisService, EnvironmentService, MemoryService, NetworkingService, RunService, SceneService (all hidden) |
+| Both | every scene and the server | AssetService, ConnectionService, DataStoreService, DebrisService, EnvironmentService, MemoryService, NetworkingService, RunService, SceneService (all hidden) |
 | Shared | the Shared tree | GameModuleService |
 | Server | the Server tree | ServerScriptService, BuildService (hidden) |
 
@@ -115,8 +115,11 @@ The renderer is a Bevy plugin in `shade_core`. Studio's viewport and the player 
 - `LightingService.Technology` picks the lighting mode:
   - **Soft**: no sun shadow maps and brighter ambient light.
   - **Realistic**: sun shadows, Bevy's physical atmosphere, SSAO and FXAA.
-- `Skybox` (inside LightingService) holds `TimeOfDay`, `Clouds` and `Atmosphere`. LightingService also holds `PostProcessing` and `LightManager`. Dense fog (`Atmosphere.Density`) covers the sky as well.
+- `Skybox` (inside LightingService) holds `TimeOfDay`, up to four `Clouds` layers, `SkyImage`, `VolumetricClouds` and `Atmosphere`. LightingService also holds `PostProcessing` and `LightManager`. Dense fog (`Atmosphere.Density`) covers the sky as well.
+- `SkyImage` replaces the generated sky (and, with Realistic lighting, the physical atmosphere) with a panorama or six cube faces, and can light the scene from it.
+- `VolumetricClouds` are raymarched 3D clouds you can fly through, rendered at reduced resolution with temporal smoothing and depth-aware upscaling; they cost nothing when absent.
 - Part lights must be parented to a BasePart.
+- A `PostProcessingVolume` in a Model, Folder, part or overlap layer applies its effect children (outline, cel shading, posterize, pixelate, color grade, blur, custom post shader) to the pixels of just those parts. See [Post-processing volumes](post-volumes.md).
 - RunService has display settings: `MaxFrameRate`, `VSync`, `AntiAliasing`, `Sharpening`, `RenderScale`, `UpscaleFilter` and window settings. Window and render scale settings only apply in the player, not in Studio.
 - Textures live on the GPU only and are dropped when nothing uses them.
 
@@ -131,7 +134,7 @@ Shade has two kinds of shader files:
 | `.shad` | A JSON node graph | Studio's shader graph editor |
 | `.shadcode` | WGSL code with a `surface` function, a `medium` function, or both | Any text editor |
 
-`Material`, `Shadable`, `EffectMedium` and `PostProcessing` use a shader through their `Shader` property. See [Shaders](shaders.md). A Shadable, placed inside a BasePart, draws its shader as a blended layer over the part's mesh without replacing the part's material. Scripts pass values to the shader of a Material or Shadable with `SetParameter`. Graph shaders read them with the Parameter node and code shaders with `parameter("Name")`. Shaders compile on a background thread and recompile when their file changes.
+`Material`, `Shadable`, `EffectMedium`, `ShaderEffect` and `PostProcessing` use a shader through their `Shader` property. See [Shaders](shaders.md). A Shadable, placed inside a BasePart, draws its shader as a blended layer over the part's mesh without replacing the part's material. Scripts pass values to the shader of a Material or Shadable with `SetParameter`. Graph shaders read them with the Parameter node and code shaders with `parameter("Name")`. Shaders compile on a background thread and recompile when their file changes.
 
 ## Physics
 
@@ -202,7 +205,7 @@ The [heap](api/globals.md#heap) global reports memory and live instance counts p
 
 ## Networking
 
-The client and the server talk through NetworkingService. In Studio, Play starts a local server and connects to it. The player connects to the address in `NetworkingService.ServerAddress` when a scene loads. See [Server-side code](server.md).
+The client and the server talk through [ConnectionService](connections.md): the server's scripts call `Connect()` to accept players, clients call `Connect(address)`, and data moves over channels the server opens. In Studio, Play starts a local server; `ConnectionService:GetServerAddress()` returns its address. The deprecated NetworkingService still connects automatically: the player connects to the address in `NetworkingService.ServerAddress` when a scene loads. Other languages can speak the same [protocol](connection-protocol.md). See [Server-side code](server.md).
 
 ## Extensions
 

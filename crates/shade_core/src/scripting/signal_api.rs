@@ -25,8 +25,8 @@ impl UserData for LuaSignal {
             runtime.track_binding(&callback, &binding);
             Ok(LuaBinding(binding))
         });
-        methods.add_method("UnbindAction", |_, this, id: String| Ok(this.0.unbind(&id)));
-        methods.add_method("FindBinding", |_, this, id: String| Ok(this.0.find(&id).map(LuaBinding)));
+        methods.add_method("UnbindAction", |lua, this, id: String| Ok(this.0.unbind_in(&id, lua)));
+        methods.add_method("FindBinding", |lua, this, id: String| Ok(this.0.find_in(&id, lua).map(LuaBinding)));
         methods.add_method("Fire", |_, this, args: MultiValue| {
             this.0.fire_args(SignalArgs::Lua(args));
             Ok(())

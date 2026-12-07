@@ -4,35 +4,39 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use parking_lot::RwLock;
-use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::NetworkHub;
+pub use shade_net::stream::{TransportReader, TransportStream, TransportWriter};
 
-pub type TransportReader = Box<dyn AsyncRead + Send + Unpin>;
-pub type TransportWriter = Box<dyn AsyncWrite + Send + Unpin>;
 pub type ConnectFuture = Pin<Box<dyn Future<Output = io::Result<TransportStream>> + Send>>;
 
-pub struct TransportStream {
-    pub reader: TransportReader,
-    pub writer: TransportWriter,
-}
+#[derive(Clone)]
+pub struct ConnectionAcceptor(shade_net::Endpoint);
 
-impl TransportStream {
-    pub fn new(reader: impl AsyncRead + Send + Unpin + 'static, writer: impl AsyncWrite + Send + Unpin + 'static) -> Self {
-        Self { reader: Box::new(reader), writer: Box::new(writer) }
+impl ConnectionAcceptor {
+    pub fn new(endpoint: shade_net::Endpoint) -> Self {
+        Self(endpoint)
     }
 
-    pub fn tcp(stream: tokio::net::TcpStream) -> Self {
-        let _ = stream.set_nodelay(true);
-        let (reader, writer) = stream.into_split();
-        Self::new(reader, writer)
+    pub fn accept(&self, stream: TransportStream) -> Result<(), String> {
+        if !self.0.is_open() {
+            return Err(String::from("the connection is closed"));
+        }
+        self.0.accept(stream);
+        Ok(())
     }
 
-    pub fn pair(buffer: usize) -> (Self, Self) {
-        let (first, second) = tokio::io::duplex(buffer.max(1024));
-        let (first_reader, first_writer) = tokio::io::split(first);
-        let (second_reader, second_writer) = tokio::io::split(second);
-        (Self::new(first_reader, first_writer), Self::new(second_reader, second_writer))
+    pub fn is_open(&self) -> bool {
+        self.0.is_open()
+    }
+
+    pub async fn closed(&self) {
+        let mut signal = self.0.closed_signal();
+        let _ = signal.wait_for(|closed| *closed).await;
+    }
+
+    pub fn endpoint(&self) -> &shade_net::Endpoint {
+        &self.0
     }
 }
 
@@ -44,6 +48,11 @@ pub trait NetworkTransport: Send + Sync + 'static {
     fn listen(&self, address: &str, hub: NetworkHub) -> io::Result<()> {
         let _ = (address, hub);
         Err(io::Error::new(io::ErrorKind::Unsupported, format!("the {} transport cannot host a server", self.scheme())))
+    }
+
+    fn listen_connections(&self, address: &str, acceptor: ConnectionAcceptor) -> io::Result<()> {
+        let _ = (address, acceptor);
+        Err(io::Error::new(io::ErrorKind::Unsupported, format!("the {} transport cannot host ConnectionService endpoints", self.scheme())))
     }
 }
 

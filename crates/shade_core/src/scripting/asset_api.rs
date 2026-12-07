@@ -33,7 +33,7 @@ pub struct LuaAssetRef(pub String);
 impl LuaAssetRef {
     fn kind(&self) -> &'static str {
         use crate::instance::AssetFilter;
-        [AssetFilter::Mesh, AssetFilter::Image, AssetFilter::Shader]
+        [AssetFilter::Mesh, AssetFilter::Image, AssetFilter::Shader, AssetFilter::Video]
             .into_iter()
             .find(|filter| filter.accepts(&self.0))
             .map(AssetFilter::name)
@@ -144,6 +144,9 @@ pub fn asset_methods(lua: &Lua, wrap_yielding: &Function) -> mlua::Result<Vec<(&
     let save = lua.create_function(|lua, (thread, _, asset, path): (Thread, Instance, AnyUserData, String)| {
         let asset = asset.borrow::<LuaAsset>()?.0.clone();
         let relative = safe_relative_path(&path).ok_or_else(|| Error::runtime(format!("{path} is not a valid asset path")))?;
+        if crate::vfs::is_extension_asset(&relative) {
+            return Err(Error::runtime(format!("{relative} is read-only: extensions/ holds the assets extensions ship")));
+        }
         let vfs = asset_root(lua)?;
         let remote = runtime_handle(lua)?.scheduler.remote();
         spawn(async move {
@@ -212,14 +215,14 @@ crate::luau_types!(crate::typedefs::TypeSection::Declarations, 29, r#"
 declare extern type AssetRef with
 	Path: string
 	Name: string
-	Kind: "Image" | "Mesh" | "Shader" | "Any"
+	Kind: "Image" | "Mesh" | "Shader" | "Video" | "Any"
 end
 "#);
 
 crate::luau_types!(crate::typedefs::TypeSection::Declarations, 30, r#"
 declare extern type Asset with
 	Id: string
-	Kind: "Image" | "Audio" | "Model" | "Mesh" | "Text" | "Binary"
+	Kind: "Image" | "Audio" | "Model" | "Mesh" | "Text" | "Video" | "Binary"
 	Size: number
 	Source: string
 	function ToBuffer(self): buffer

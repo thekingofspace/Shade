@@ -8,7 +8,7 @@ Distance fog and the haze on the sky.
 
 Put it inside the [Skybox](Skybox.md).
 
-`Density` sets how far you can see: at 0 there is no distance fog, and at 1 the fog closes in to about 12 studs. Dense fog also dims the sun. With Realistic lighting, dense fog covers the sky dome too, so the sky fades into the fog instead of showing through it.
+`Density` sets how far you can see: at 0 there is no distance fog, and at 1 the fog closes in to about 12 studs. Low values are a light haze that only touches far scenery: 0.05 hazes things tens of thousands of studs away, 0.15 about 6,000 studs, 0.3 about 800 studs, 0.5 about 300 studs and 0.8 about 30 studs. Dense fog also dims the sun. With Realistic lighting, dense fog covers the sky dome too, so the sky fades into the fog instead of showing through it.
 
 Also has everything from [BaseInstance](BaseInstance.md): the properties, methods and events of BaseInstance and the classes above it work on Atmosphere too. They are listed on those pages and not repeated here. Atmosphere adds no methods or events of its own.
 

@@ -18,6 +18,7 @@ pub enum Icon {
     Move,
     Scale,
     Rotate,
+    RotateHandle,
     Pivot,
     ResetPivot,
     Union,
@@ -82,6 +83,7 @@ pub enum Icon {
     GuiSurface,
     GuiCanvas,
     GuiViewport,
+    GuiVideo,
     GuiList,
     GuiGrid,
     GuiStroke,
@@ -92,6 +94,8 @@ pub enum Icon {
     GuiSink,
     Detector,
     Behaviour,
+    ServerThread,
+    Spawnable,
     Popup,
     Message,
     Database,
@@ -106,13 +110,25 @@ pub enum Icon {
     Voxels,
     VoxelChunk,
     VoxelGraph,
+    Terrain,
     Wave,
     Blades,
     EditableMesh,
     EditableImage,
     SoundBlock,
+    Trail,
     Generic,
     Extension,
+    OverlapBox,
+    Layer,
+    PostVolume,
+    OutlineEffect,
+    CelEffect,
+    PosterizeEffect,
+    PixelateEffect,
+    GradeEffect,
+    BlurEffect,
+    ShaderEffect,
 }
 
 struct Canvas<'a> {
@@ -215,11 +231,13 @@ pub fn tint(icon: Icon) -> Option<Color32> {
         Icon::Mesh => Color32::from_rgb(150, 160, 175),
         Icon::Model | Icon::ModelFile => Color32::from_rgb(120, 196, 232),
         Icon::Highlight => Color32::from_rgb(255, 204, 70),
+        Icon::OverlapBox | Icon::Layer => Color32::from_rgb(244, 160, 72),
         Icon::Animation | Icon::Rig | Icon::Animator | Icon::Bone => Color32::from_rgb(242, 148, 120),
         Icon::Memory => Color32::from_rgb(140, 210, 160),
         Icon::Tween => Color32::from_rgb(210, 140, 240),
         Icon::Wire => Color32::from_rgb(120, 220, 200),
-        Icon::GuiFrame | Icon::GuiText | Icon::GuiScroll | Icon::GuiBillboard | Icon::GuiSurface | Icon::GuiCanvas | Icon::GuiViewport => {
+        Icon::Trail => Color32::from_rgb(255, 150, 90),
+        Icon::GuiFrame | Icon::GuiText | Icon::GuiScroll | Icon::GuiBillboard | Icon::GuiSurface | Icon::GuiCanvas | Icon::GuiViewport | Icon::GuiVideo => {
             Color32::from_rgb(120, 200, 150)
         }
         Icon::GuiList | Icon::GuiGrid | Icon::GuiStroke | Icon::GuiCorner | Icon::GuiGradient | Icon::GuiPadding | Icon::GuiConstraint => {
@@ -227,6 +245,8 @@ pub fn tint(icon: Icon) -> Option<Color32> {
         }
         Icon::GuiSink | Icon::Detector => Color32::from_rgb(250, 180, 90),
         Icon::Behaviour => Color32::from_rgb(90, 200, 170),
+        Icon::ServerThread => Color32::from_rgb(238, 142, 86),
+        Icon::Spawnable => Color32::from_rgb(240, 120, 150),
         Icon::Popup | Icon::Widget => Color32::from_rgb(180, 188, 200),
         Icon::Message | Icon::Plug => Color32::from_rgb(110, 200, 210),
         Icon::Database => Color32::from_rgb(120, 190, 240),
@@ -237,11 +257,16 @@ pub fn tint(icon: Icon) -> Option<Color32> {
         Icon::Plugin => Color32::from_rgb(240, 160, 90),
         Icon::Shadable => Color32::from_rgb(232, 120, 160),
         Icon::Voxels | Icon::VoxelChunk | Icon::VoxelGraph => Color32::from_rgb(140, 190, 110),
+        Icon::Terrain => Color32::from_rgb(150, 196, 120),
         Icon::Wave => Color32::from_rgb(100, 180, 240),
         Icon::Blades => Color32::from_rgb(130, 200, 90),
         Icon::EditableMesh => Color32::from_rgb(150, 160, 175),
         Icon::EditableImage => Color32::from_rgb(160, 180, 205),
         Icon::SoundBlock => Color32::from_rgb(214, 150, 110),
+        Icon::PostVolume => Color32::from_rgb(210, 140, 240),
+        Icon::OutlineEffect | Icon::CelEffect | Icon::PosterizeEffect | Icon::PixelateEffect | Icon::GradeEffect | Icon::BlurEffect | Icon::ShaderEffect => {
+            Color32::from_rgb(196, 150, 245)
+        }
         _ => return None,
     })
 }
@@ -315,6 +340,10 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Rotate => {
             c.arc(8.0, 8.0, 5.5, -60.0, 220.0, 1.5);
             c.arrow_head((11.0, 3.0), (-1.0, -0.6), 3.5);
+        }
+        Icon::RotateHandle => {
+            c.arc(8.0, 8.0, 5.0, 150.0, 395.0, 2.2);
+            c.arrow_head((9.5, 14.6), (-0.57, 0.82), 4.5);
         }
         Icon::Pivot => {
             c.circle(8.0, 8.0, 3.0, 1.4);
@@ -559,6 +588,50 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
                 c.disc(12.5, y, 0.6, color);
             }
         }
+        Icon::PostVolume => {
+            c.rect(1.5, 1.5, 14.5, 14.5, 2.5, 1.3);
+            c.fill(&[(4.0, 12.0), (12.0, 4.0), (12.0, 12.0)], shade(color, 0.6));
+            c.rect(4.0, 4.0, 12.0, 12.0, 0.8, 1.2);
+            c.line(&[(4.0, 12.0), (12.0, 4.0)], 1.0);
+        }
+        Icon::OutlineEffect => {
+            c.circle(8.0, 8.0, 5.6, 2.2);
+            c.disc(8.0, 8.0, 3.2, shade(color, 0.45));
+        }
+        Icon::CelEffect => {
+            c.disc(8.0, 8.0, 6.2, shade(color, 0.4));
+            c.disc(9.0, 7.0, 4.6, shade(color, 0.7));
+            c.disc(10.0, 6.0, 2.6, color);
+            c.circle(8.0, 8.0, 6.2, 1.1);
+        }
+        Icon::PosterizeEffect => {
+            c.fill(&[(1.5, 14.5), (1.5, 11.0), (5.0, 11.0), (5.0, 14.5)], shade(color, 0.45));
+            c.fill(&[(5.0, 14.5), (5.0, 7.5), (8.5, 7.5), (8.5, 14.5)], shade(color, 0.65));
+            c.fill(&[(8.5, 14.5), (8.5, 4.5), (12.0, 4.5), (12.0, 14.5)], shade(color, 0.85));
+            c.fill(&[(12.0, 14.5), (12.0, 1.5), (14.5, 1.5), (14.5, 14.5)], color);
+        }
+        Icon::PixelateEffect => {
+            for (index, (x, y)) in [(2.0, 2.0), (8.0, 2.0), (2.0, 8.0), (8.0, 8.0)].into_iter().enumerate() {
+                let amount = [1.0, 0.55, 0.7, 0.4][index];
+                c.rect_fill(x, y, x + 5.6, y + 5.6, 0.6, shade(color, amount));
+            }
+        }
+        Icon::GradeEffect => {
+            c.circle(8.0, 8.0, 6.0, 1.3);
+            c.fill(&[(8.0, 2.0), (11.0, 2.8), (13.2, 5.0), (14.0, 8.0), (13.2, 11.0), (11.0, 13.2), (8.0, 14.0)], color);
+            c.line(&[(8.0, 2.0), (8.0, 14.0)], 1.1);
+        }
+        Icon::BlurEffect => {
+            c.disc(8.0, 8.0, 6.4, shade(color, 0.25));
+            c.disc(8.0, 8.0, 4.6, shade(color, 0.5));
+            c.disc(8.0, 8.0, 2.6, color);
+        }
+        Icon::ShaderEffect => {
+            c.rect(1.5, 2.5, 14.5, 13.5, 1.5, 1.2);
+            c.line(&[(6.0, 5.5), (3.8, 8.0), (6.0, 10.5)], 1.3);
+            c.line(&[(10.0, 5.5), (12.2, 8.0), (10.0, 10.5)], 1.3);
+            c.line(&[(8.9, 5.0), (7.1, 11.0)], 1.1);
+        }
         Icon::Sliders => {
             for (x, knob) in [(4.0, 10.0), (8.0, 5.0), (12.0, 9.0)] {
                 c.line(&[(x, 2.0), (x, 14.0)], 1.2);
@@ -679,6 +752,21 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             c.disc(2.5, 8.0, 2.0, color);
             c.disc(13.5, 8.0, 2.0, color);
         }
+        Icon::Trail => {
+            let steps = 8;
+            let curve = |t: f32| (1.5 + t * 9.5, 14.0 - t * 8.5 - (t * std::f32::consts::PI).sin() * 2.2);
+            for step in 0..steps {
+                let (from, to) = (step as f32 / steps as f32, (step + 1) as f32 / steps as f32);
+                let ((x0, y0), (x1, y1)) = (curve(from), curve(to));
+                let length = ((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt().max(1e-3);
+                let (nx, ny) = (-(y1 - y0) / length, (x1 - x0) / length);
+                let (w0, w1) = (0.4 + from * 2.0, 0.4 + to * 2.0);
+                let alpha = (0.2 + 0.8 * to) * color.a() as f32 / 255.0;
+                let tint = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), (alpha * 255.0) as u8);
+                c.fill(&[(x0 + nx * w0, y0 + ny * w0), (x1 + nx * w1, y1 + ny * w1), (x1 - nx * w1, y1 - ny * w1), (x0 - nx * w0, y0 - ny * w0)], tint);
+            }
+            c.rect_fill(10.0, 1.0, 15.0, 6.0, 0.9, color);
+        }
         Icon::Behaviour => {
             let page = [(2.5, 1.5), (9.5, 1.5), (12.5, 4.5), (12.5, 8.0), (8.0, 14.5), (2.5, 14.5)];
             c.fill(&[(2.5, 1.5), (9.5, 1.5), (12.5, 4.5), (12.5, 14.5), (2.5, 14.5)], shade(color, 0.3));
@@ -690,6 +778,25 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             c.disc(11.5, 11.5, 3.9, shade(color, 0.25));
             c.circle(11.5, 11.5, 3.2, 1.2);
             c.disc(11.5, 11.5, 1.3, color);
+        }
+        Icon::ServerThread | Icon::Spawnable => {
+            let page = [(2.5, 1.5), (9.0, 1.5), (12.0, 4.5), (12.0, 7.5), (7.5, 7.5), (7.5, 14.5), (2.5, 14.5)];
+            c.fill(&[(2.5, 1.5), (9.0, 1.5), (12.0, 4.5), (12.0, 14.5), (2.5, 14.5)], shade(color, 0.3));
+            c.closed(&page, 1.2);
+            for y in [5.0, 7.5] {
+                c.line(&[(4.5, y), (6.5, y)], 1.2);
+            }
+            c.disc(11.8, 11.8, 4.0, shade(color, 0.25));
+            if icon == Icon::ServerThread {
+                c.line(&[(10.2, 8.8), (10.2, 13.2)], 1.3);
+                c.line(&[(13.4, 8.8), (13.4, 13.2)], 1.3);
+                c.arrow_head((10.2, 15.0), (0.0, 1.0), 2.2);
+                c.arrow_head((13.4, 15.0), (0.0, 1.0), 2.2);
+            } else {
+                c.circle(11.8, 11.8, 3.3, 1.2);
+                c.line(&[(11.8, 10.0), (11.8, 13.6)], 1.3);
+                c.line(&[(10.0, 11.8), (13.6, 11.8)], 1.3);
+            }
         }
         Icon::Popup => {
             c.rect(1.5, 1.5, 10.5, 9.0, 1.0, 1.2);
@@ -785,6 +892,11 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
                 grid.line(&[(8.0, 11.5), (14.0, 8.0)], 0.8);
             }
         }
+        Icon::Terrain => {
+            c.fill(&[(1.0, 14.0), (6.0, 4.0), (9.0, 9.5), (11.0, 7.0), (15.0, 14.0)], color);
+            c.fill(&[(4.5, 7.0), (6.0, 4.0), (7.5, 7.0), (6.0, 6.2)], Color32::from_rgb(236, 240, 246));
+            c.fill(&[(1.0, 14.0), (15.0, 14.0), (15.0, 15.0), (1.0, 15.0)], Color32::from_rgb(90, 160, 220));
+        }
         Icon::VoxelGraph => {
             c.line(&[(6.0, 4.0), (8.0, 4.0), (10.0, 8.0)], 1.1);
             c.line(&[(6.0, 12.0), (8.0, 12.0), (10.0, 8.0)], 1.1);
@@ -877,6 +989,14 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             c.rect(1.5, 2.5, 14.5, 13.5, 1.0, 1.3);
             c.closed(&[(5.0, 6.5), (8.0, 5.0), (11.0, 6.5), (11.0, 10.0), (8.0, 11.5), (5.0, 10.0)], 1.1);
         }
+        Icon::GuiVideo => {
+            c.rect(1.5, 2.5, 14.5, 13.5, 1.0, 1.3);
+            for x in [4.0, 6.5, 9.0, 11.5] {
+                c.disc(x, 4.6, 0.55, color);
+                c.disc(x, 11.4, 0.55, color);
+            }
+            c.fill(&[(6.3, 6.3), (10.4, 8.0), (6.3, 9.7)], color);
+        }
         Icon::GuiList => {
             for y in [4.0, 8.0, 12.0] {
                 c.disc(3.5, y, 1.1, color);
@@ -907,6 +1027,18 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             c.rect(3.0, 3.0, 13.0, 13.0, 0.5, 1.1);
             c.arrow_head((14.5, 14.5), (1.0, 1.0), 3.0);
             c.arrow_head((1.5, 1.5), (-1.0, -1.0), 3.0);
+        }
+        Icon::OverlapBox => {
+            c.rect(1.5, 4.5, 11.5, 14.5, 1.0, 1.2);
+            c.rect_fill(4.5, 1.5, 14.5, 11.5, 1.0, shade(color, 0.35));
+            c.rect(4.5, 1.5, 14.5, 11.5, 1.0, 1.2);
+            c.disc(8.0, 8.0, 2.6, color);
+        }
+        Icon::Layer => {
+            c.fill(&[(8.0, 2.0), (15.0, 5.5), (8.0, 9.0), (1.0, 5.5)], shade(color, 0.45));
+            c.closed(&[(8.0, 2.0), (15.0, 5.5), (8.0, 9.0), (1.0, 5.5)], 1.1);
+            c.line(&[(1.0, 9.0), (8.0, 12.5), (15.0, 9.0)], 1.1);
+            c.circle(8.0, 5.5, 1.6, 1.0);
         }
         Icon::GuiSink | Icon::Detector => {
             c.fill(&[(4.0, 2.0), (12.0, 9.5), (8.5, 10.0), (10.5, 14.0), (8.8, 14.8), (6.8, 10.8), (4.0, 13.0)], color);
@@ -1014,15 +1146,27 @@ fn known(class_name: &str) -> Option<Icon> {
         "SoundService" => Icon::Speaker,
         "LoadingService" => Icon::Hourglass,
         "ServerScriptService" => Icon::ServerScripts,
-        "NetworkingService" => Icon::Antenna,
+        "NetworkingService" | "ConnectionService" => Icon::Antenna,
         "EnvironmentService" => Icon::Key,
         "AssetService" => Icon::Image,
         "RunService" => Icon::Timer,
         "Skybox" => Icon::Sky,
         "TimeOfDay" => Icon::Clock,
-        "Clouds" => Icon::Cloud,
-        "Atmosphere" | "EffectMedium" | "EffectMedium2D" => Icon::Fog,
+        "Clouds" | "VolumetricClouds" => Icon::Cloud,
+        "SkyImage" => Icon::Sky,
+        "Atmosphere" | "EffectMedium" | "EffectMedium2D" | "FogVolume" => Icon::Fog,
+        "LightTexture" => Icon::Image,
+        "LensFlare" => Icon::Highlight,
+        "ReflectionProbe" => Icon::Ball,
         "PostProcessing" => Icon::Film,
+        "PostProcessingVolume" => Icon::PostVolume,
+        "OutlineEffect" => Icon::OutlineEffect,
+        "CelShadingEffect" => Icon::CelEffect,
+        "PosterizeEffect" => Icon::PosterizeEffect,
+        "PixelateEffect" => Icon::PixelateEffect,
+        "ColorGradeEffect" => Icon::GradeEffect,
+        "BlurEffect" => Icon::BlurEffect,
+        "ShaderEffect" | "PostEffect" => Icon::ShaderEffect,
         "LightManager" => Icon::Sliders,
         "PointLight" | "Light" => Icon::PointLight,
         "SpotLight" => Icon::SpotLight,
@@ -1032,10 +1176,13 @@ fn known(class_name: &str) -> Option<Icon> {
         "MeshPart" => Icon::Mesh,
         "Model" => Icon::Model,
         "Highlight" => Icon::Highlight,
+        "OverlapBox" => Icon::OverlapBox,
+        "LayerInstance" => Icon::Layer,
         "Animation" => Icon::Animation,
         "AnimationController" => Icon::Rig,
         "Animator" => Icon::Animator,
         "Bone" => Icon::Bone,
+        "Trail" => Icon::Trail,
         "MemoryService" => Icon::Memory,
         "UserInputService" => Icon::Input,
         "TweenService" => Icon::Tween,
@@ -1053,6 +1200,7 @@ fn known(class_name: &str) -> Option<Icon> {
         "SurfaceGui" => Icon::GuiSurface,
         "CanvasGroup" => Icon::GuiCanvas,
         "ViewportFrame" => Icon::GuiViewport,
+        "VideoFrame" => Icon::GuiVideo,
         "UIListLayout" | "UILayout" => Icon::GuiList,
         "UIGridLayout" => Icon::GuiGrid,
         "UIStroke" => Icon::GuiStroke,
@@ -1062,6 +1210,8 @@ fn known(class_name: &str) -> Option<Icon> {
         "UISizeConstraint" | "UIAspectRatioConstraint" | "UITextSizeConstraint" | "UIComponent" => Icon::GuiConstraint,
         "UISink" => Icon::GuiSink,
         "BehaviourScript" => Icon::Behaviour,
+        "ServerScript" => Icon::ServerThread,
+        "SpawnableScript" => Icon::Spawnable,
         "PopupService" => Icon::Popup,
         "MessagingService" => Icon::Message,
         "DataStoreService" => Icon::Database,
@@ -1078,6 +1228,7 @@ fn known(class_name: &str) -> Option<Icon> {
         "VoxelService" => Icon::Voxels,
         "VoxelChunk" => Icon::VoxelChunk,
         "VoxelGraph" => Icon::VoxelGraph,
+        "TerrainGenerator" => Icon::Terrain,
         "WaveModifier" | "VoxelModifier" => Icon::Wave,
         "BladeModifier" => Icon::Blades,
         "EditableMesh" => Icon::EditableMesh,

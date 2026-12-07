@@ -12,13 +12,15 @@ Positions are in pixels from the top-left corner of the game view.
 | --- | --- | --- | --- |
 | MouseBehavior | [Enum.MouseBehavior](../enums.md#mousebehavior) | `Default` | How the cursor moves. See below. |
 | MouseIconEnabled | boolean | `true` | Whether the cursor is visible. `ShowMouse` and `HideMouse` set it. |
+| MouseCursor | [Enum.CursorType](../enums.md#cursortype) | `Default` | The system cursor shown over the game, such as `Pointer` (the pointing finger), `Text` or `Crosshair`. `Default` is the system arrow. See [Mouse cursor](#mouse-cursor). |
+| MouseIcon | AssetRef? | `nil` | A custom image cursor. Set it to `AssetService:GetAsset("cursor.png")`, or `nil` to go back to `MouseCursor`. See [Mouse cursor](#mouse-cursor). |
 | MouseDeltaSensitivity | number | `1` | A sensitivity value from 0 to 10 for scripts to use. The engine does not scale `GetMouseDelta` or `InputObject.Delta` by it. |
 | KeyboardEnabled | boolean | read-only | Whether a keyboard is available. The engine always reports true. |
 | MouseEnabled | boolean | read-only | Whether a mouse is available. The engine always reports true. |
 | GamepadEnabled | boolean | read-only | True while at least one gamepad is connected. |
 | ProcessInputWhenUnfocused | boolean | `true` | When false, keyboard, mouse and gamepad input is dropped while the game window is unfocused, so scripts never see it. Popups still take clicks. |
 
-Only ProcessInputWhenUnfocused is saved with the scene. Studio shows UserInputService in the Explorer, below SoundService, so you can set it; nothing can be parented to it.
+Only ProcessInputWhenUnfocused is saved with the scene; the mouse properties are set by scripts at runtime. Studio shows UserInputService in the Explorer, below SoundService, so you can set it; nothing can be parented to it.
 
 ### MouseBehavior
 
@@ -30,6 +32,36 @@ Only ProcessInputWhenUnfocused is saved with the scene. Studio shows UserInputSe
 local UserInputService = game:GetService("UserInputService")
 UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
 ```
+
+### Mouse cursor
+
+The cursor over the game view comes from, in order:
+
+1. The hovered (or dragged) [UISink](../gui-modifiers.md#uisink)'s `HoverCursor`, when it isn't `Default`.
+2. The hovered (or dragged) [InputSinkDetector](../world.md#inputsinkdetector)'s `HoverCursor`, when it isn't `Default`.
+3. `MouseIcon`, when it is set and its image has loaded.
+4. `MouseCursor` (`Default` shows the system arrow).
+
+So a button can show the pointing finger while the rest of the game shows a crosshair:
+
+```lua
+local UserInputService = game:GetService("UserInputService")
+UserInputService.MouseCursor = Enum.CursorType.Crosshair
+
+local sink = Instance.new("UISink")
+sink.HoverCursor = Enum.CursorType.Pointer
+sink.Parent = script.Parent.PlayButton
+```
+
+`MouseIcon` takes any image asset (PNG, JPEG, ...). Images larger than 128x128 pixels are scaled down to fit, and the click point (hotspot) is the image's center, as in Roblox. The image is decoded off the main thread; until it is ready the `MouseCursor` cursor shows. `Mouse.Icon` reads and sets the same property.
+
+```lua
+local UserInputService = game:GetService("UserInputService")
+local AssetService = game:GetService("AssetService")
+UserInputService.MouseIcon = AssetService:GetAsset("ui/cursor.png")
+```
+
+The cursor is only changed while the game has input: in the player always, and in Studio during Play while the viewport has focus and the mouse is over it. Elsewhere, and in Studio's edit mode, Studio's own cursor wins. How the system cursors look depends on the operating system and its cursor theme. `MouseIconEnabled = false` and `MouseBehavior = LockCenter` still hide the cursor.
 
 ## Methods
 
@@ -385,6 +417,7 @@ Returned by `GetMouse`. Every Mouse reads the same shared state. The world field
 | Target | [BasePart](../world.md#basepart)? | The part under the cursor, or `nil`. |
 | TargetSurface | [Enum.NormalId](../enums.md#normalid) | The face of `Target` that was hit. `Top` when nothing is hit. |
 | TargetFilter | Instance? | An instance the ray ignores, with its descendants. You can set it. |
+| Icon | AssetRef? | The custom cursor image. Same as `UserInputService.MouseIcon`; you can set it. |
 | UnitRay | [Ray](../datatypes.md#ray) | The ray from the camera through the cursor, with a length of 1. |
 | X | number | Cursor X in the game view. |
 | Y | number | Cursor Y in the game view. |

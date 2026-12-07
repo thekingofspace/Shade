@@ -2,7 +2,7 @@
 
 A Shade project has three instance trees.
 The client runs the scene, the server runs the server tree, and both get a copy of the shared tree.
-The two sides talk through [NetworkingService](api/services/NetworkingService.md) streams.
+The two sides talk through [ConnectionService](connections.md) channels. The older [NetworkingService](api/services/NetworkingService.md) streams described further down still work but are deprecated; both share the server's port.
 
 ## The three trees
 
@@ -33,7 +33,7 @@ When the server starts, it builds its `game` from the server tree. It has these 
 
 - ServerScriptService
 - GameModuleService, copied from the shared tree
-- NetworkingService, DataStoreService, EnvironmentService, RunService, MemoryService, AssetService, DebrisService and SceneService
+- ConnectionService, NetworkingService, DataStoreService, EnvironmentService, RunService, MemoryService, AssetService, DebrisService and SceneService
 
 Client services are not there: no Workspace, GameUI, LightingService, SoundService, UserInputService or TweenService, and no storage services (FileStorage, GameStorage, RenderedStorage). The server holds code and data, not instances to copy.
 `game:GetService` raises an error for a service that isn't there. In shared code, use `game:FindService`, which returns `nil` instead.
@@ -49,11 +49,16 @@ If you set ServerScriptService's `DefaultPath` to a folder, its scripts live the
 
 - `Name.script.luau` is a Script.
 - `Name.luau` is a ModuleScript.
+- `Name.Server.luau` is a [ServerScript](api/classes/ServerScript.md) and `Name.S.luau` a [SpawnableScript](api/classes/SpawnableScript.md) (both case-sensitive).
 - `init.script.luau` or `init.luau` is used for a script with children.
 
 Studio rescans that folder every 1.5 seconds. It adds instances for new files and removes instances whose file was deleted.
 
 `AllowLoadString` on ServerScriptService turns on `loadstring` for server scripts.
+
+## Server threads
+
+Scripts run one at a time on the main server runtime. For CPU-heavy work, a [ServerScript](api/classes/ServerScript.md) (`.Server.luau`) runs on its own thread, and a [SpawnableScript](api/classes/SpawnableScript.md) (`.S.luau`) starts a new thread each time `game:LaunchSpawnable` is called. They share the server `game` and talk through MessagingService `PostAsync`/`ReceiveAsync`. See [Server threads](server-threads.md).
 
 ## Shared modules
 
@@ -144,6 +149,8 @@ The connection stays open when the player switches scenes.
 Each scene's scripts run in a new runtime, so the new scene's scripts must create their streams again.
 
 ## NetworkingService
+
+> NetworkingService is deprecated. New code should use [ConnectionService](connections.md); the [migration table](connections.md#from-networkingservice) maps each member.
 
 Get it on either side with `game:GetService("NetworkingService")`.
 Connections use TCP.

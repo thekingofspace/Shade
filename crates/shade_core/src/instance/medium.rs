@@ -87,6 +87,9 @@ pub fn world_cframe(instance: &Instance, local: CFrame) -> CFrame {
     let Some(parent) = instance.parent() else {
         return local;
     };
+    if super::overlap::is_layer(&parent) {
+        return local;
+    }
     let base = if let Some(part) = parent.cast::<super::BasePart>() {
         Some(part.read(|state| state.cframe))
     } else if let Some(bone) = parent.cast::<crate::instance::animation::Bone>() {

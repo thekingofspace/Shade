@@ -48,6 +48,48 @@ pub fn settings_window(ctx: &egui::Context, state: &mut StudioState, settings: &
     state.settings.open = open;
 }
 
+pub const SUPPORT_URL: &str = "https://www.patreon.com/cw/ShadeEngine";
+
+pub fn support_window(ctx: &egui::Context, state: &mut StudioState, actions: &mut Vec<Action>) {
+    if !state.settings.support {
+        return;
+    }
+    let mut open = true;
+    let mut chosen = false;
+    let screen = ctx.content_rect();
+    egui::Window::new("Support Shade")
+        .id(egui::Id::new("support_shade"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(screen.center())
+        .default_width(400.0)
+        .show(ctx, |ui| {
+            ui.set_max_width(400.0);
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("Thanks for making games with Shade!").strong().size(16.0));
+            ui.add_space(6.0);
+            ui.add(egui::Label::new("Shade is free and made by a small team. If it's helping you, please consider supporting it on Patreon. Every bit helps us keep improving the engine.").wrap());
+            ui.add_space(6.0);
+            ui.weak("The splash screen is now off for this project. You can turn it back on any time in Settings > Project.");
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let accent = ui.visuals().selection.bg_fill;
+                if ui.add(egui::Button::new(egui::RichText::new("Support Shade on Patreon").color(egui::Color32::WHITE)).fill(accent)).on_hover_text(SUPPORT_URL).clicked() {
+                    actions.push(Action::OpenUrl(SUPPORT_URL));
+                    chosen = true;
+                }
+                if ui.button("Maybe later").clicked() {
+                    chosen = true;
+                }
+            });
+        });
+    if !open || chosen {
+        state.settings.support = false;
+    }
+}
+
 fn plugins_tab(ui: &mut egui::Ui, state: &mut StudioState, actions: &mut Vec<Action>) {
     let folder = shade_core::plugin::plugins_dir(state.project.root());
     egui::Grid::new("plugin_settings").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
@@ -104,6 +146,30 @@ fn studio_tab(ui: &mut egui::Ui, settings: &mut StudioSettings) {
             ui.weak("Only tells you when a newer Shade is out. Nothing downloads until you choose Update. Help > Check for Updates checks now.");
         });
         ui.end_row();
+        ui.label("Extensions");
+        ui.vertical(|ui| {
+            ui.checkbox(&mut settings.reload_extensions_on_change, "Reload extensions when their source changes");
+            ui.weak("Rebuilds Studio in the background after an extension's Rust source, Cargo.toml or runtime files change, and restarts only when the build succeeds. Never during Play.");
+        });
+        ui.end_row();
+        ui.label("Package index");
+        ui.vertical(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut settings.packages_index).hint_text(shade_update::packages::DEFAULT_INDEX).desired_width(360.0));
+            let overridden = std::env::var(shade_update::packages::ENV_INDEX).ok().filter(|value| !value.trim().is_empty());
+            match overridden {
+                Some(value) => ui.weak(format!("{} is set ({value}), so it is used instead.", shade_update::packages::ENV_INDEX)),
+                None => ui.weak(format!("Where Project > Packages… looks: a URL or a local folder holding index.json. Leave empty for the official index. {} overrides it.", shade_update::packages::ENV_INDEX)),
+            };
+            if !settings.trusted_packages.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak(format!("Trusted without asking: {}", settings.trusted_packages.join(", ")));
+                    if ui.small_button("Ask again").clicked() {
+                        settings.trusted_packages.clear();
+                    }
+                });
+            }
+        });
+        ui.end_row();
     });
     if ui.button("Reset panel layout").clicked() {
         settings.layout = crate::settings::PanelLayout::default();
@@ -137,6 +203,12 @@ fn project_tab(ui: &mut egui::Ui, state: &mut StudioState, actions: &mut Vec<Act
             if !window.draft.icon.is_empty() && ui.small_button("×").on_hover_text("Clear").clicked() {
                 window.draft.icon.clear();
             }
+        });
+        ui.end_row();
+        ui.label("Splash screen");
+        ui.vertical(|ui| {
+            ui.checkbox(&mut window.draft.show_splash, "Show \"Made with Shade\" when the game starts");
+            ui.weak("Compiled games only. It fades out after about three seconds while the game loads behind it, and players can skip it.");
         });
         ui.end_row();
         ui.label("Start scene");

@@ -10,6 +10,7 @@ uuid.workspace = true
 
 [dependencies]
 shade_class.workspace = true
+shade_net.workspace = true
 bevy.workspace = true
 mlua.workspace = true
 tokio.workspace = true
@@ -24,7 +25,7 @@ getrandom.workspace = true
 hex.workspace = true
 lz4_flex.workspace = true
 avian3d.workspace = true
-image = { workspace = true, features = ["png", "jpeg", "ico"] }
+image = { workspace = true, features = ["png", "jpeg", "ico", "hdr", "exr"] }
 winit = { version = "0.30.13", default-features = false }
 crossbeam-channel.workspace = true
 crc32fast.workspace = true
@@ -33,3 +34,9 @@ regex.workspace = true
 rayon.workspace = true
 ab_glyph.workspace = true
 ufbx = "0.11.5"
+rav1d = { version = "1.1.0", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
+matroska-demuxer = "0.8.1"
+opus-pure = "0.2.6"
+lewton = { version = "0.10.2", default-features = false }
+ureq.workspace = true
+flate2.workspace = true

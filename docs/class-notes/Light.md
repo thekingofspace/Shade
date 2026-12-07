@@ -23,3 +23,7 @@ How far the light reaches, in studs (0 to 120).
 ### CastShadow
 
 Whether the light casts shadows.
+
+### Volumetric
+
+Makes the light shine visible beams through [FogVolume](FogVolume.md)s. With `CastShadow` on, parts carve shafts out of the beam; without it the fog just glows. A [SurfaceLight](SurfaceLight.md) only does this while it casts shadows. Outside FogVolumes it has no effect, and `LightManager.VolumetricsEnabled` turns it off everywhere.

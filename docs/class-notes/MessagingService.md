@@ -1,21 +1,24 @@
-MessagingService sends messages by topic.
+MessagingService sends messages by topic, between scripts in the same process.
 
-Any client script can post messages and listen with [SubscribeSerial](../services/MessagingService.md#subscribeserial); [LoadingService](LoadingService.md) scripts can also run work in parallel on worker threads with [SubscribeAsync](../services/MessagingService.md#subscribeasync) and answer by posting back. It is hidden and exists on the client.
+On the server it connects the main server runtime, [ServerScripts](ServerScript.md) and spawned [SpawnableScripts](SpawnableScript.md), which each run on their own thread (see [Server threads](../../server-threads.md)). On the client it connects scene scripts, [LoadingService](LoadingService.md) scripts and the parallel workers of [SubscribeAsync](../services/MessagingService.md#subscribeasync). Messages never cross between the client and the server; use NetworkingService for that. It is hidden and exists on both sides.
 
-Messages are copied, so the sender and receiver never share a table. A message can be a boolean, a number, a string, or a table of those (nested up to 32 levels, 100 000 values at most). Instances, functions, vectors and other userdata raise an error.
+There are three ways to send and receive:
 
-There are two kinds of messages, each with its own sender and its own subscribers:
+| Send with | Received by | Carries | Where |
+| --- | --- | --- | --- |
+| [PostAsync](../services/MessagingService.md#postasync) | [ReceiveAsync](../services/MessagingService.md#receiveasync) (one receiver per message) and [Subscribe](../services/MessagingService.md#subscribe) (every subscriber) | Any number of values: datatypes, instances, buffers and tables of those | Client and server |
+| [PostAsync](../services/MessagingService.md#postasync) | [SubscribeAsync](../services/MessagingService.md#subscribeasync) workers | The first value, plain data only | Client (LoadingService) |
+| [PostSerial](../services/MessagingService.md#postserial) | [SubscribeSerial](../services/MessagingService.md#subscribeserial) | One plain value | Client |
 
-| Send with | Received by | Runs |
-| --- | --- | --- |
-| [PostSerial](../services/MessagingService.md#postserial) | [SubscribeSerial](../services/MessagingService.md#subscribeserial) | On the main thread of the script that subscribed, on the next scheduler step |
-| [PostAsync](../services/MessagingService.md#postasync) | [SubscribeAsync](../services/MessagingService.md#subscribeasync) | In parallel, on worker threads |
+`PostAsync` feeds both kinds of receiver: a message posted on the client goes to SubscribeAsync workers of the topic and to its ReceiveAsync and Subscribe listeners.
+
+Messages are copied, so the sender and receiver never share a table. ReceiveAsync and Subscribe messages can hold `nil`, booleans, numbers, strings, vectors, buffers, engine datatypes (`Vector3`, `CFrame`, `Color3`, `UDim2`, `Ray`, enum items and the rest), Instances (which arrive as the same instance), [Alloc buffers](../alloc.md) (copied into a new buffer) and tables of those, nested up to 32 levels. Functions, threads and other userdata raise an error. SubscribeAsync and SubscribeSerial messages can only be a boolean, a number, a string, or a table of those (100 000 values at most).
 
 ## Methods
 
 ### PostSerial
 
-Sends `message` to every [SubscribeSerial](../services/MessagingService.md#subscribeserial) handler of `topic`. It returns at once with true if at least one handler was listening, and false otherwise. Each handler runs on the next scheduler step of the runtime that subscribed. Parallel workers use it to send results back. It is client-only for now.
+Sends `message` to every [SubscribeSerial](../services/MessagingService.md#subscribeserial) handler of `topic`. It returns at once with true if at least one handler was listening, and false otherwise. Each handler runs on the next scheduler step of the runtime that subscribed. Parallel workers use it to send results back. It is client-only; on the server use PostAsync with Subscribe or ReceiveAsync.
 
 ```lua
 local MessagingService = game:GetService("MessagingService")
@@ -25,13 +28,45 @@ MessagingService:PostSerial("MatchFound", { map = "Harbor", players = 8 })
 
 ### PostAsync
 
-Sends `message` to every [SubscribeAsync](../services/MessagingService.md#subscribeasync) subscriber of `topic`. Each subscriber gets a job on a worker thread, so the work runs in parallel with the game. It returns at once with true if at least one subscriber was listening, and false otherwise. It is client-only for now.
+Sends the values after `topic` as one message and returns at once. Every [Subscribe](../services/MessagingService.md#subscribe) handler of the topic gets a copy, and so does the [ReceiveAsync](../services/MessagingService.md#receiveasync) caller that has waited longest. If neither is there, the message is queued for the next ReceiveAsync caller (at most 10 000 messages and 64 MB per topic; past that the oldest are dropped with a warning). On the client, the first value also goes to every [SubscribeAsync](../services/MessagingService.md#subscribeasync) worker of the topic, where it must be plain data.
+
+Returns true if a subscriber, receiver or worker took the message right away, and false if it was queued.
 
 ```lua
 local MessagingService = game:GetService("MessagingService")
 
+MessagingService:PostAsync("SpawnWave", 3, CFrame.new(0, 10, 0), { "Zombie", "Runner" })
 MessagingService:PostAsync("ScoreRound", { players = roundStats })
 ```
+
+### ReceiveAsync
+
+Yields until a message arrives on `topic` and returns its values. A message that was queued before the call is returned at once. Each message goes to only one ReceiveAsync caller, oldest waiter first, so several threads can share a topic as a work queue. With `timeout` (seconds) it returns nothing when the time runs out; a timeout of `0` returns a queued message or nothing without waiting.
+
+```lua
+local MessagingService = game:GetService("MessagingService")
+
+while true do
+	local wave, origin, kinds = MessagingService:ReceiveAsync("SpawnWave")
+	print("wave", wave, "at", origin.Position, #kinds, "kinds")
+end
+```
+
+### Subscribe
+
+Calls `callback` with the values of every message posted to `topic`, on the scheduler of the script that subscribed (its own thread for a ServerScript). Subscribers don't take messages away from ReceiveAsync callers waiting at the same time, but a message that a subscriber got is not queued. Destroy the returned [GameBinding](../signals.md#gamebinding) to stop; it also stops when the subscribing script is destroyed.
+
+```lua
+local MessagingService = game:GetService("MessagingService")
+
+MessagingService:Subscribe("PlayerScored", function(player, points)
+	print(player, "scored", points)
+end)
+```
+
+### GetQueuedCount
+
+Returns how many messages on `topic` are waiting for a ReceiveAsync caller.
 
 ### SubscribeSerial
 

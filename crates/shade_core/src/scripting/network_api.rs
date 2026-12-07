@@ -11,7 +11,7 @@ use crate::datatypes::{CFrame, Color3, Vector3};
 use crate::enums::{STREAM_MODE, StreamMode, ShadeEnum, registry};
 use crate::extension::attach_network_extensions;
 use crate::instance::{Instance, NetworkingService};
-use crate::net::protocol::{ByteReader, ByteWriter, ProtocolError, encode_stream};
+use crate::net::protocol::{ByteReader, ByteWriter, ProtocolError, encode_stream, encode_stream_closed};
 use crate::net::{ConnectionSlot, Destination, DisconnectKind, NetEvent, NetworkHub, NetworkRole, PeerId};
 use crate::signal::{GameBindableInput, SignalArgs};
 
@@ -194,6 +194,8 @@ pub struct StreamState {
     mode: StreamMode,
     buffer_size: usize,
     on_data: GameBindableInput,
+    on_closed: GameBindableInput,
+    closed: AtomicBool,
     pending: Mutex<HashMap<Destination, Batch>>,
 }
 
@@ -308,7 +310,43 @@ impl NetworkState {
         }
     }
 
+    fn close_stream(&self, lua: &Lua, stream: &Arc<StreamState>, reason: &str) -> mlua::Result<()> {
+        if self.role() != NetworkRole::Server {
+            return Err(Error::runtime("Only the server can close a stream; a client stops listening by unbinding OnData"));
+        }
+        if stream.closed.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        {
+            let mut streams = self.streams.lock();
+            if streams.get(&stream.name).is_some_and(|existing| Arc::ptr_eq(existing, stream)) {
+                streams.remove(&stream.name);
+            }
+        }
+        stream.pending.lock().clear();
+        if let Some(hub) = self.hub() {
+            let _ = hub.send_bytes(Destination::Broadcast, Arc::new(encode_stream_closed(&stream.name, reason)));
+        }
+        stream.on_closed.fire_args(SignalArgs::Lua(MultiValue::from_vec(vec![Value::String(lua.create_string(reason)?)])));
+        Ok(())
+    }
+
+    fn stream_closed_remotely(&self, lua: &Lua, name: &str, reason: &str) {
+        self.unrouted.lock().remove(name);
+        let removed = self.streams.lock().remove(name);
+        if let Some(stream) = removed
+            && !stream.closed.swap(true, Ordering::SeqCst)
+            && let Ok(reason) = lua.create_string(reason)
+        {
+            stream.pending.lock().clear();
+            stream.on_closed.fire_args(SignalArgs::Lua(MultiValue::from_vec(vec![Value::String(reason)])));
+        }
+    }
+
     fn write(&self, stream: &StreamState, destination: Destination, values: MultiValue) -> mlua::Result<()> {
+        if stream.closed.load(Ordering::SeqCst) {
+            return Err(Error::runtime(format!("Stream {} was closed by the server; create it again to reopen it", stream.name)));
+        }
         if !self.can_write(stream.mode) {
             return Err(Error::runtime(format!(
                 "Stream {} is {:?}; it cannot be written from the {:?}",
@@ -356,6 +394,8 @@ impl NetworkState {
                 mode,
                 buffer_size: buffer_size.max(1),
                 on_data: GameBindableInput::new("OnData"),
+                on_closed: GameBindableInput::new("Closed"),
+                closed: AtomicBool::new(false),
                 pending: Mutex::new(HashMap::new()),
             });
             streams.insert(name.clone(), stream.clone());
@@ -396,6 +436,10 @@ impl NetworkState {
                     self.fire_disconnected(lua, peer, was_active, kind, &reason);
                 }
                 NetEvent::Stream { peer, name, count, payload } => ready.push((peer, name, count, payload)),
+                NetEvent::StreamClosed { name, reason, .. } => {
+                    ready.retain(|(_, pending, _, _)| *pending != name);
+                    self.stream_closed_remotely(lua, &name, &reason);
+                }
             }
         }
         self.process_requests(lua);
@@ -621,6 +665,8 @@ impl UserData for LuaStream {
         fields.add_field_method_get("Mode", |_, this| Ok(this.stream.mode.to_item()));
         fields.add_field_method_get("BufferSize", |_, this| Ok(this.stream.buffer_size));
         fields.add_field_method_get("OnData", |_, this| Ok(LuaSignal(this.stream.on_data.clone())));
+        fields.add_field_method_get("Closed", |_, this| Ok(LuaSignal(this.stream.on_closed.clone())));
+        fields.add_field_method_get("IsClosed", |_, this| Ok(this.stream.closed.load(Ordering::SeqCst)));
     }
 
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
@@ -641,6 +687,9 @@ impl UserData for LuaStream {
         methods.add_method("Flush", |_, this, ()| {
             this.network.flush(&this.stream);
             Ok(())
+        });
+        methods.add_method("Close", |lua, this, reason: Option<String>| {
+            this.network.close_stream(lua, &this.stream, reason.as_deref().unwrap_or("The server closed the stream"))
         });
         methods.add_meta_method(MetaMethod::ToString, |_, this, ()| Ok(format!("NetworkStream {}", this.stream.name)));
     }
@@ -775,10 +824,13 @@ declare extern type NetworkStream with
 	Name: string
 	Mode: EnumStreamMode
 	BufferSize: number
+	IsClosed: boolean
 	OnData: GameBindableInput<...any>
-	function Write(self, ...: any): ()
-	function WriteTo(self, client: NetworkClient, ...: any): ()
-	function Flush(self): ()
+	Closed: GameBindableInput<string>
+	@deprecated function Write(self, ...: any): ()
+	@deprecated function WriteTo(self, client: NetworkClient, ...: any): ()
+	@deprecated function Flush(self): ()
+	@deprecated function Close(self, reason: string?): ()
 end
 "#);
 
@@ -788,12 +840,12 @@ ClientDisconnected: GameBindableInput<NetworkClient, string, DisconnectKind>
 ConnectionRequested: GameBindableInput<ConnectionRequest>
 Connected: GameBindableInput<()>
 Disconnected: GameBindableInput<string, DisconnectKind>
-function CreateStream(self, options: StreamOptions): NetworkStream
-function GetStream(self, name: string): NetworkStream?
-function GetClients(self): { NetworkClient }
-function Connect(self, address: string, data: any?): ()
-function Disconnect(self): ()
-function GetAddress(self): string?
-function Serialize(self, value: any): buffer
-function Deserialize(self, data: buffer): any
+@deprecated function CreateStream(self, options: StreamOptions): NetworkStream
+@deprecated function GetStream(self, name: string): NetworkStream?
+@deprecated function GetClients(self): { NetworkClient }
+@deprecated function Connect(self, address: string, data: any?): ()
+@deprecated function Disconnect(self): ()
+@deprecated function GetAddress(self): string?
+@deprecated function Serialize(self, value: any): buffer
+@deprecated function Deserialize(self, data: buffer): any
 "#);

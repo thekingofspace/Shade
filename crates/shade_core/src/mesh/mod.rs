@@ -296,6 +296,10 @@ pub fn forget(path: &Path) {
 }
 
 pub fn intersect_mesh(data: &MeshData, origin: Vec3, direction: Vec3) -> Option<(f32, Vec3)> {
+    intersect_mesh_where(data, origin, direction, |_| true)
+}
+
+pub fn intersect_mesh_where(data: &MeshData, origin: Vec3, direction: Vec3, accept: impl Fn(f32) -> bool) -> Option<(f32, Vec3)> {
     let mut best: Option<(f32, Vec3)> = None;
     for [a, b, c] in data.triangles() {
         let edge1 = b - a;
@@ -317,7 +321,7 @@ pub fn intersect_mesh(data: &MeshData, origin: Vec3, direction: Vec3) -> Option<
             continue;
         }
         let t = edge2.dot(q) * inverse;
-        if t >= 0.0 && best.is_none_or(|(current, _)| t < current) {
+        if t >= 0.0 && best.is_none_or(|(current, _)| t < current) && accept(t) {
             let mut normal = edge1.cross(edge2).normalize_or_zero();
             if normal.dot(direction) > 0.0 {
                 normal = -normal;

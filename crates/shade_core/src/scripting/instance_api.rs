@@ -154,6 +154,11 @@ fn index(lua: &Lua, instance: &Instance, key: Value) -> mlua::Result<Value> {
     {
         return Ok(member);
     }
+    if instance.class_name() == "ConnectionService"
+        && let Some(member) = super::connection_api::index_member(lua, &key)?
+    {
+        return Ok(member);
+    }
     if instance.class_name() == "RunService"
         && let Some(member) = super::run_api::index_member(lua, &key)?
     {
@@ -169,9 +174,17 @@ fn index(lua: &Lua, instance: &Instance, key: Value) -> mlua::Result<Value> {
     {
         return Ok(member);
     }
+    if crate::video::is_video(instance)
+        && let Some(member) = super::video_api::index_member(lua, instance, &key)?
+    {
+        return Ok(member);
+    }
     if instance.class_name() == "UISink"
         && let Some(signal) = crate::gui::input::sink_signal(instance, &key)
     {
+        return lua.create_userdata(LuaSignal(signal)).map(Value::UserData);
+    }
+    if let Some(signal) = super::terrain_api::signal(instance, &key) {
         return lua.create_userdata(LuaSignal(signal)).map(Value::UserData);
     }
     if instance.class_name() == "VoxelService" && key == "Splash" {
@@ -452,7 +465,8 @@ fn base_instance_methods(lua: &Lua, wrap_yielding: &Function) -> mlua::Result<Ve
 }
 
 fn data_model_methods(lua: &Lua) -> mlua::Result<Vec<(&'static str, Function)>> {
-    Ok(vec![
+    let mut methods = super::threads::data_model_methods(lua)?;
+    methods.extend(vec![
         (
             "OpenWindow",
             method(lua, |_, _: Instance| {
@@ -473,7 +487,8 @@ fn data_model_methods(lua: &Lua) -> mlua::Result<Vec<(&'static str, Function)>> 
             method(lua, |_, (this, name): (Instance, String)| Ok(game::get_service(&this, &name)))?,
         ),
         ("BindToClose", lua.create_function(super::run_api::bind_to_close)?),
-    ])
+    ]);
+    Ok(methods)
 }
 
 fn file_storage_methods(lua: &Lua, wrap_yielding: &Function) -> mlua::Result<Vec<(&'static str, Function)>> {
@@ -628,7 +643,7 @@ fn wait_for_child(
     let check: Arc<dyn Fn(&[Variant]) + Send + Sync> = {
         let scheduler = scheduler.clone();
         let guard = guard.clone();
-        let thread = thread.clone();
+        let thread = super::scheduler::Owned::new(thread.clone(), scheduler.clone());
         let name = name.clone();
         let release = release.clone();
         Arc::new(move |args: &[Variant]| {
@@ -639,7 +654,7 @@ fn wait_for_child(
                 return;
             }
             let resume = ResumeArgs::success(ResumeArgs::Variants(vec![Variant::Instance(Some(child.clone()))]));
-            scheduler.queue(Pending::resume(thread.clone(), resume).guarded(guard.clone()));
+            scheduler.queue(Pending::resume(thread.get().clone(), resume).guarded(guard.clone()));
             release();
         })
     };
@@ -711,7 +726,7 @@ pub fn build_method_table(lua: &Lua, wrap_yielding: &Function, memory: &Table) -
             "BaseScript" => super::expose::script_methods(lua)?,
             "DataModel" => data_model_methods(lua)?,
             "PopupService" => super::popup_api::popup_methods(lua)?,
-            "MessagingService" => super::messaging_api::messaging_methods(lua)?,
+            "MessagingService" => super::messaging_api::messaging_methods(lua, wrap_yielding)?,
             "GameUI" => game_ui_methods(lua)?,
             "UISink" => ui_sink_methods(lua)?,
             "SelectionService" => crate::plugin::selection_methods(lua)?,
@@ -721,6 +736,7 @@ pub fn build_method_table(lua: &Lua, wrap_yielding: &Function, memory: &Table) -
             "AssetService" => super::asset_api::asset_methods(lua, wrap_yielding)?,
             "RunService" => super::run_api::run_service_methods(lua)?,
             "NetworkingService" => super::network_api::networking_methods(lua)?,
+            "ConnectionService" => super::connection_api::service_methods(lua, wrap_yielding)?,
             "EnvironmentService" => super::environment_api::environment_methods(lua, wrap_yielding)?,
             "BasePart" => super::world_api::base_part_methods(lua)?,
             "MemoryService" => memory_methods(memory)?,
@@ -729,9 +745,11 @@ pub fn build_method_table(lua: &Lua, wrap_yielding: &Function, memory: &Table) -
             "Camera" => super::input_api::camera_methods(lua)?,
             "Sound" | "SoundEmitter" => super::sound_api::sound_methods(lua)?,
             "WiredSound" => super::sound_api::wired_sound_methods(lua)?,
+            "VideoFrame" => super::video_api::video_methods(lua)?,
             "SoundService" => super::sound_api::sound_service_methods(lua)?,
-            "Material" | "Shadable" | "EffectMedium" | "EffectMedium2D" => super::shader_api::parameter_methods(lua)?,
+            "Material" | "Shadable" | "EffectMedium" | "EffectMedium2D" | "ShaderEffect" => super::shader_api::parameter_methods(lua)?,
             "DebrisService" => super::debris_api::debris_methods(lua)?,
+            "HttpService" => super::http_api::http_methods(lua)?,
             "CollectionService" => collection_methods(lua)?,
             "BuildService" => super::build_api::build_methods(lua, wrap_yielding)?,
             "VoxelService" => super::voxel_api::service_methods(lua, wrap_yielding)?,
@@ -742,11 +760,16 @@ pub fn build_method_table(lua: &Lua, wrap_yielding: &Function, memory: &Table) -
             "TextLabel" => super::editable_api::text_label_methods(lua)?,
             "VoxelChunk" => super::voxel_api::chunk_methods(lua, wrap_yielding)?,
             "VoxelGraph" => super::voxel_api::graph_methods(lua, wrap_yielding)?,
+            "TerrainGenerator" => super::terrain_api::generator_methods(lua, wrap_yielding)?,
             "PhysicsService" => super::physics_api::physics_methods(lua)?,
             "DataStoreService" => super::datastore_api::datastore_methods(lua, wrap_yielding)?,
             "TimeOfDay" => super::world_api::time_of_day_methods(lua)?,
+            "ReflectionProbe" => super::light_effects_api::reflection_probe_methods(lua)?,
             "Model" => super::world_api::model_methods(lua)?,
             "NaniteGroup" => super::nanite_api::nanite_methods(lua)?,
+            "OverlapBox" => super::overlap_api::overlap_box_methods(lua)?,
+            "LayerInstance" => super::overlap_api::layer_methods(lua)?,
+            "Trail" => super::trail_api::trail_methods(lua)?,
             "Animator" => super::animation_api::animator_methods(lua, wrap_yielding)?,
             _ => Vec::new(),
         };

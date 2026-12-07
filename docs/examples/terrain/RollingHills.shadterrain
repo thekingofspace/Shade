@@ -1,0 +1,919 @@
+{
+  "format": 1,
+  "nodes": [
+    {
+      "id": 1,
+      "kind": "FBM",
+      "position": [
+        0.0,
+        0.0
+      ],
+      "values": {
+        "Octaves": 5.0,
+        "Scale": 260.0,
+        "Seed": 3.0
+      }
+    },
+    {
+      "id": 2,
+      "kind": "Multiply",
+      "position": [
+        240.0,
+        0.0
+      ],
+      "values": {
+        "B": 22.0
+      }
+    },
+    {
+      "id": 3,
+      "kind": "Add",
+      "position": [
+        440.0,
+        0.0
+      ],
+      "values": {
+        "B": 4.0
+      }
+    },
+    {
+      "id": 4,
+      "kind": "Blur Height",
+      "position": [
+        640.0,
+        0.0
+      ],
+      "values": {
+        "Radius": 4.0
+      }
+    },
+    {
+      "id": 5,
+      "kind": "Heightfield",
+      "position": [
+        880.0,
+        0.0
+      ]
+    },
+    {
+      "id": 6,
+      "kind": "Water Look",
+      "position": [
+        640.0,
+        260.0
+      ],
+      "values": {
+        "Clarity": 5.0,
+        "DeepColor": [
+          0.04,
+          0.16,
+          0.2
+        ],
+        "ShallowColor": [
+          0.28,
+          0.6,
+          0.52
+        ],
+        "ShoreFoam": 0.4,
+        "Whitecaps": 0.0
+      }
+    },
+    {
+      "id": 7,
+      "kind": "Wave Layer",
+      "position": [
+        640.0,
+        520.0
+      ],
+      "values": {
+        "Amplitude": 0.08,
+        "Detail": 3.0,
+        "Speed": 1.5,
+        "Wavelength": 5.0
+      }
+    },
+    {
+      "id": 8,
+      "kind": "Lake",
+      "position": [
+        880.0,
+        260.0
+      ],
+      "values": {
+        "Color": [
+          0.12,
+          0.32,
+          0.3
+        ],
+        "MaxLevel": 3.0,
+        "MinDepth": 0.4
+      }
+    },
+    {
+      "id": 9,
+      "kind": "Material",
+      "position": [
+        1120.0,
+        -200.0
+      ],
+      "values": {
+        "Color": [
+          0.3,
+          0.52,
+          0.2
+        ],
+        "Roughness": 0.95
+      }
+    },
+    {
+      "id": 10,
+      "kind": "Material",
+      "position": [
+        1120.0,
+        -60.0
+      ],
+      "values": {
+        "Color": [
+          0.45,
+          0.43,
+          0.4
+        ],
+        "Roughness": 0.9
+      }
+    },
+    {
+      "id": 11,
+      "kind": "Material",
+      "position": [
+        1120.0,
+        80.0
+      ],
+      "values": {
+        "Color": [
+          0.76,
+          0.68,
+          0.5
+        ],
+        "Roughness": 0.95
+      }
+    },
+    {
+      "id": 12,
+      "kind": "Material",
+      "position": [
+        1120.0,
+        220.0
+      ],
+      "values": {
+        "Color": [
+          0.36,
+          0.27,
+          0.18
+        ],
+        "Roughness": 1.0
+      }
+    },
+    {
+      "id": 13,
+      "kind": "Slope",
+      "position": [
+        1120.0,
+        380.0
+      ],
+      "values": {
+        "Falloff": 6.0,
+        "MaxAngle": 34.0
+      }
+    },
+    {
+      "id": 14,
+      "kind": "Blur Height",
+      "position": [
+        1120.0,
+        520.0
+      ],
+      "values": {
+        "Radius": 6.0
+      }
+    },
+    {
+      "id": 15,
+      "kind": "Smoothstep",
+      "position": [
+        1120.0,
+        640.0
+      ],
+      "values": {
+        "Edge0": 0.02,
+        "Edge1": 0.18
+      }
+    },
+    {
+      "id": 16,
+      "kind": "Depth Below Surface",
+      "position": [
+        1120.0,
+        720.0
+      ],
+      "values": {
+        "Falloff": 0.0,
+        "Max": 10000.0,
+        "Min": 2.5
+      }
+    },
+    {
+      "id": 17,
+      "kind": "Material Layer",
+      "position": [
+        1400.0,
+        -100.0
+      ],
+      "values": {
+        "Blend": 2.0
+      }
+    },
+    {
+      "id": 18,
+      "kind": "Material Layer",
+      "position": [
+        1640.0,
+        0.0
+      ],
+      "values": {
+        "Blend": 1.5
+      }
+    },
+    {
+      "id": 19,
+      "kind": "Material Layer",
+      "position": [
+        1880.0,
+        100.0
+      ],
+      "values": {
+        "Blend": 0.0
+      }
+    },
+    {
+      "id": 20,
+      "kind": "Invert Mask",
+      "position": [
+        1400.0,
+        620.0
+      ]
+    },
+    {
+      "id": 21,
+      "kind": "Combine Masks",
+      "position": [
+        1640.0,
+        560.0
+      ]
+    },
+    {
+      "id": 22,
+      "kind": "Noise Mask",
+      "position": [
+        1400.0,
+        820.0
+      ],
+      "values": {
+        "Scale": 36.0,
+        "Seed": 11.0,
+        "Threshold": 0.15
+      }
+    },
+    {
+      "id": 23,
+      "kind": "Combine Masks",
+      "position": [
+        1640.0,
+        760.0
+      ]
+    },
+    {
+      "id": 24,
+      "kind": "Noise Mask",
+      "position": [
+        1400.0,
+        1020.0
+      ],
+      "values": {
+        "Falloff": 0.15,
+        "Scale": 18.0,
+        "Seed": 29.0,
+        "Threshold": 0.2
+      }
+    },
+    {
+      "id": 25,
+      "kind": "Combine Masks",
+      "position": [
+        1640.0,
+        960.0
+      ]
+    },
+    {
+      "id": 26,
+      "kind": "Value Noise",
+      "position": [
+        1400.0,
+        1220.0
+      ],
+      "values": {
+        "Scale": 9.0,
+        "Seed": 5.0
+      }
+    },
+    {
+      "id": 27,
+      "kind": "Remap",
+      "position": [
+        1640.0,
+        1160.0
+      ]
+    },
+    {
+      "id": 28,
+      "kind": "Constant Color",
+      "position": [
+        1640.0,
+        1360.0
+      ],
+      "values": {
+        "Color": [
+          1.6,
+          0.55,
+          0.9
+        ]
+      }
+    },
+    {
+      "id": 29,
+      "kind": "Constant Color",
+      "position": [
+        1640.0,
+        1480.0
+      ],
+      "values": {
+        "Color": [
+          1.7,
+          1.5,
+          0.35
+        ]
+      }
+    },
+    {
+      "id": 30,
+      "kind": "Lerp",
+      "position": [
+        1880.0,
+        1300.0
+      ]
+    },
+    {
+      "id": 31,
+      "kind": "Perlin Noise",
+      "position": [
+        1400.0,
+        1620.0
+      ],
+      "values": {
+        "Scale": 20.0
+      }
+    },
+    {
+      "id": 32,
+      "kind": "Remap",
+      "position": [
+        1640.0,
+        1620.0
+      ],
+      "values": {
+        "OutMax": 1.5,
+        "OutMin": 0.6
+      }
+    },
+    {
+      "id": 33,
+      "kind": "Grass",
+      "position": [
+        1880.0,
+        400.0
+      ],
+      "values": {
+        "Color": [
+          0.2,
+          0.42,
+          0.11
+        ],
+        "ColorVariation": 0.35,
+        "Density": 9.0,
+        "Height": 0.9,
+        "HeightVariation": 0.5,
+        "MaxSlope": 40.0,
+        "Style": "Blade",
+        "TipColor": [
+          0.5,
+          0.72,
+          0.28
+        ],
+        "Width": 0.08
+      }
+    },
+    {
+      "id": 34,
+      "kind": "Grass",
+      "position": [
+        1880.0,
+        760.0
+      ],
+      "values": {
+        "Color": [
+          0.24,
+          0.4,
+          0.12
+        ],
+        "Density": 4.0,
+        "Height": 2.4,
+        "HeightVariation": 0.35,
+        "Seed": 7.0,
+        "Stiffness": 0.3,
+        "Style": "Blade",
+        "TipColor": [
+          0.72,
+          0.74,
+          0.36
+        ],
+        "Width": 0.11
+      }
+    },
+    {
+      "id": 35,
+      "kind": "Grass",
+      "position": [
+        2120.0,
+        960.0
+      ],
+      "values": {
+        "Color": [
+          0.25,
+          0.45,
+          0.15
+        ],
+        "ColorVariation": 0.1,
+        "Density": 3.0,
+        "Height": 0.9,
+        "HeightVariation": 0.3,
+        "Seed": 13.0,
+        "Style": "Cross",
+        "TipColor": [
+          0.95,
+          0.85,
+          0.9
+        ],
+        "Width": 0.09
+      }
+    },
+    {
+      "id": 36,
+      "kind": "Terrain Output",
+      "position": [
+        2400.0,
+        200.0
+      ]
+    }
+  ],
+  "links": [
+    {
+      "from": {
+        "node": 1,
+        "port": "Value"
+      },
+      "to": {
+        "node": 2,
+        "port": "A"
+      }
+    },
+    {
+      "from": {
+        "node": 2,
+        "port": "Result"
+      },
+      "to": {
+        "node": 3,
+        "port": "A"
+      }
+    },
+    {
+      "from": {
+        "node": 3,
+        "port": "Result"
+      },
+      "to": {
+        "node": 4,
+        "port": "Height"
+      }
+    },
+    {
+      "from": {
+        "node": 4,
+        "port": "Height"
+      },
+      "to": {
+        "node": 5,
+        "port": "Height"
+      }
+    },
+    {
+      "from": {
+        "node": 4,
+        "port": "Height"
+      },
+      "to": {
+        "node": 8,
+        "port": "Height"
+      }
+    },
+    {
+      "from": {
+        "node": 6,
+        "port": "Look"
+      },
+      "to": {
+        "node": 8,
+        "port": "Look"
+      }
+    },
+    {
+      "from": {
+        "node": 7,
+        "port": "Waves"
+      },
+      "to": {
+        "node": 8,
+        "port": "Waves"
+      }
+    },
+    {
+      "from": {
+        "node": 5,
+        "port": "Shape"
+      },
+      "to": {
+        "node": 13,
+        "port": "Shape"
+      }
+    },
+    {
+      "from": {
+        "node": 8,
+        "port": "Mask"
+      },
+      "to": {
+        "node": 14,
+        "port": "Height"
+      }
+    },
+    {
+      "from": {
+        "node": 14,
+        "port": "Height"
+      },
+      "to": {
+        "node": 15,
+        "port": "Value"
+      }
+    },
+    {
+      "from": {
+        "node": 5,
+        "port": "Shape"
+      },
+      "to": {
+        "node": 16,
+        "port": "Shape"
+      }
+    },
+    {
+      "from": {
+        "node": 10,
+        "port": "Material"
+      },
+      "to": {
+        "node": 17,
+        "port": "Base"
+      }
+    },
+    {
+      "from": {
+        "node": 9,
+        "port": "Material"
+      },
+      "to": {
+        "node": 17,
+        "port": "Layer"
+      }
+    },
+    {
+      "from": {
+        "node": 13,
+        "port": "Mask"
+      },
+      "to": {
+        "node": 17,
+        "port": "Mask"
+      }
+    },
+    {
+      "from": {
+        "node": 17,
+        "port": "Material"
+      },
+      "to": {
+        "node": 18,
+        "port": "Base"
+      }
+    },
+    {
+      "from": {
+        "node": 11,
+        "port": "Material"
+      },
+      "to": {
+        "node": 18,
+        "port": "Layer"
+      }
+    },
+    {
+      "from": {
+        "node": 15,
+        "port": "Result"
+      },
+      "to": {
+        "node": 18,
+        "port": "Mask"
+      }
+    },
+    {
+      "from": {
+        "node": 18,
+        "port": "Material"
+      },
+      "to": {
+        "node": 19,
+        "port": "Base"
+      }
+    },
+    {
+      "from": {
+        "node": 12,
+        "port": "Material"
+      },
+      "to": {
+        "node": 19,
+        "port": "Layer"
+      }
+    },
+    {
+      "from": {
+        "node": 16,
+        "port": "Mask"
+      },
+      "to": {
+        "node": 19,
+        "port": "Mask"
+      }
+    },
+    {
+      "from": {
+        "node": 15,
+        "port": "Result"
+      },
+      "to": {
+        "node": 20,
+        "port": "Mask"
+      }
+    },
+    {
+      "from": {
+        "node": 13,
+        "port": "Mask"
+      },
+      "to": {
+        "node": 21,
+        "port": "A"
+      }
+    },
+    {
+      "from": {
+        "node": 20,
+        "port": "Mask"
+      },
+      "to": {
+        "node": 21,
+        "port": "B"
+      }
+    },
+    {
+      "from": {
+        "node": 21,
+        "port": "Mask"
+      },
+      "to": {
+        "node": 23,
+        "port": "A"
+      }
+    },
+    {
+      "from": {
+        "node": 22,
+        "port": "Mask"
+      },
+      "to": {
+        "node": 23,
+        "port": "B"
+      }
+    },
+    {
+      "from": {
+        "node": 21,
+        "port": "Mask"
+      },
+      "to": {
+        "node": 25,
+        "port": "A"
+      }
+    },
+    {
+      "from": {
+        "node": 24,
+        "port": "Mask"
+      },
+      "to": {
+        "node": 25,
+        "port": "B"
+      }
+    },
+    {
+      "from": {
+        "node": 26,
+        "port": "Value"
+      },
+      "to": {
+        "node": 27,
+        "port": "Value"
+      }
+    },
+    {
+      "from": {
+        "node": 28,
+        "port": "Color"
+      },
+      "to": {
+        "node": 30,
+        "port": "A"
+      }
+    },
+    {
+      "from": {
+        "node": 29,
+        "port": "Color"
+      },
+      "to": {
+        "node": 30,
+        "port": "B"
+      }
+    },
+    {
+      "from": {
+        "node": 27,
+        "port": "Result"
+      },
+      "to": {
+        "node": 30,
+        "port": "T"
+      }
+    },
+    {
+      "from": {
+        "node": 31,
+        "port": "Value"
+      },
+      "to": {
+        "node": 32,
+        "port": "Value"
+      }
+    },
+    {
+      "from": {
+        "node": 21,
+        "port": "Mask"
+      },
+      "to": {
+        "node": 33,
+        "port": "Mask"
+      }
+    },
+    {
+      "from": {
+        "node": 23,
+        "port": "Mask"
+      },
+      "to": {
+        "node": 34,
+        "port": "Mask"
+      }
+    },
+    {
+      "from": {
+        "node": 32,
+        "port": "Result"
+      },
+      "to": {
+        "node": 34,
+        "port": "HeightScale"
+      }
+    },
+    {
+      "from": {
+        "node": 25,
+        "port": "Mask"
+      },
+      "to": {
+        "node": 35,
+        "port": "Mask"
+      }
+    },
+    {
+      "from": {
+        "node": 30,
+        "port": "Result"
+      },
+      "to": {
+        "node": 35,
+        "port": "Tint"
+      }
+    },
+    {
+      "from": {
+        "node": 5,
+        "port": "Shape"
+      },
+      "to": {
+        "node": 36,
+        "port": "Density"
+      }
+    },
+    {
+      "from": {
+        "node": 19,
+        "port": "Material"
+      },
+      "to": {
+        "node": 36,
+        "port": "Material"
+      }
+    },
+    {
+      "from": {
+        "node": 8,
+        "port": "Water"
+      },
+      "to": {
+        "node": 36,
+        "port": "Water"
+      }
+    },
+    {
+      "from": {
+        "node": 33,
+        "port": "Grass"
+      },
+      "to": {
+        "node": 36,
+        "port": "Grass1"
+      }
+    },
+    {
+      "from": {
+        "node": 34,
+        "port": "Grass"
+      },
+      "to": {
+        "node": 36,
+        "port": "Grass2"
+      }
+    },
+    {
+      "from": {
+        "node": 35,
+        "port": "Grass"
+      },
+      "to": {
+        "node": 36,
+        "port": "Grass3"
+      }
+    }
+  ]
+}

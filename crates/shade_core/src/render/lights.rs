@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use bevy::light::{PointLight, RectLight, SpotLight};
+use bevy::light::{PointLight, RectLight, SpotLight, VolumetricLight};
 use bevy::prelude::*;
 
 use super::ActiveGame;
@@ -33,6 +33,12 @@ pub struct LightRenderer {
     lights: HashMap<usize, Spawned>,
 }
 
+impl LightRenderer {
+    pub fn entity(&self, light: &Instance) -> Option<Entity> {
+        self.lights.get(&light.ptr_id()).map(|spawned| spawned.entity)
+    }
+}
+
 struct Resolved {
     kind: LightKind,
     transform: Transform,
@@ -45,6 +51,7 @@ struct Resolved {
     angle: f32,
     width: f32,
     height: f32,
+    volumetric: bool,
 }
 
 fn face_frame(part: &CFrame, size: Vector3, face: NormalId) -> (Vec3, Vec3, f32, (f32, f32)) {
@@ -90,6 +97,7 @@ fn resolve(light: &Light, part: &BasePart, manager: &LightManagerState) -> Optio
         angle,
         width: 1.0,
         height: 1.0,
+        volumetric: super::fog_volumes::light_volumetric(state.volumetric, manager),
     };
     Some(match light.class_name() {
         "SpotLight" => {
@@ -120,6 +128,9 @@ fn spawn(commands: &mut Commands, resolved: &Resolved) -> Entity {
         LightKind::Spot => entity.insert(SpotLight::default()),
         LightKind::Rect => entity.insert(RectLight::default()),
     };
+    if resolved.volumetric {
+        entity.insert(VolumetricLight);
+    }
     entity.id()
 }
 
@@ -128,7 +139,7 @@ fn collect(game: &Instance) -> Vec<(Light, BasePart)> {
         return Vec::new();
     };
     workspace
-        .cached_matching("lights", |instance| Light::cast(instance).is_some())
+        .cached_class_matching("lights", &["Light"], |instance| Light::cast(instance).is_some())
         .iter()
         .filter_map(|instance| {
             let light = Light::cast(instance)?;
@@ -143,6 +154,7 @@ type LightComponents<'a> = (
     Option<&'a mut PointLight>,
     Option<&'a mut SpotLight>,
     Option<&'a mut RectLight>,
+    Has<VolumetricLight>,
 );
 
 pub fn render_lights(
@@ -169,9 +181,16 @@ pub fn render_lights(
             renderer.lights.insert(key, Spawned { entity, kind: resolved.kind });
             continue;
         };
-        let Ok((mut transform, point, spot, rect)) = lights.get_mut(spawned.entity) else {
+        let Ok((mut transform, point, spot, rect, volumetric)) = lights.get_mut(spawned.entity) else {
             continue;
         };
+        if volumetric != resolved.volumetric {
+            if resolved.volumetric {
+                commands.entity(spawned.entity).insert(VolumetricLight);
+            } else {
+                commands.entity(spawned.entity).remove::<VolumetricLight>();
+            }
+        }
         if *transform != resolved.transform {
             *transform = resolved.transform;
         }

@@ -26,6 +26,8 @@ struct StreamShared {
     alive: AtomicBool,
     attached: AtomicBool,
     bound: AtomicBool,
+    paused: AtomicBool,
+    consumed: AtomicU64,
 }
 
 struct StreamHandle(Arc<StreamShared>);
@@ -55,6 +57,8 @@ impl AudioStream {
             alive: AtomicBool::new(true),
             attached: AtomicBool::new(false),
             bound: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            consumed: AtomicU64::new(0),
         });
         STREAMS.lock().push(Arc::downgrade(&shared));
         attach(&shared);
@@ -100,6 +104,22 @@ impl AudioStream {
 
     pub fn set_range(&self, minimum: f32, maximum: f32) {
         *self.shared().range.lock() = (minimum.max(0.01), maximum.max(minimum + 0.01));
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.shared().paused.store(paused, Ordering::Release);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.shared().paused.load(Ordering::Acquire)
+    }
+
+    pub fn consumed_frames(&self) -> u64 {
+        self.shared().consumed.load(Ordering::Acquire)
+    }
+
+    pub fn buffered_frames(&self) -> usize {
+        self.shared().queue.lock().len()
     }
 
     pub fn is_playing(&self) -> bool {
@@ -272,7 +292,13 @@ impl StreamVoice {
             let count = queue.len().min(STREAM_CHUNK);
             self.local.extend(queue.drain(..count));
         }
-        self.local.pop_front().unwrap_or([0.0; 2])
+        match self.local.pop_front() {
+            Some(frame) => {
+                self.shared.consumed.fetch_add(1, Ordering::AcqRel);
+                frame
+            }
+            None => [0.0; 2],
+        }
     }
 
     fn next_frame(&mut self) -> [f32; 2] {
@@ -282,17 +308,21 @@ impl StreamVoice {
             (self.target, self.occlusion) = *target;
         }
         self.counter = self.counter.wrapping_add(1);
+        let paused = self.shared.paused.load(Ordering::Acquire);
         let fraction = self.fraction as f32;
         let mut frame = [self.current[0] + (self.next[0] - self.current[0]) * fraction, self.current[1] + (self.next[1] - self.current[1]) * fraction];
-        self.fraction += self.step;
-        while self.fraction >= 1.0 {
-            self.fraction -= 1.0;
-            self.current = self.next;
-            self.next = self.pull();
+        if !paused {
+            self.fraction += self.step;
+            while self.fraction >= 1.0 {
+                self.fraction -= 1.0;
+                self.current = self.next;
+                self.next = self.pull();
+            }
         }
         frame = self.occluder.process(frame, self.occlusion, self.rate as f32);
         for channel in 0..2 {
-            self.gains[channel] += (self.target[channel] - self.gains[channel]) * GAIN_SMOOTHING;
+            let target = if paused { 0.0 } else { self.target[channel] };
+            self.gains[channel] += (target - self.gains[channel]) * GAIN_SMOOTHING;
             frame[channel] *= self.gains[channel];
         }
         frame
@@ -451,7 +481,8 @@ fn open_input(wanted: Option<&str>, sender: Sender<Vec<f32>>) -> Result<(rodio::
     let name = device_name(&device).unwrap_or_default();
     let supported = device.default_input_config().map_err(|error| error.to_string())?;
     let config = supported.config();
-    let failed = |error: rodio::cpal::StreamError| bevy::log::warn!("microphone error: {error}");
+    let errors = AtomicU64::new(0);
+    let failed = move |error: rodio::cpal::StreamError| super::report_stream_error("microphone", &errors, &error);
     let stream = match supported.sample_format() {
         SampleFormat::F32 => device.build_input_stream(&config, move |data: &[f32], _: &_| drop(sender.try_send(data.to_vec())), failed, None),
         SampleFormat::I16 => device.build_input_stream(&config, move |data: &[i16], _: &_| drop(sender.try_send(data.iter().map(|sample| *sample as f32 / 32_768.0).collect())), failed, None),
@@ -538,6 +569,8 @@ mod tests {
             alive: AtomicBool::new(true),
             attached: AtomicBool::new(true),
             bound: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            consumed: AtomicU64::new(0),
         })
     }
 
@@ -563,6 +596,25 @@ mod tests {
         assert!(samples[9_800..].iter().all(|sample| sample.abs() < 1e-3), "silence after the buffer runs out");
         shared.alive.store(false, Ordering::Release);
         assert!(voice.next().is_none());
+    }
+
+    #[test]
+    fn paused_streams_hold_their_queue_and_count_what_they_play() {
+        let shared = shared_stream(([1.0, 1.0], None));
+        shared.queue.lock().extend(std::iter::repeat_n([0.5, 0.5], 1_000));
+        let mut voice = StreamVoice::new(shared.clone(), 24_000);
+        voice.gains = [1.0, 1.0];
+        let _: Vec<f32> = (&mut voice).take(200).collect();
+        let played = shared.consumed.load(Ordering::Acquire);
+        assert!((99..=101).contains(&played), "{played}");
+        shared.paused.store(true, Ordering::Release);
+        let quiet: Vec<f32> = (&mut voice).take(20_000).collect();
+        assert_eq!(shared.consumed.load(Ordering::Acquire), played);
+        assert!(quiet[19_000..].iter().all(|sample| sample.abs() < 1e-3), "a paused stream fades to silence");
+        shared.paused.store(false, Ordering::Release);
+        let _: Vec<f32> = (&mut voice).take(200).collect();
+        assert!(shared.consumed.load(Ordering::Acquire) > played);
+        assert!(shared.queue.lock().len() + voice.local.len() + shared.consumed.load(Ordering::Acquire) as usize >= 999);
     }
 
     #[test]

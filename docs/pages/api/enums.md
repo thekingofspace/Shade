@@ -354,6 +354,73 @@ Extensions can add their own enums. They appear under `Enum` and work the same w
 | `LockCenter` | 1 |
 | `LockCurrentPosition` | 2 |
 
+## CursorType
+
+`Enum.CursorType`, item type `EnumCursorType`. The system mouse cursor. Used by `UserInputService.MouseCursor`, `UISink.HoverCursor` and `InputSinkDetector.HoverCursor`. See [UserInputService](services/UserInputService.md#mouse-cursor). How each cursor looks depends on the operating system and cursor theme; a theme that lacks one shows its closest match or the arrow.
+
+| Item | Value | Description |
+|---|---|---|
+| `Default` | 0 | No choice: a UISink or InputSinkDetector with `Default` doesn't change the cursor, and `UserInputService.MouseCursor = Default` shows the system arrow. |
+| `Arrow` | 1 | The system arrow, chosen explicitly (overrides the global cursor while hovered). |
+| `Pointer` | 2 | The pointing hand (finger) used for links and buttons. |
+| `Text` | 3 | The text I-beam. |
+| `VerticalText` | 4 | The I-beam for vertical text. |
+| `Crosshair` | 5 | A crosshair. |
+| `Move` | 6 | Something can be moved. |
+| `Grab` | 7 | An open hand: something can be grabbed. |
+| `Grabbing` | 8 | A closed hand: something is being dragged. |
+| `Wait` | 9 | Busy; the user should wait. |
+| `Progress` | 10 | Busy in the background; the user can still interact. |
+| `NotAllowed` | 11 | The action is not allowed. |
+| `NoDrop` | 12 | The item can't be dropped here. |
+| `Help` | 13 | Help is available. |
+| `ContextMenu` | 14 | A context menu is available. |
+| `Cell` | 15 | A table cell can be selected. |
+| `Alias` | 16 | A shortcut or alias will be created. |
+| `Copy` | 17 | Something will be copied. |
+| `AllScroll` | 18 | Scrolling in any direction. |
+| `ZoomIn` | 19 | Zoom in. |
+| `ZoomOut` | 20 | Zoom out. |
+| `EResize` | 21 | Resize the right edge. |
+| `NResize` | 22 | Resize the top edge. |
+| `NeResize` | 23 | Resize the top-right corner. |
+| `NwResize` | 24 | Resize the top-left corner. |
+| `SResize` | 25 | Resize the bottom edge. |
+| `SeResize` | 26 | Resize the bottom-right corner. |
+| `SwResize` | 27 | Resize the bottom-left corner. |
+| `WResize` | 28 | Resize the left edge. |
+| `EwResize` | 29 | Resize left and right. |
+| `NsResize` | 30 | Resize up and down. |
+| `NeswResize` | 31 | Resize along the top-right to bottom-left diagonal. |
+| `NwseResize` | 32 | Resize along the top-left to bottom-right diagonal. |
+| `ColResize` | 33 | Resize a column. |
+| `RowResize` | 34 | Resize a row. |
+
+## RaycastFilterType
+
+`Enum.RaycastFilterType`, item type `EnumRaycastFilterType`. Used by `FilterType` of [RaycastParams](datatypes.md#raycastparams) and [OverlapParams](datatypes.md#overlapparams).
+
+| Item | Value | Description |
+|---|---|---|
+| `Exclude` | 0 | Skip the listed instances and their descendants. The default. |
+| `Include` | 1 | Test only the listed instances and their descendants. |
+| `Blacklist` | 0 | Deprecated Roblox name for `Exclude`; returns the `Exclude` item. |
+| `Whitelist` | 1 | Deprecated Roblox name for `Include`; returns the `Include` item. |
+
+`Blacklist` and `Whitelist` are not listed by `GetEnumItems`; `Enum.RaycastFilterType.Blacklist == Enum.RaycastFilterType.Exclude` is true. `FilterType` also still accepts the strings `"Exclude"`, `"Include"`, `"Blacklist"` and `"Whitelist"` (deprecated).
+
+## HttpContentType
+
+`Enum.HttpContentType`, item type `EnumHttpContentType`. The `Content-Type` that `HttpService:PostAsync` sends. See [HttpService](services/HttpService.md).
+
+| Item | Value | Content-Type |
+|---|---|---|
+| `ApplicationJson` | 0 | `application/json` (the default) |
+| `ApplicationXml` | 1 | `application/xml` |
+| `ApplicationUrlEncoded` | 2 | `application/x-www-form-urlencoded` |
+| `TextPlain` | 3 | `text/plain` |
+| `TextXml` | 4 | `text/xml` |
+
 ## HighlightDepthMode
 
 `Enum.HighlightDepthMode`, item type `EnumHighlightDepthMode`. Used by `Highlight.DepthMode`.
@@ -365,12 +432,49 @@ Extensions can add their own enums. They appear under `Enum` and work the same w
 
 ## TextureMapping
 
-`Enum.TextureMapping`, item type `EnumTextureMapping`. Used by `Texture.Mapping`.
+`Enum.TextureMapping`, item type `EnumTextureMapping`. Used by `Texture.Mapping` and `Material.Mapping`.
 
 | Item | Value |
 |---|---|
 | `Tiled` | 0 |
 | `Mesh` | 1 |
+| `Triplanar` | 2 |
+
+`Tiled` box-projects maps at 4 studs per tile, `Mesh` uses the mesh's own UVs, `Triplanar` blends three projections so curved surfaces have no seams.
+
+## TextureMode
+
+`Enum.TextureMode`, item type `EnumTextureMode`. Used by `Trail.TextureMode`. Same items as Roblox's `Enum.TextureMode`.
+
+| Item | Value |
+|---|---|
+| `Stretch` | 0 |
+| `Wrap` | 1 |
+| `Static` | 2 |
+
+`Stretch` repeats the texture `TextureLength` times over the trail's lifetime, `Wrap` repeats it every `TextureLength` studs and moves it with the part, `Static` repeats it every `TextureLength` studs and leaves it where it was laid down.
+
+## MaterialColorMode
+
+`Enum.MaterialColorMode`, item type `EnumMaterialColorMode`. Used by `Material.ColorMode`.
+
+| Item | Value |
+|---|---|
+| `Multiply` | 0 |
+| `Replace` | 1 |
+
+`Multiply` multiplies the part's `Color` by the Material's `Color`; `Replace` ignores the part's colour.
+
+## MaterialPattern
+
+`Enum.MaterialPattern`, item type `EnumMaterialPattern`. Used by `Material.Pattern` and `Texture.Pattern`. Like Roblox's `MaterialVariant.MaterialPattern`.
+
+| Item | Value |
+|---|---|
+| `Regular` | 0 |
+| `Organic` | 1 |
+
+`Regular` repeats the maps as they are. `Organic` breaks up visible tiling: the maps are drawn as soft-edged hexagonal patches, each taken from a random spot of the texture at a random angle and blended so the texture keeps its contrast. It suits non-directional textures such as grass, rock, dirt and sand, and costs three samples per map (nine with `Triplanar` mapping).
 
 ## SoundDampeningMode
 
@@ -427,6 +531,16 @@ Extensions can add their own enums. They appear under `Enum` and work the same w
 | `Out` | 1 |
 | `InOut` | 2 |
 
+## CloudQuality
+
+`Enum.CloudQuality`, item type `EnumCloudQuality`. Used by `VolumetricClouds.Quality`. See [Lighting](lighting.md#volumetricclouds).
+
+| Item | Value |
+|---|---|
+| `Low` | 0 |
+| `Medium` | 1 |
+| `High` | 2 |
+
 ## AntiAliasingMode
 
 `Enum.AntiAliasingMode`, item type `EnumAntiAliasingMode`. Used by `RunService.AntiAliasing`. See [RunService](services/RunService.md).
@@ -438,6 +552,18 @@ Extensions can add their own enums. They appear under `Enum` and work the same w
 | `FXAA` | 2 |
 | `MSAA` | 3 |
 | `TAA` | 4 |
+
+## GraphicsQuality
+
+`Enum.GraphicsQuality`, item type `EnumGraphicsQuality`. Used by `RunService.GraphicsQuality`. See [RunService](services/RunService.md#graphics-quality).
+
+| Item | Value |
+|---|---|
+| `Automatic` | 0 |
+| `Low` | 1 |
+| `Medium` | 2 |
+| `High` | 3 |
+| `Ultra` | 4 |
 
 ## WindowMode
 
@@ -778,3 +904,69 @@ Extensions can add their own enums. They appear under `Enum` and work the same w
 | `UDim2` | 15 |
 | `Rect` | 16 |
 | `Ray` | 17 |
+
+## ReflectionProbeMode
+
+`Enum.ReflectionProbeMode`, item type `EnumReflectionProbeMode`. Used by `ReflectionProbe.Mode`. See [ReflectionProbe](classes/ReflectionProbe.md).
+
+| Item | Value |
+|---|---|
+| `Baked` | 0 |
+| `Realtime` | 1 |
+
+## LensFlareStyle
+
+`Enum.LensFlareStyle`, item type `EnumLensFlareStyle`. Used by `LensFlare.Style`: `Glow` is the glow and a star, `Ghosts` adds ghosts along the line through the screen center, `Anamorphic` swaps the star for a horizontal streak.
+
+| Item | Value |
+|---|---|
+| `Glow` | 0 |
+| `Ghosts` | 1 |
+| `Anamorphic` | 2 |
+
+## LightTextureLayout
+
+`Enum.LightTextureLayout`, item type `EnumLightTextureLayout`. Used by `LightTexture.Layout`: how a point light's image is packed as a cube map.
+
+| Item | Value |
+|---|---|
+| `CrossVertical` | 0 |
+| `CrossHorizontal` | 1 |
+| `SequenceVertical` | 2 |
+| `SequenceHorizontal` | 3 |
+
+## DepthOfFieldMode
+
+`Enum.DepthOfFieldMode`, item type `EnumDepthOfFieldMode`. Used by `PostProcessing.DepthOfFieldMode`.
+
+| Item | Value |
+|---|---|
+| `Gaussian` | 0 |
+| `Bokeh` | 1 |
+
+## Tonemapper
+
+`Enum.Tonemapper`, item type `EnumTonemapper`. Used by `PostProcessing.Tonemapper`. `Automatic` is `TonyMcMapface` with Realistic lighting and `ReinhardLuminance` with Soft lighting.
+
+| Item | Value |
+|---|---|
+| `Automatic` | 0 |
+| `None` | 1 |
+| `Reinhard` | 2 |
+| `ReinhardLuminance` | 3 |
+| `AcesFitted` | 4 |
+| `AgX` | 5 |
+| `SomewhatBoringDisplayTransform` | 6 |
+| `TonyMcMapface` | 7 |
+| `BlenderFilmic` | 8 |
+| `KhronosPbrNeutral` | 9 |
+
+## ReflectionQuality
+
+`Enum.ReflectionQuality`, item type `EnumReflectionQuality`. Used by `PostProcessing.ReflectionQuality`: how many steps screen-space reflections trace (6, 12 or 32).
+
+| Item | Value |
+|---|---|
+| `Low` | 0 |
+| `Medium` | 1 |
+| `High` | 2 |

@@ -1,6 +1,6 @@
 # World
 
-These classes make up the 3D world: parts and models, welds, surface looks, highlights, the camera and click detection on parts. Most of them only do something inside [Workspace](services/Workspace.md).
+These classes make up the 3D world: parts and models, welds, surface looks, highlights, trails, the camera and click detection on parts. Most of them only do something inside [Workspace](services/Workspace.md).
 
 Physics, touch events, animations and the day cycle only run while the game runs (in the player, on Play in Studio). In Studio's edit mode, parts stay where they are.
 
@@ -288,27 +288,40 @@ It adds no methods or events.
 
 ## Material
 
-A reusable surface look: color, roughness, metalness, glow, texture maps or a custom shader. Parts use it through their `Material` property. Inherits from [BaseInstance](instance.md#baseinstance).
+A reusable surface look: color, roughness, metalness, glow, glass, texture maps or a custom shader. Parts use it through their `Material` property. Inherits from [BaseInstance](instance.md#baseinstance).
 
-Changing a Material changes every part that uses it. Texture maps tile in a box projection at 4 studs per tile; `Repeat` scales the tiling. A [Texture](#texture) on a part replaces the Material's maps on that part.
+Changing a Material changes every part that uses it. By default texture maps tile in a box projection at 4 studs per tile; `Repeat` scales the tiling and `Mapping` picks the projection. A [Texture](#texture) on a part replaces the Material's maps on that part.
+
+`Emissive` × `EmissiveStrength` is added after the camera exposure, so glowing surfaces look the same by day and night and under both lighting technologies. Strength 1 is about a white surface in daylight; values up to about 10 are used as is and larger ones are compressed (100 gives about 71, 1000 the maximum of 200), so the whole range stays usable. `Glow` adds a halo that doesn't depend on bloom. `Transmission` turns the Material into glass that refracts what is behind it; keep the part's `Transparency` at 0 for glass, because Transparency fades the whole part, refraction included. See the [Material class page](classes/Material.md) for details.
 
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
-| Color | [Color3](datatypes.md#color3) | `Color3.new(1, 1, 1)` | Multiplies the part's `Color`. |
+| Color | [Color3](datatypes.md#color3) | `Color3.new(1, 1, 1)` | Combines with the part's `Color` as `ColorMode` says. |
+| ColorMode | [Enum.MaterialColorMode](enums.md#materialcolormode) | `Multiply` | `Multiply` multiplies the part's `Color` by `Color`; `Replace` ignores the part's colour and uses `Color` × `ColorMap` alone. |
 | Roughness | `number` | `0.5` | 0 is mirror smooth, 1 is fully rough (0 to 1). |
 | Metalness | `number` | `0` | 0 is non-metal, 1 is metal (0 to 1). |
-| Emissive | [Color3](datatypes.md#color3) | `Color3.new(0, 0, 0)` | Glow color. |
-| EmissiveStrength | `number` | `0` | Glow strength (0 to 1000). |
+| Emissive | [Color3](datatypes.md#color3) | `Color3.new(0, 0, 0)` | Colour of the light the surface gives off. |
+| EmissiveStrength | `number` | `0` | Brightness of `Emissive` (0 to 1000); up to about 10 it is display brightness, above that it is compressed. |
+| Glow | `number` | `0` | Soft halo around opaque parts (0 to 10), independent of bloom. Without emissive light it also lights the surface in the part's own colour, like Neon. |
+| Transmission | `number` | `0` | How much light passes through and refracts what is behind (0 to 1). |
+| IOR | `number` | `1.5` | Index of refraction (1 to 3). Water 1.33, glass 1.5. |
+| Thickness | `number` | `0.5` | Depth of the material in studs (0 to 100); larger values shift the background further. |
+| AttenuationColor | [Color3](datatypes.md#color3) | `Color3.new(1, 1, 1)` | Colour light turns after `AttenuationDistance` studs inside. |
+| AttenuationDistance | `number` | `0` | Distance for `AttenuationColor` in studs (0 to 10000); 0 turns tinting off. |
 | ColorMap | `AssetRef?` | `nil` | Image for the base color. |
 | NormalMap | `AssetRef?` | `nil` | Normal map image. |
 | RoughnessMap | `AssetRef?` | `nil` | Roughness image. |
 | MetalnessMap | `AssetRef?` | `nil` | Metalness image. |
 | HeightMap | `AssetRef?` | `nil` | Height image for parallax depth. |
 | HeightScale | `number` | `0.05` | Depth of the height map (0 to 1). |
-| Repeat | `number` | `1` | Tiling scale for the maps (0.01 to 1000). |
+| Mapping | [Enum.TextureMapping](enums.md#texturemapping) | `Tiled` | `Tiled` box-projects the maps, `Mesh` uses the mesh's UVs, `Triplanar` blends three projections so curved parts have no seams. |
+| Repeat | `number` | `1` | Tiling scale for the maps (0.01 to 1000). One tile spans 4 / Repeat studs. |
+| Pattern | [Enum.MaterialPattern](enums.md#materialpattern) | `Regular` | `Organic` breaks up visible tiling on large surfaces with randomly placed, rotated and blended patches (three samples per map, nine with `Triplanar`). |
+| RandomOffset | `boolean` | `true` | Each part starts its maps at its own random spot, stable across moves and loads. Turn off when maps must line up across parts. |
+| RandomRotation | `boolean` | `false` | Also turns each part's maps by a random multiple of 90°. For non-directional textures such as rock or grass. |
 | OcclusionMap | `AssetRef?` | `nil` | Ambient occlusion image. |
 | EmissiveMap | `AssetRef?` | `nil` | Glow image. |
-| Shader | `AssetRef?` | `nil` | A shader asset (`.shad` graph or `.shadcode` code). When set, parts using this Material are drawn with the shader instead of the standard surface. |
+| Shader | `AssetRef?` | `nil` | A shader asset (`.shad` graph or `.shadcode` code). When set, parts using this Material are drawn with the shader instead of the standard surface; the shader's input already includes this Material's values and maps (see [Shaders](../shaders.md#material-maps)). |
 
 ```lua
 local assets = game:GetService("AssetService")
@@ -384,8 +397,11 @@ When a part has a Texture, its maps replace the maps of the part's [Material](#m
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
 | Color | [Color3](datatypes.md#color3) | `Color3.new(1, 1, 1)` | Multiplies the part's `Color`. |
-| Mapping | [Enum.TextureMapping](enums.md#texturemapping) | `Tiled` | `Tiled` box-projects the maps at 4 studs per tile. `Mesh` uses the mesh's own UVs. |
+| Mapping | [Enum.TextureMapping](enums.md#texturemapping) | `Tiled` | `Tiled` box-projects the maps at 4 studs per tile. `Mesh` uses the mesh's own UVs. `Triplanar` blends three projections so curved parts and wedge slopes have no seams. |
 | Repeat | `number` | `1` | Tiling scale (0.01 to 1000). |
+| Pattern | [Enum.MaterialPattern](enums.md#materialpattern) | `Regular` | Same as [Material](#material)`.Pattern`, for this Texture's maps. |
+| RandomOffset | `boolean` | `true` | Same as [Material](#material)`.RandomOffset`. |
+| RandomRotation | `boolean` | `false` | Same as [Material](#material)`.RandomRotation`. |
 | ColorMap | `AssetRef?` | `nil` | Image for the base color. |
 | NormalMap | `AssetRef?` | `nil` | Normal map image. |
 | RoughnessMap | `AssetRef?` | `nil` | Roughness image. |
@@ -614,6 +630,43 @@ highlight.Parent = workspace.Treasure
 
 It adds no methods or events.
 
+## Trail
+
+A ribbon left behind a moving part, like Roblox's Trail. Inherits from [BaseInstance](instance.md#baseinstance). Full reference: [Trail](classes/Trail.md).
+
+Put it inside a [BasePart](#basepart) or a [Bone](animation.md#bone) in [Workspace](services/Workspace.md). Instead of Roblox's two Attachments, a Trail has two points, `Point0` and `Point1`, in its parent's space. While enabled it lays down a segment each time either point has moved `MinLength` studs; segments fade out after `Lifetime` seconds. `Color`, `Transparency` and `WidthScale` are read along each segment's age (0 newest, 1 oldest). It follows the part through scripts, physics and animations, and in Studio's edit mode too. It is drawn on the client only: no collisions, raycasts or clicks.
+
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
+| Point0 | [Vector3](datatypes.md#vector3) | `Vector3.new(0, 0.5, 0)` | First edge, in the parent's space. |
+| Point1 | [Vector3](datatypes.md#vector3) | `Vector3.new(0, -0.5, 0)` | Second edge, in the parent's space. |
+| Enabled | `boolean` | `true` | Stops new segments when `false`; existing ones fade out. |
+| Lifetime | `number` | `2` | Seconds each segment lasts (0.01 to 20). |
+| MinLength | `number` | `0.1` | Studs either point must move before a new segment. |
+| MaxLength | `number` | `0` | Longest ribbon in studs; 0 means no limit. |
+| WidthScale | [NumberSequence](datatypes.md#numbersequence) | `NumberSequence.new(1)` | Width along the age, times the distance between the points. |
+| Color | [ColorSequence](datatypes.md#colorsequence) | `ColorSequence.new(Color3.new(1, 1, 1))` | Color along the age. |
+| Transparency | [NumberSequence](datatypes.md#numbersequence) | `NumberSequence.new(0.5)` | Transparency along the age. |
+| FaceCamera | `boolean` | `false` | Turns the ribbon toward the camera. |
+| LightEmission | `number` | `0` | 0 blends normally, 1 adds light. |
+| LightInfluence | `number` | `0` | How much scene lighting affects the ribbon. |
+| Brightness | `number` | `1` | Multiplies the ribbon's own light. |
+| Texture | `string` | `""` | Image drawn along the ribbon. |
+| TextureLength | `number` | `1` | Repeat length, see `TextureMode`. |
+| TextureMode | [Enum.TextureMode](enums.md#texturemode) | `Stretch` | How the texture is laid along the ribbon. |
+
+`trail:Clear()` removes every segment at once.
+
+```lua
+local trail = Instance.new("Trail")
+trail.Point0 = Vector3.new(0, 2, 0)
+trail.Point1 = Vector3.new(0, -2, 0)
+trail.Color = ColorSequence.new(Color3.fromRGB(255, 200, 80), Color3.fromRGB(255, 60, 30))
+trail.Transparency = NumberSequence.new(0, 1)
+trail.LightEmission = 1
+trail.Parent = workspace.Sword
+```
+
 ## Camera
 
 A point of view. The camera in [Workspace](services/Workspace.md)'s `CurrentCamera` is the one that renders the game. Inherits from [BaseInstance](instance.md#baseinstance).
@@ -694,6 +747,7 @@ Mouse buttons 1, 2 and 3 fire `InputBegan` and `InputEnded`. Holding the left bu
 | Enabled | `boolean` | `true` | A disabled detector ignores the mouse. |
 | MaxActivationDistance | `number` | `32` | Largest distance in studs from the camera to the hit point (0 to 1000000). |
 | SinkInput | `boolean` | `true` | When `true`, clicks on the detector are not passed on to [UserInputService](services/UserInputService.md) and other listeners. |
+| HoverCursor | [Enum.CursorType](enums.md#cursortype) | `Default` | The mouse cursor while the mouse is over the detector or drags it, such as `Pointer` or `Grab`. `Default` leaves the cursor alone. A hovered UISink's `HoverCursor` wins over it, and it wins over `UserInputService.MouseCursor` and `MouseIcon`. See [Mouse cursor](services/UserInputService.md#mouse-cursor). |
 | Hovered | `boolean` | `false` | Read only. Whether the mouse is over the detector. |
 | Dragging | `boolean` | `false` | Read only. Whether a drag is in progress. |
 

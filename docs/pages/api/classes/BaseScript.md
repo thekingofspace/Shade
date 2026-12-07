@@ -3,7 +3,7 @@
 The abstract base class of [Script](Script.md), [ModuleScript](ModuleScript.md) and [BehaviourScript](BehaviourScript.md): every kind of instance that holds Luau code.
 
 - **Inherits:** [BaseInstance](BaseInstance.md) › **BaseScript**
-- **Inherited by:** [BehaviourScript](BehaviourScript.md), [ModuleScript](ModuleScript.md), [Script](Script.md)
+- **Inherited by:** [BehaviourScript](BehaviourScript.md), [ModuleScript](ModuleScript.md), [Script](Script.md), [ServerScript](ServerScript.md), [SpawnableScript](SpawnableScript.md)
 - **Abstract:** it can't be created. It describes what the classes that inherit it share.
 
 Every script gets its own global environment on top of the shared, read-only globals; `_G` is `nil` (use [MemoryService](MemoryService.md) for shared tables). See [globals](../globals.md).

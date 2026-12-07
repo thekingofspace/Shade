@@ -430,6 +430,25 @@ fn reset(state: &mut InputState) {
     POINTER_OVER_GUI.store(false, Ordering::Release);
     POINTER_CAPTURED.store(false, Ordering::Release);
     WHEEL_SUNK.store(false, Ordering::Release);
+    crate::cursor::set_sink_cursor(crate::enums::CursorType::Default);
+}
+
+fn hover_cursor(state: &InputState) -> crate::enums::CursorType {
+    state
+        .drag
+        .as_ref()
+        .filter(|(_, _, started)| *started)
+        .map(|(sink, _, _)| sink)
+        .or(state.hovered.as_ref())
+        .filter(|sink| usable(sink))
+        .and_then(|sink| sink.with_state(|state: &UISinkState| state.hover_cursor))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+pub(crate) fn reset_for_tests() {
+    reset(&mut STATE.lock());
+    HITS.write().clear();
 }
 
 pub fn process_gui_input(game: Res<ActiveGame>, capture: Res<InputCapture>, mut queue: ResMut<InputQueue>, mut typed: MessageReader<KeyboardInput>) {
@@ -460,6 +479,7 @@ pub fn process_gui_input(game: Res<ActiveGame>, capture: Res<InputCapture>, mut 
     POINTER_OVER_GUI.store(flags.over, Ordering::Release);
     POINTER_CAPTURED.store(flags.captured, Ordering::Release);
     WHEEL_SUNK.store(flags.wheel, Ordering::Release);
+    crate::cursor::set_sink_cursor(if playing { hover_cursor(&state) } else { crate::enums::CursorType::Default });
     if !playing {
         kept.retain(|message| !matches!(message, InputMessage::Input { .. }));
     }
@@ -699,6 +719,7 @@ mod tests {
     #[test]
     fn sinks_receive_clicks_focus_and_keys() {
         let _serial = super::TEST_LOCK.lock();
+        reset_for_tests();
         let game = DataModel::new(None);
         let gui = Instance::new("ScreenGui").unwrap();
         let frame = Instance::new("Frame").unwrap();

@@ -4,9 +4,14 @@ Studio compiles a project into a standalone game and an optional headless server
 
 ## What you need
 
-- Rust and cargo. Studio runs the cargo named in the `CARGO` environment variable, which `cargo run` sets, or else `cargo` from `PATH`.
+The [Requirements](getting-started.md#requirements) on the Getting started page list everything, with install commands. In short:
+
+- Stable Rust and cargo, installed with rustup. The Shade installer can install it (**Install Rust (rustup + cargo)**, or `shade_installer --update --install-rust`). Studio runs the cargo named in the `CARGO` environment variable, which `cargo run` sets, else `cargo` from `PATH`, else the one in `~/.cargo/bin` (`%USERPROFILE%\.cargo\bin`, or `$CARGO_HOME/bin`). The cargo it finds is run with its own folder added to `PATH`, so rustup's `rustc` is found too.
+- A C/C++ compiler: `cc` and `c++` on Linux, plus `pkg-config` and Bevy's development packages (ALSA, udev); MinGW-w64 `gcc` and `g++` on Windows, because Shade builds Windows games for `x86_64-pc-windows-gnu`. When `gcc` isn't on `PATH`, Studio adds `C:\msys64\mingw64\bin` or `C:\mingw64\bin` to cargo's `PATH` if it has `gcc.exe`.
 - The Shade engine source. Studio uses the source it was built from. To use another copy, set **Settings > Studio > Engine source**.
-- For Windows builds on Linux, the Windows target and a MinGW-w64 linker. See [Cross-compiling for Windows](#cross-compiling-for-windows).
+- For Windows builds on Linux, the Windows target and a MinGW-w64 cross compiler. See [Cross-compiling for Windows](#cross-compiling-for-windows).
+
+Before it builds, Compile (and Reload Extensions) checks these. Without cargo it stops with a message that points to the installer's Rust option and [rustup.rs](https://rustup.rs). When the target platform's Rust target is missing it stops with the `rustup target add` command. A missing C compiler or MinGW-w64 is a warning in the Output with the install command, because cargo may still find another compiler (for example through `CC`/`CXX`).
 
 ## Compiling from Studio
 
@@ -36,6 +41,22 @@ The **Compile** tab of the Settings window, and two fields on the **Project** ta
 | Game name | `game_name` | the project name | Name of the executables. Characters other than letters, digits, `_`, `-` and spaces become `_`, then spaces are removed. |
 | Version | `version` | `0.1.0` | The build's version. A leading `v` is dropped. It must be a version cargo accepts, such as `1.2.0`. |
 | Icon | `icon` | none | An image under `assets/` shown as the game window's icon (Windows and X11). The game name is also the window title. Scripts can change both with `game.WindowTitle` and `game.WindowIcon`. |
+| Splash screen | `show_splash` | on | Shows the "Made with Shade" splash when a compiled game starts. See [Splash screen](#splash-screen). |
+
+### Splash screen
+
+With **Settings > Project > Splash screen** on (the default), a compiled game opens with a short "Made with Shade" splash: a dark background appears, the Shade logo and wordmark fade in, stay for about 1.7 seconds and fade out, and then the background fades away to show the game. The whole splash takes about 3.6 seconds. Its clock starts once the window is actually showing the splash, so a slow first frame doesn't eat the fade-in, and each frame advances it by at most 1/30 of a second.
+
+- It only runs in compiled games, that is when the game data comes from `data.shadepak`. Studio's Play and `shade_player` run on a project folder never show it.
+- It doesn't delay loading. The start scene loads and LoadingService scripts run behind it from the first frame, so the game's own loading screen is already up when the splash fades away.
+- A click, key, touch or gamepad button skips to the fade-out once the logo has been fading in for 0.75 seconds.
+- While it is up, keyboard, mouse and gamepad input don't reach the game (no `InputBegan`, no GUI clicks). Input comes back once the splash is gone and every key and button has been released, or at most one second later.
+- With `LoadingService.DeferWindow` on, the player starts without a window, so the splash waits and starts when the window opens (`game:OpenWindow()`). Popups opened before that never show it.
+- It is a Bevy UI layer on the game camera, above every ScreenGui, and is removed completely when it ends. It doesn't take part in GUI hit testing.
+
+Turning the setting off and pressing **Apply** shows a short note asking you to consider supporting Shade on Patreon. It appears once each time you switch the splash off and never blocks the change. **Help > Support Shade on Patreon** opens the same page.
+
+The setting is read from the copy of `project.shade` inside `data.shadepak`, so editing the `project.shade` next to a build doesn't change it. Compile again after changing it.
 
 ## What Compile does
 
@@ -128,6 +149,7 @@ Each compile deletes and rewrites the game and server folders for the platforms 
 
 | Game pack | Server pack |
 | --- | --- |
+| `project.shade` | `project.shade` |
 | `shared.shadeshared` | `shared.shadeshared` |
 | every scene in `scenes/` | `server.shadeserver` |
 | everything in `assets/` | everything in `assets/` |
@@ -138,6 +160,7 @@ Each compile deletes and rewrites the game and server folders for the platforms 
 - Scenes, `shared.shadeshared` and `server.shadeserver` are converted to the [binary format](project-files.md#json-and-the-binary-format).
 - Files and folders whose names start with `.` are skipped.
 - A `DefaultPath` folder (or SyncFolder) that belongs to the other build is left out, even when it sits inside `scripts/` or inside another `DefaultPath` folder.
+- `project.shade` is packed as it is. A running build reads its settings from the packed copy; the copy next to `data.shadepak` only marks the folder as a game.
 - Nothing else from the project folder is packed.
 
 Each file is LZ4 compressed and encrypted with ChaCha20-Poly1305 under the pack key. The list of files is encrypted too. The file starts with the magic bytes `SHPK`. A build only opens a pack made with its own key; any other key fails with `the pack key does not match this build`. When a pack is mounted, every engine read of project data goes through it.
@@ -165,7 +188,7 @@ Run the server the same way. It opens the `server/` folder next to itself and li
 SHADE_ENVIRONMENT_KEY=<hex key> ./MyGameServer --bind 0.0.0.0:7777
 ```
 
-The game connects to the address in `NetworkingService.ServerAddress` when a scene loads. Set it in the scene, for example to `play.example.com:7777`. See [Server-side code](server.md).
+The game connects to the address in `NetworkingService.ServerAddress` when a scene loads. Set it in the scene, for example to `play.example.com:7777`; [ConnectionService](connections.md) scripts read the same address with `ConnectionService:GetServerAddress()`. See [Server-side code](server.md).
 
 ## Running a project from source
 
@@ -191,12 +214,9 @@ The player applies RunService window settings such as `WindowMode` and `RenderSc
 
 ## Project extensions
 
-A project extension is a Rust crate in `extensions/<crate>/`. It can add classes (such as a service), enums, Luau methods, Bevy systems and network handlers. Compile links every folder in `extensions/` that has a `Cargo.toml`.
+A project extension is a Rust crate in `extensions/<crate>/`. It can add classes (such as a service), enums, Luau methods, Bevy systems and network handlers. Compile links every folder in `extensions/` that has a `Cargo.toml`. Ready-made extensions can be installed from **Project > Packages…**; see [Packages](packages.md).
 
-Compile links project extensions into compiled games and servers. The Studio you download doesn't contain them, so to edit with them:
-
-1. Use **Project > Build Studio with Extensions**. Studio writes a small crate to `.shade/studio/` that links Studio and every crate in `extensions/`, and builds it with cargo. The first build takes a few minutes.
-2. When it finishes, use **Project > Restart Studio with Extensions**. Studio offers to save, then reopens the project in the new build.
+Compile links project extensions into compiled games and servers. The Studio you download doesn't contain them, so to edit with them use **Project > Reload Extensions** (Ctrl+Shift+R). Studio writes a small crate to `.shade/studio/` that links Studio and every crate in `extensions/`, builds it with cargo in the background (the first build takes a few minutes), and restarts into it. Unsaved changes, the camera, the selection and the layout carry over, and nothing is saved for you. Run it again after changing an extension's Rust code; if nothing changed, it says so and doesn't build. See [Reloading extensions in Studio](extensions.md#reloading-extensions-in-studio) for the details and the auto-reload setting, and [Runtime files](extensions.md#runtime-files) and [Assets](extensions.md#assets) for DLLs and files a crate ships.
 
 In that Studio, classes your extensions register appear in **Insert** and the Explorer, can be saved in scenes and work in Play. A class gets its parent class's icon (a `Sound` subclass shows a speaker), or a puzzle-piece icon if it inherits straight from `Instance`. The Project menu lists any extension crates the running Studio hasn't loaded, so you know when to build again after adding one.
 
@@ -308,7 +328,14 @@ Shade builds for `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-gnu`. To buil
 rustup target add x86_64-pc-windows-gnu
 ```
 
-Install the MinGW-w64 GCC toolchain with your system's package manager. It provides the `x86_64-w64-mingw32-gcc` linker that Rust uses for this target.
+Install the MinGW-w64 GCC toolchain with your system's package manager. It provides the `x86_64-w64-mingw32-gcc` linker that Rust uses for this target, and the `x86_64-w64-mingw32-g++` compiler for the engine's C++ code:
+
+| Distribution | Command |
+| --- | --- |
+| Debian, Ubuntu, Mint | `sudo apt install mingw-w64` |
+| Arch, Manjaro, CachyOS | `sudo pacman -S --needed mingw-w64-gcc` |
+| Fedora | `sudo dnf install mingw64-gcc mingw64-gcc-c++ mingw64-winpthreads-static` |
+| openSUSE | `sudo zypper install mingw64-cross-gcc mingw64-cross-gcc-c++` |
 
 Then tick **Windows** in Settings > Compile, or use **Compile To… > Windows**.
 

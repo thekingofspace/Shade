@@ -17,6 +17,7 @@ use crate::output::OutputSink;
 const INTERRUPT_SAMPLE: u32 = 256;
 const MAX_DEFER_ROUNDS: usize = 64;
 const OWNERS_KEY: &str = "shade.threadOwners";
+pub const HALTED: &str = "the thread was stopped";
 pub const DEFAULT_EXECUTION_BUDGET: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
@@ -125,13 +126,45 @@ impl Pending {
     }
 
     fn targets(&self, pointer: *const c_void) -> bool {
-        matches!(&self.target, Target::Thread(thread) if thread.to_pointer() == pointer)
+        matches!(&self.target, Target::Thread(thread) if thread_key(thread) == pointer as usize)
     }
+}
+
+pub fn thread_key(thread: &Thread) -> usize {
+    thread.state() as usize
 }
 
 pub enum Completion {
     Resume(Pending),
     Run(TimerCallback),
+    Wake,
+}
+
+pub struct Owned<T: Send + 'static> {
+    value: Option<T>,
+    scheduler: Scheduler,
+}
+
+impl<T: Send + 'static> Owned<T> {
+    pub fn new(value: T, scheduler: Scheduler) -> Self {
+        Self { value: Some(value), scheduler }
+    }
+
+    pub fn get(&self) -> &T {
+        self.value.as_ref().expect("owned values are present until dropped")
+    }
+
+    pub fn scheduler(&self) -> &Scheduler {
+        &self.scheduler
+    }
+}
+
+impl<T: Send + 'static> Drop for Owned<T> {
+    fn drop(&mut self) {
+        if let Some(value) = self.value.take() {
+            self.scheduler.dispose(value);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -216,6 +249,9 @@ struct SchedulerInner {
     owners: OnceLock<Table>,
     epochs: Epochs,
     closed: Arc<AtomicBool>,
+    parked: AtomicBool,
+    halted: AtomicBool,
+    graveyard: Mutex<Vec<Box<dyn std::any::Any + Send>>>,
 }
 
 #[derive(Clone)]
@@ -238,12 +274,73 @@ impl Scheduler {
             owners: OnceLock::new(),
             epochs: Epochs::default(),
             closed: Arc::new(AtomicBool::new(false)),
+            parked: AtomicBool::new(false),
+            halted: AtomicBool::new(false),
+            graveyard: Mutex::new(Vec::new()),
         }))
     }
 
     pub fn close(&self) {
         self.0.closed.store(true, Ordering::Release);
         self.clear();
+        self.bury();
+    }
+
+    pub fn same_as(&self, other: &Scheduler) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub fn dispose(&self, item: impl Send + 'static) {
+        if self.is_closed() {
+            drop(item);
+            return;
+        }
+        self.0.graveyard.lock().push(Box::new(item));
+    }
+
+    fn bury(&self) {
+        let buried = std::mem::take(&mut *self.0.graveyard.lock());
+        drop(buried);
+    }
+
+    pub fn halt(&self) {
+        self.0.halted.store(true, Ordering::Release);
+        self.wake();
+    }
+
+    pub fn is_halted(&self) -> bool {
+        self.0.halted.load(Ordering::Acquire)
+    }
+
+    pub fn wake(&self) {
+        if self.0.parked.swap(false, Ordering::AcqRel) {
+            let _ = self.0.completion_tx.send(Completion::Wake);
+        }
+    }
+
+    pub fn park(&self, lua: &Lua, deadline: Instant) {
+        let wake = {
+            let queues = self.0.queues.lock();
+            if !queues.deferred.is_empty() {
+                return;
+            }
+            queues.timers.peek().map_or(deadline, |timer| timer.wake.min(deadline))
+        };
+        if wake <= Instant::now() || self.is_halted() {
+            return;
+        }
+        self.0.parked.store(true, Ordering::Release);
+        if !self.0.queues.lock().deferred.is_empty() {
+            self.0.parked.store(false, Ordering::Release);
+            return;
+        }
+        let received = self.0.completion_rx.recv_deadline(wake);
+        self.0.parked.store(false, Ordering::Release);
+        match received {
+            Ok(Completion::Resume(pending)) => self.run(lua, pending),
+            Ok(Completion::Run(job)) => job(lua),
+            Ok(Completion::Wake) | Err(_) => {}
+        }
     }
 
     pub fn is_closed(&self) -> bool {
@@ -299,6 +396,9 @@ impl Scheduler {
         if started == 0 || self.0.interrupt_ticks.fetch_add(1, Ordering::Relaxed) % INTERRUPT_SAMPLE != 0 {
             return Ok(VmState::Continue);
         }
+        if self.0.halted.load(Ordering::Relaxed) {
+            return Err(Error::runtime(HALTED));
+        }
         let budget = self.0.execution_budget_nanos.load(Ordering::Relaxed);
         if self.now_nanos().saturating_sub(started) > budget {
             return Err(Error::runtime("Script timeout: exhausted allowed execution time"));
@@ -350,7 +450,7 @@ impl Scheduler {
         if pending.epoch.is_none()
             && let Target::Thread(thread) = &pending.target
         {
-            let key = thread.to_pointer() as usize;
+            let key = thread_key(thread);
             let mut epochs = self.0.epochs.lock();
             let entry = epochs.entry(key).or_default();
             entry.stamps += 1;
@@ -362,7 +462,7 @@ impl Scheduler {
 
     fn advance_epoch(&self, thread: &Thread, expected: Option<&Stamp>) -> bool {
         let mut epochs = self.0.epochs.lock();
-        let Some(current) = epochs.get_mut(&(thread.to_pointer() as usize)) else {
+        let Some(current) = epochs.get_mut(&thread_key(thread)) else {
             return true;
         };
         if expected.is_some_and(|expected| expected.epoch != current.epoch) {
@@ -403,6 +503,7 @@ impl Scheduler {
         }
         self.stamp(&mut pending);
         self.0.queues.lock().deferred.push_back(pending);
+        self.wake();
     }
 
     pub fn queue_thread(&self, thread: Thread, args: ResumeArgs) {
@@ -429,10 +530,13 @@ impl Scheduler {
         if self.is_closed() {
             return;
         }
-        let mut queues = self.0.queues.lock();
-        let sequence = queues.sequence;
-        queues.sequence += 1;
-        queues.timers.push(Timer { wake, sequence, action });
+        {
+            let mut queues = self.0.queues.lock();
+            let sequence = queues.sequence;
+            queues.sequence += 1;
+            queues.timers.push(Timer { wake, sequence, action });
+        }
+        self.wake();
     }
 
     pub fn remote(&self) -> SchedulerRemote {
@@ -455,7 +559,7 @@ impl Scheduler {
     }
 
     pub fn cancel(&self, lua: &Lua, thread: &Thread) -> mlua::Result<()> {
-        let pointer = thread.to_pointer();
+        let pointer = thread_key(thread) as *const c_void;
         let removed: Vec<Pending> = {
             let mut queues = self.0.queues.lock();
             let (cancelled, kept): (VecDeque<Pending>, VecDeque<Pending>) = std::mem::take(&mut queues.deferred).into_iter().partition(|pending| pending.targets(pointer));
@@ -482,10 +586,12 @@ impl Scheduler {
     }
 
     pub fn step(&self, lua: &Lua) {
+        self.bury();
         while let Ok(completion) = self.0.completion_rx.try_recv() {
             match completion {
                 Completion::Resume(pending) => self.run(lua, pending),
                 Completion::Run(job) => job(lua),
+                Completion::Wake => {}
             }
         }
         let now = Instant::now();
@@ -570,6 +676,9 @@ impl Scheduler {
 
     pub fn report(&self, lua: &Lua, thread: &Thread, error: &Error) {
         let message = error_message(error);
+        if self.is_halted() && message.contains(HALTED) {
+            return;
+        }
         let traceback = lua
             .globals()
             .get::<Table>("debug")

@@ -5,7 +5,7 @@ use bevy::math::Vec3;
 use parking_lot::Mutex;
 
 use super::bvh::{Aabb, Bvh, Leaf, MAX_DEPTH};
-use super::{EPSILON, FlagMask, Listed, RayFilter, RayHit, UNION, intersect_mesh_part, intersect_shape, mesh_bounds, sphere_reachable, state_flags};
+use super::{EPSILON, FlagMask, Listed, RayFilter, RayHit, UNION, intersect_clipped, mesh_bounds, sphere_reachable, state_flags};
 use crate::datatypes::{CFrame, Vector3};
 use crate::enums::PartShape;
 use crate::instance::classes::WorkspaceState;
@@ -33,6 +33,7 @@ pub(crate) struct Entry {
     pub center: Vector3,
     pub radius: f32,
     pub mesh: Option<Arc<str>>,
+    pub clip: Option<crate::overlap_box::LayerKey>,
 }
 
 impl Entry {
@@ -51,6 +52,7 @@ impl Entry {
             center: Vector3::from_vec3(state.cframe.position),
             radius: state.size.magnitude() * 0.5,
             mesh: (!state.mesh_id.is_empty()).then(|| Arc::from(state.mesh_id.as_str())),
+            clip: None,
         });
         entry.part = Some(part);
         entry
@@ -118,6 +120,9 @@ struct Cache {
     generation: u64,
     memos: Vec<Memo>,
     gpu: Option<Arc<GpuScene>>,
+    clip_stamp: Option<(u64, u64)>,
+    clipped: usize,
+    overlap: Option<Arc<crate::overlap_box::Snapshot>>,
 }
 
 #[derive(Default)]
@@ -179,6 +184,30 @@ impl Cache {
         }
         self.install();
         self.maintain();
+        self.reclip(structure);
+    }
+
+    fn reclip(&mut self, structure: u64) {
+        let snapshot = super::overlap_snapshot();
+        let style = snapshot.as_ref().map_or(0, |snapshot| snapshot.style);
+        if self.clip_stamp != Some((structure, style)) {
+            self.clip_stamp = Some((structure, style));
+            if snapshot.is_some() || self.clipped > 0 {
+                let keys: Vec<Option<crate::overlap_box::LayerKey>> = self
+                    .entries
+                    .iter()
+                    .map(|entry| entry.part.as_ref().and_then(|part| snapshot.as_ref().and_then(|snapshot| snapshot.part_key(part.instance()))))
+                    .collect();
+                self.clipped = keys.iter().filter(|key| key.is_some()).count();
+                if keys.iter().zip(self.entries.iter()).any(|(key, entry)| *key != entry.clip) {
+                    for (entry, key) in Arc::make_mut(&mut self.entries).iter_mut().zip(keys) {
+                        entry.clip = key;
+                    }
+                    self.generation += 1;
+                }
+            }
+        }
+        self.overlap = if self.clipped > 0 { snapshot } else { None };
     }
 
     fn restructure(&mut self, workspace: &Instance) {
@@ -412,7 +441,7 @@ impl Cache {
     }
 
     fn scene(&self) -> RayScene {
-        RayScene { entries: self.entries.clone(), tree: self.tree.clone(), hot: self.hot.clone(), generation: self.generation }
+        RayScene { entries: self.entries.clone(), tree: self.tree.clone(), hot: self.hot.clone(), generation: self.generation, overlap: self.overlap.clone() }
     }
 }
 
@@ -629,6 +658,7 @@ pub struct RayScene {
     tree: Arc<Bvh>,
     hot: Arc<Vec<u32>>,
     generation: u64,
+    overlap: Option<Arc<crate::overlap_box::Snapshot>>,
 }
 
 impl RayScene {
@@ -656,10 +686,8 @@ impl RayScene {
         if probe.listed.contains(slot, part.instance()) != probe.include {
             return None;
         }
-        let (distance, normal) = match mesh {
-            Some(data) => intersect_mesh_part(&data, entry.cframe, entry.size, ray.origin, ray.unit)?,
-            None => intersect_shape(entry.shape, entry.cframe, entry.size, ray.origin, ray.unit)?,
-        };
+        let clip = entry.clip.and_then(|key| self.overlap.as_deref().map(|snapshot| (snapshot, key)));
+        let (distance, normal) = intersect_clipped(mesh.as_deref(), entry.shape, entry.cframe, entry.size, ray.origin, ray.unit, clip)?;
         (distance <= ray.length).then_some((distance, normal))
     }
 
@@ -868,6 +896,7 @@ pub const SHAPE_ROWS: usize = 6;
 const KIND_MESH: f32 = 4.0;
 const KIND_DEAD: f32 = 5.0;
 const KIND_DOUBT: f32 = 6.0;
+const KIND_CLIPPED: f32 = 7.0;
 
 pub struct GpuScene {
     generation: u64,
@@ -919,6 +948,7 @@ impl GpuScene {
             } else {
                 shape_kind(entry.shape)
             };
+            let kind = if entry.clip.is_some() && scene.overlap.is_some() && kind != KIND_DEAD && kind != KIND_DOUBT { KIND_CLIPPED } else { kind };
             shapes.push([position.x, position.y, position.z, kind]);
             shapes.push([rotation.x_axis.x, rotation.x_axis.y, rotation.x_axis.z, half.x]);
             shapes.push([rotation.y_axis.x, rotation.y_axis.y, rotation.y_axis.z, half.y]);

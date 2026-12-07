@@ -1,5 +1,7 @@
 # NetworkingService
 
+> **Deprecated.** NetworkingService was the first networking API and made choices that are hard to build on: one implicit connection, streams that both sides create by name, approval through a separate request object and the client passed last. It keeps working, but new code should use [ConnectionService](ConnectionService.md) (see [Connections and channels](../../connections.md#from-networkingservice) for the mapping). Both share the server's port, so a game can move over one system at a time.
+
 NetworkingService connects clients to a server and moves data between them. Data travels over named streams that both sides create. It exists on the client and on the server. See [Server](../../server.md) for running a server.
 
 How a connection starts:
@@ -335,6 +337,7 @@ A named channel between the client and the server.
 | Name | string | The stream's name. |
 | Mode | [Enum.StreamMode](../enums.md#streammode) | `Bidirectional`: both sides write and receive. `ClientToServer`: clients write, the server receives. `ServerToClient`: the server writes, clients receive. |
 | BufferSize | number | Bytes of queued data that make the stream send early. |
+| IsClosed | boolean | True after the server closed the stream. |
 
 Writes are queued and sent at the end of the frame, or sooner when the queue reaches `BufferSize` bytes. While there is no connection, data waits in the queue. A stream refuses new writes once 16 MB is waiting. Writing from a side the mode does not allow raises an error.
 
@@ -398,5 +401,38 @@ local chat = NetworkingService:CreateStream({ Name = "Chat" })
 chat.OnData:BindAction("relay", function(text, client)
 	print("client", client.Id, "says", text)
 	chat:Write(text)
+end)
+```
+
+### Close
+
+```lua
+NetworkStream:Close(reason: string?): ()
+```
+
+Server only. Closes a stream the server created, so it can be used as a temporary channel (a match, a lobby chat). Queued data is dropped, every client's stream with that name fires [Closed](#closed) with the reason and refuses further writes, and the stream is forgotten: `CreateStream` with the same name later makes a new one, and clients create theirs again. Calling it on a client raises an error.
+
+```lua
+local NetworkingService = game:GetService("NetworkingService")
+local match = NetworkingService:CreateStream({ Name = "Match42", Mode = "ServerToClient" })
+match:Write("round started")
+task.delay(300, function()
+	match:Close("The match is over")
+end)
+```
+
+### Closed
+
+```lua
+NetworkStream.Closed: GameBindableInput<string>
+```
+
+Fires with the reason when the server closes the stream, on the server and on every client that created it.
+
+```lua
+local NetworkingService = game:GetService("NetworkingService")
+local match = NetworkingService:CreateStream({ Name = "Match42", Mode = "ServerToClient" })
+match.Closed:BindAction("over", function(reason)
+	print("match stream closed:", reason)
 end)
 ```

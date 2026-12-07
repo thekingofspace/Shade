@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::tasks::spawn;
 use protocol::{Frame, MAX_FRAME_BYTES, PROTOCOL_VERSION};
-pub use transport::{ConnectFuture, NetworkTransport, TransportReader, TransportStream, TransportWriter, register_transport};
+pub use transport::{ConnectFuture, ConnectionAcceptor, NetworkTransport, TransportReader, TransportStream, TransportWriter, register_transport};
 
 pub type PeerId = u64;
 pub const SERVER_PEER: PeerId = 0;
@@ -63,6 +63,7 @@ pub enum NetEvent {
     Connected(PeerId),
     Disconnected { peer: PeerId, was_active: bool, kind: DisconnectKind, reason: String },
     Stream { peer: PeerId, name: String, count: u32, payload: Vec<u8> },
+    StreamClosed { peer: PeerId, name: String, reason: String },
 }
 
 pub type RawHandler = Arc<dyn Fn(PeerId, &[u8]) + Send + Sync>;
@@ -95,6 +96,7 @@ struct HubInner {
     shutdown: watch::Sender<bool>,
     local_addr: Mutex<Option<SocketAddr>>,
     next_peer: AtomicU64,
+    acceptor: RwLock<Option<ConnectionAcceptor>>,
 }
 
 #[derive(Clone)]
@@ -116,6 +118,7 @@ impl NetworkHub {
             shutdown,
             local_addr: Mutex::new(None),
             next_peer: AtomicU64::new(1),
+            acceptor: RwLock::new(None),
         }))
     }
 
@@ -148,7 +151,7 @@ impl NetworkHub {
                 tokio::select! {
                     accepted = listener.accept() => {
                         if let Ok((stream, _)) = accepted {
-                            accept_peer(inner.clone(), TransportStream::tcp(stream));
+                            route_stream(inner.clone(), TransportStream::tcp(stream));
                         }
                     }
                     _ = shutdown.changed() => return,
@@ -177,8 +180,27 @@ impl NetworkHub {
         if *self.0.shutdown.borrow() {
             return Err(String::from("the server is shut down"));
         }
-        accept_peer(self.0.clone(), stream);
+        route_stream(self.0.clone(), stream);
         Ok(())
+    }
+
+    pub fn set_connection_acceptor(&self, acceptor: Option<ConnectionAcceptor>) {
+        *self.0.acceptor.write() = acceptor;
+    }
+
+    pub fn detach_connection_endpoint(&self, endpoint: &shade_net::Endpoint) {
+        let mut acceptor = self.0.acceptor.write();
+        if acceptor.as_ref().is_some_and(|existing| existing.endpoint().same(endpoint)) {
+            *acceptor = None;
+        }
+    }
+
+    pub fn connection_acceptor(&self) -> Option<ConnectionAcceptor> {
+        self.0.acceptor.read().clone().filter(ConnectionAcceptor::is_open)
+    }
+
+    pub fn same(&self, other: &NetworkHub) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 
     pub fn role(&self) -> NetworkRole {
@@ -308,6 +330,7 @@ async fn read_body(reader: &mut (impl AsyncRead + Unpin)) -> Option<Frame> {
 fn dispatch_shared(inner: &HubInner, peer: PeerId, frame: Frame) {
     match frame {
         Frame::Stream { name, count, payload } => emit(inner, NetEvent::Stream { peer, name, count, payload }),
+        Frame::StreamClosed { name, reason } if inner.role == NetworkRole::Client => emit(inner, NetEvent::StreamClosed { peer, name, reason }),
         Frame::Raw { channel, payload } => {
             let handler = inner.raw_handlers.read().get(&channel).cloned();
             if let Some(handler) = handler {
@@ -333,12 +356,39 @@ async fn read_from_client(inner: Arc<HubInner>, mut reader: TransportReader, pee
     }
 }
 
+const SNIFF_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn route_stream(inner: Arc<HubInner>, stream: TransportStream) {
+    spawn(async move {
+        match shade_net::sniff(stream, SNIFF_TIMEOUT).await {
+            Ok(shade_net::Sniffed::Connection(stream)) => {
+                let acceptor = inner.acceptor.read().clone().filter(ConnectionAcceptor::is_open);
+                match acceptor {
+                    Some(acceptor) => {
+                        let _ = acceptor.accept(stream);
+                    }
+                    None => {
+                        shade_net::refuse_stream(
+                            stream,
+                            shade_net::CloseCode::NotHosting,
+                            "The server has not called ConnectionService:Connect() yet",
+                        )
+                        .await
+                    }
+                }
+            }
+            Ok(shade_net::Sniffed::Other(stream)) => accept_peer(inner, stream),
+            Err(_) => {}
+        }
+    });
+}
+
 fn accept_peer(inner: Arc<HubInner>, stream: TransportStream) {
     let peer = inner.next_peer.fetch_add(1, Ordering::SeqCst);
     let (sender, mut receiver) = mpsc::unbounded_channel::<Outgoing>();
     inner.peers.lock().insert(peer, Peer { sender, active: false, closing: None });
     spawn(async move {
-        let TransportStream { reader, mut writer } = stream;
+        let TransportStream { reader, mut writer, .. } = stream;
         let mut shutdown = inner.shutdown.subscribe();
         let mut reading = spawn(read_from_client(inner.clone(), reader, peer));
         loop {
@@ -414,7 +464,7 @@ async fn client_loop(
         };
         if let Ok(stream) = attempt {
             backoff = INITIAL_BACKOFF;
-            let TransportStream { reader, mut writer } = stream;
+            let TransportStream { reader, mut writer, .. } = stream;
             if writer.write_all(&protocol::encode_hello(&hello)).await.is_err() {
                 continue;
             }

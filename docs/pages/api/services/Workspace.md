@@ -112,21 +112,24 @@ print(#inside, "parts in the zone")
 
 ## RaycastParams
 
-Options for `Raycast` and `BulkRaycastAsync`. Create one with `RaycastParams.new()`. It is a plain table, so you can set its fields directly.
+Options for `Raycast` and `BulkRaycastAsync`. Create one with `RaycastParams.new()`. It is a table, so you can set its fields directly.
 
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
 | FilterDescendantsInstances | { Instance } | `{}` | Instances to filter. A part matches when it is in the list or is a descendant of an entry. |
-| FilterType | string | `"Exclude"` | `"Exclude"` skips matching parts. `"Include"` tests only matching parts. `"Blacklist"` and `"Whitelist"` are accepted as other names for them. |
+| FilterType | [Enum.RaycastFilterType](../enums.md#raycastfiltertype) | `Exclude` | `Exclude` skips matching parts. `Include` tests only matching parts. Reading it returns the enum item. |
 | RespectCanCollide | boolean | `false` | When true, parts with `CanCollide` set to false are skipped. |
 | IncludeTransparent | boolean | `false` | When true, fully transparent parts can be hit. |
 
 ```lua
 local params = RaycastParams.new()
 params.FilterDescendantsInstances = { workspace.Player }
+params.FilterType = Enum.RaycastFilterType.Exclude
 params.RespectCanCollide = true
 local result = workspace:Raycast(origin, direction, params)
 ```
+
+> **Deprecated: strings.** `FilterType` still accepts `"Exclude"`, `"Include"` and the old names `"Blacklist"` and `"Whitelist"`, in `RaycastParams`, `OverlapParams` and plain tables. They keep working; use `Enum.RaycastFilterType` in new code. An unknown string errors when it is assigned.
 
 ## RaycastResult
 
@@ -153,7 +156,7 @@ Options for `GetPartBoundsInBox`, `GetPartBoundsInRadius` and `GetPartsInPart`. 
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
 | FilterDescendantsInstances | { Instance } | `{}` | Instances to filter, the same way as in RaycastParams. |
-| FilterType | string | `"Exclude"` | `"Exclude"` or `"Include"`. |
+| FilterType | [Enum.RaycastFilterType](../enums.md#raycastfiltertype) | `Exclude` | `Exclude` or `Include`. Strings still work (deprecated). |
 | RespectCanCollide | boolean | `false` | When true, parts with `CanCollide` set to false are skipped. |
 | MaxParts | number | `0` | Stop after this many parts. `0` means no limit. |
 | CollisionGroup | string | `"Default"` | Only return parts whose collision group collides with this group. An empty string turns the check off. See [PhysicsService](PhysicsService.md). |

@@ -41,6 +41,10 @@ pub fn digest_hex(digest: &str) -> Option<String> {
     is_sha256(hash).then(|| hash.to_ascii_lowercase())
 }
 
+pub fn sha256_bytes(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
 pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();

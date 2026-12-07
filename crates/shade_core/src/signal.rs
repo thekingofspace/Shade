@@ -23,6 +23,28 @@ impl Handler {
             Self::Lua { scheduler, .. } | Self::Resume { scheduler, .. } => !scheduler.is_closed(),
         }
     }
+
+    fn state(&self) -> Option<&mlua::WeakLua> {
+        match self {
+            Self::Native(_) => None,
+            Self::Lua { function, .. } => Some(function.weak_lua()),
+            Self::Resume { thread, .. } => Some(thread.weak_lua()),
+        }
+    }
+
+    fn retire(self) {
+        match self {
+            Self::Native(handler) => drop(handler),
+            Self::Lua { function, scheduler } => scheduler.dispose(function),
+            Self::Resume { thread, scheduler } => scheduler.dispose(thread),
+        }
+    }
+}
+
+fn retire(slots: Vec<Slot>) {
+    for slot in slots {
+        slot.handler.retire();
+    }
 }
 
 const PRUNE_FLOOR: usize = 16;
@@ -42,10 +64,21 @@ struct SignalState {
 }
 
 impl SignalState {
-    fn prune(&mut self) {
-        self.slots.retain(|slot| slot.handler.live());
+    fn take_where(&mut self, mut remove: impl FnMut(&Slot) -> bool) -> Vec<Slot> {
+        self.slots.extract_if(.., |slot| remove(slot)).collect()
+    }
+
+    fn prune(&mut self) -> Vec<Slot> {
+        let dead = self.take_where(|slot| !slot.handler.live());
         self.prune_at = (self.slots.len() * 2).max(PRUNE_FLOOR);
         crate::memory::shrink_vec(&mut self.slots);
+        dead
+    }
+}
+
+impl Drop for SignalState {
+    fn drop(&mut self) {
+        retire(std::mem::take(&mut self.slots));
     }
 }
 
@@ -112,17 +145,23 @@ impl GameBindableInput {
     }
 
     fn insert(&self, id: Option<String>, handler: Handler, once: bool) -> Binding {
-        let mut state = self.0.state.lock();
-        if let Some(id) = &id {
-            state.slots.retain(|slot| slot.id.as_ref() != Some(id));
-        }
-        if state.slots.len() >= state.prune_at {
-            state.prune();
-        }
-        let key = state.next_key;
-        state.next_key += 1;
-        state.slots.push(Slot { key, id, handler, once });
-        Binding { signal: Arc::downgrade(&self.0), key }
+        let mut removed = Vec::new();
+        let binding = {
+            let mut state = self.0.state.lock();
+            if let Some(id) = &id {
+                let owner = handler.state();
+                removed = state.take_where(|slot| slot.id.as_ref() == Some(id) && (owner.is_none() || slot.handler.state().is_none_or(|state| Some(state) == owner)));
+            }
+            if state.slots.len() >= state.prune_at {
+                removed.extend(state.prune());
+            }
+            let key = state.next_key;
+            state.next_key += 1;
+            state.slots.push(Slot { key, id, handler, once });
+            Binding { signal: Arc::downgrade(&self.0), key }
+        };
+        retire(removed);
+        binding
     }
 
     pub fn bind_native(&self, id: Option<String>, handler: impl Fn(&[Variant]) + Send + Sync + 'static) -> Binding {
@@ -146,10 +185,28 @@ impl GameBindableInput {
     }
 
     pub fn unbind(&self, id: &str) -> bool {
-        let mut state = self.0.state.lock();
-        let before = state.slots.len();
-        state.slots.retain(|slot| slot.id.as_deref() != Some(id));
-        state.slots.len() != before
+        let removed = self.0.state.lock().take_where(|slot| slot.id.as_deref() == Some(id));
+        let found = !removed.is_empty();
+        retire(removed);
+        found
+    }
+
+    pub fn unbind_in(&self, id: &str, lua: &mlua::Lua) -> bool {
+        let owner = lua.weak();
+        let removed = self.0.state.lock().take_where(|slot| slot.id.as_deref() == Some(id) && slot.handler.state().is_none_or(|state| *state == owner));
+        let found = !removed.is_empty();
+        retire(removed);
+        found
+    }
+
+    pub fn find_in(&self, id: &str, lua: &mlua::Lua) -> Option<Binding> {
+        let owner = lua.weak();
+        let state = self.0.state.lock();
+        state
+            .slots
+            .iter()
+            .find(|slot| slot.id.as_deref() == Some(id) && slot.handler.state().is_none_or(|state| *state == owner))
+            .map(|slot| Binding { signal: Arc::downgrade(&self.0), key: slot.key })
     }
 
     pub fn find(&self, id: &str) -> Option<Binding> {
@@ -171,17 +228,12 @@ impl GameBindableInput {
 
     pub fn disconnect_all(&self) {
         let slots = std::mem::take(&mut self.0.state.lock().slots);
-        drop(slots);
+        retire(slots);
     }
 
     pub fn disconnect_scripts(&self) {
-        let removed: Vec<Slot> = {
-            let mut state = self.0.state.lock();
-            let (native, scripts) = std::mem::take(&mut state.slots).into_iter().partition(|slot| matches!(slot.handler, Handler::Native(_)));
-            state.slots = native;
-            scripts
-        };
-        drop(removed);
+        let removed = self.0.state.lock().take_where(|slot| !matches!(slot.handler, Handler::Native(_)));
+        retire(removed);
     }
 
     pub fn fire(&self, args: Vec<Variant>) {
@@ -193,29 +245,44 @@ impl GameBindableInput {
     }
 }
 
-fn take_handlers(signal: &SignalInner, only: Option<u64>) -> Vec<Handler> {
-    let mut state = signal.state.lock();
+fn take_handlers(signal: &SignalInner, only: Option<u64>) -> (Vec<Handler>, Vec<Slot>) {
     let mut handlers = Vec::new();
-    let mut dead = 0;
-    state.slots.retain(|slot| {
-        if !slot.handler.live() {
-            dead += 1;
-            return false;
-        }
-        let selected = only.is_none_or(|key| key == slot.key);
-        if selected {
-            handlers.push(slot.handler.clone());
-        }
-        !(selected && slot.once)
-    });
-    if dead > 0 {
+    let mut state = signal.state.lock();
+    let mut dead = false;
+    let removed: Vec<Slot> = state
+        .slots
+        .extract_if(.., |slot| {
+            if !slot.handler.live() {
+                dead = true;
+                return true;
+            }
+            let selected = only.is_none_or(|key| key == slot.key);
+            if selected {
+                handlers.push(slot.handler.clone());
+            }
+            selected && slot.once
+        })
+        .collect();
+    if dead {
         crate::memory::shrink_vec(&mut state.slots);
     }
-    handlers
+    drop(state);
+    (handlers, removed)
 }
 
 fn dispatch(signal: &SignalInner, args: SignalArgs, only: Option<u64>) {
-    for handler in take_handlers(signal, only) {
+    let (handlers, dead) = take_handlers(signal, only);
+    retire(dead);
+    let origin = match &args {
+        SignalArgs::Lua(values) => values.iter().find_map(mlua::Value::weak_lua).cloned(),
+        _ => None,
+    };
+    let mut foreign: Option<SignalArgs> = None;
+    for handler in handlers {
+        let args = match (&origin, handler.state()) {
+            (Some(origin), Some(state)) if origin != state => foreign.get_or_insert_with(|| crate::scripting::message::portable_args(origin, &args)).clone(),
+            _ => args.clone(),
+        };
         match handler {
             Handler::Native(handler) => handler(&args.to_variants()),
             Handler::Lua { function, scheduler } => scheduler.queue_function(function, args.to_resume_args(false)),
@@ -243,7 +310,9 @@ impl Binding {
                 let mut state = signal.state.lock();
                 state.slots.iter().position(|slot| slot.key == self.key).map(|index| state.slots.remove(index))
             };
-            drop(removed);
+            if let Some(slot) = removed {
+                slot.handler.retire();
+            }
         }
     }
 

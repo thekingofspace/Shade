@@ -226,10 +226,22 @@ end
 ## Adding it to a project
 
 1. Copy the folder to `MyGame/extensions/shade_steam/` and fix the `shade_core` path in its `Cargo.toml`.
-2. In Studio, use **Project > Build Studio with Extensions**, then **Restart Studio with Extensions**. Studio now has `SteamService` in the Explorer (with its icon) and `SteamFriendList` in the Insert menu. Shade Script classes load even without the rebuild, but their units can only use `SteamService` in a Studio that links the crate.
-3. **Compile** links the crate into the game and the server and packs its `classes/` files. Only the game starts Steam; the server never runs `build`.
+2. In Studio, use **Project > Reload Extensions** (Ctrl+Shift+R). Studio builds itself with the crate and restarts, keeping your unsaved work. It now has `SteamService` in the Explorer (with its icon) and `SteamFriendList` in the Insert menu. Shade Script classes load even without the rebuild, but their units can only use `SteamService` in a Studio that links the crate.
+3. **Compile** links the crate into the game and the server, packs its `classes/` files, and copies the Steam API library next to the executables. Only the game starts Steam; the server never runs `build`.
 
-To ship on Steam, the game needs its own App ID (replace `480`), and the Steam API library (`steam_api64.dll` on Windows, `libsteam_api.so` on Linux, from the Steamworks SDK's redistributables, which the `steamworks` crate also contains) must sit next to the game's executable. While testing outside the Steam client, Steam must be running and signed in.
+The Steam API library (`steam_api64.dll` on Windows, `libsteam_api.so` on Linux) has to sit next to the executable. The `steamworks` crate already contains it (in its `steamworks-sys` dependency), so the example's `Cargo.toml` lists it as a [runtime file](extensions.md#runtime-files) and there is nothing to copy by hand:
+
+```toml
+[package.metadata.shade]
+runtime = [
+    { package = "steamworks-sys", path = "lib/steam/redistributable_bin/linux64/libsteam_api.so", platform = "linux" },
+    { package = "steamworks-sys", path = "lib/steam/redistributable_bin/win64/steam_api64.dll", platform = "windows" },
+]
+```
+
+Compile puts the right one next to the game and server executables, and Reload Extensions puts it next to the Studio it builds. Linux builds find it through their `$ORIGIN` rpath.
+
+To ship on Steam, the game needs its own App ID (replace `480`). While testing outside the Steam client, Steam must be running and signed in.
 
 ## Using it from a game script
 
