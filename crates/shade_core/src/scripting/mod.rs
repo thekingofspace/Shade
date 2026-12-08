@@ -7,6 +7,7 @@ pub mod convert;
 pub mod datatypes_api;
 pub mod enum_api;
 pub mod environment_api;
+mod globals_api;
 pub mod input_api;
 pub mod instance_api;
 pub mod network_api;
@@ -88,6 +89,12 @@ pub(crate) struct PendingStart {
 }
 
 const YIELD_WARNING: std::time::Duration = std::time::Duration::from_secs(5);
+
+pub(crate) enum Deferred {
+    Script(Instance),
+    Thread(Thread),
+    Job(Box<dyn FnOnce(&ScriptRuntime) + Send>),
+}
 pub type Chunk = Arc<[u8]>;
 
 pub struct RuntimeShared {
@@ -129,6 +136,7 @@ pub struct RuntimeShared {
     pub(crate) script_data: Table,
     pub(crate) update_signals: Mutex<Vec<(crate::instance::WeakInstance, crate::signal::GameBindableInput)>>,
     pub(crate) pending_starts: Mutex<Vec<PendingStart>>,
+    pub(crate) setup_waiting: Mutex<Vec<Deferred>>,
     pub(crate) asset_added: crate::signal::GameBindableInput,
     asset_events: crossbeam_channel::Receiver<crate::assets::Asset>,
     pub(crate) resume_ok: Table,
@@ -517,15 +525,21 @@ pub fn instantiate_chunk(lua: &Lua, script: Option<&Instance>, chunk_name: &str,
     if let Some(script) = script {
         environment.raw_set("script", script.clone())?;
     }
+    load_in(lua, chunk_name, chunk, environment)
+}
+
+const CUSTOM_GLOBALS_KEY: &str = "shade.customGlobals";
+
+pub(crate) fn custom_globals(lua: &Lua) -> mlua::Result<Table> {
+    Ok(lua.named_registry_value::<Option<Table>>(CUSTOM_GLOBALS_KEY)?.unwrap_or_else(|| lua.globals()))
+}
+
+pub(crate) fn load_in(lua: &Lua, chunk_name: &str, chunk: &[u8], environment: Table) -> mlua::Result<Function> {
     let metatable = lua.create_table()?;
-    metatable.raw_set("__index", lua.globals())?;
+    metatable.raw_set("__index", custom_globals(lua)?)?;
     environment.set_metatable(Some(metatable))?;
     environment.set_safeenv(true);
-    lua.load(chunk)
-        .set_name(format!("={chunk_name}"))
-        .set_mode(ChunkMode::Binary)
-        .set_environment(environment)
-        .into_function()
+    lua.load(chunk).set_name(format!("={chunk_name}")).set_mode(ChunkMode::Binary).set_environment(environment).into_function()
 }
 
 pub const BYTECODE_MAGIC: &[u8] = b"\0SHADEBC1";
@@ -557,6 +571,10 @@ pub fn compile_source(lua: &Lua, script: Option<&Instance>, chunk_name: &str, so
 
 
 pub(crate) fn run_script_in(lua: &Lua, shared: &RuntimeHandle, script: &Instance) {
+    if !shared.classes.ready() {
+        shared.setup_waiting.lock().push(Deferred::Script(script.clone()));
+        return;
+    }
     if script.with_state(|state: &crate::instance::classes::ScriptState| state.yield_for_instance).unwrap_or(false)
         && !expose::missing_references(&shared.game, script).is_empty()
     {
@@ -696,6 +714,7 @@ impl ScriptRuntime {
             script_data: lua.create_table()?,
             update_signals: Mutex::new(Vec::new()),
             pending_starts: Mutex::new(Vec::new()),
+            setup_waiting: Mutex::new(Vec::new()),
             asset_added: crate::signal::GameBindableInput::new("AssetAdded"),
             asset_events: crate::assets::store().subscribe(),
             resume_ok,
@@ -722,6 +741,7 @@ impl ScriptRuntime {
         let instance_library = instance_api::create_instance_library(&lua)?;
         lua.set_named_registry_value(expose::LIBRARY_KEY, &instance_library)?;
         globals.set("Instance", instance_library)?;
+        globals.set("Globals", globals_api::create(&lua, &wrap_yielding, shared.classes.declared_signal().clone())?)?;
         globals.set("heap", heap_api::create(&lua)?)?;
         alloc_api::install(&lua)?;
         globals.set("RaycastParams", world_api::create_raycast_params(&lua)?)?;
@@ -768,6 +788,11 @@ impl ScriptRuntime {
         }
         globals.set("_G", Value::Nil)?;
         lua.sandbox(true)?;
+        let custom = lua.create_table()?;
+        let custom_meta = lua.create_table()?;
+        custom_meta.raw_set("__index", lua.globals())?;
+        custom.set_metatable(Some(custom_meta))?;
+        lua.set_named_registry_value(CUSTOM_GLOBALS_KEY, custom)?;
         shared.memory_root.set_readonly(false);
         crate::memory::runtime_started();
         crate::memory::track_game(&shared.game);
@@ -783,11 +808,7 @@ impl ScriptRuntime {
     }
 
     pub fn define_global(&self, name: &str, value: impl mlua::IntoLua) -> mlua::Result<()> {
-        let globals = self.lua.globals();
-        globals.set_readonly(false);
-        let result = globals.set(name, value);
-        globals.set_readonly(true);
-        result
+        custom_globals(&self.lua)?.raw_set(name, value)
     }
 
     pub fn shared(&self) -> &RuntimeHandle {
@@ -833,11 +854,48 @@ impl ScriptRuntime {
         }
     }
 
+    pub fn setup_finished(&self) -> bool {
+        self.shared.classes.ready()
+    }
+
+    pub(crate) fn after_setup(&self, job: impl FnOnce(&ScriptRuntime) + Send + 'static) {
+        if self.shared.classes.ready() {
+            job(self);
+        } else {
+            self.shared.setup_waiting.lock().push(Deferred::Job(Box::new(job)));
+        }
+    }
+
+    fn release_setup_waiters(&self) {
+        if !self.shared.classes.ready() {
+            return;
+        }
+        let waiting: Vec<Deferred> = std::mem::take(&mut *self.shared.setup_waiting.lock());
+        for deferred in waiting {
+            match deferred {
+                Deferred::Script(script) => {
+                    if !script.is_destroyed() {
+                        self.run_script(&script);
+                    }
+                }
+                Deferred::Thread(thread) => {
+                    if let Err(error) = self.shared.scheduler.spawn(&self.lua, Target::Thread(thread), ResumeArgs::None) {
+                        self.shared.output.error(error_message(&error));
+                    }
+                }
+                Deferred::Job(job) => job(self),
+            }
+        }
+    }
+
     pub fn run_script(&self, script: &Instance) {
         run_script_in(&self.lua, &self.shared, script);
     }
 
     fn process_pending_starts(&self) {
+        if !self.shared.classes.ready() {
+            return;
+        }
         let pending: Vec<PendingStart> = std::mem::take(&mut *self.shared.pending_starts.lock());
         if pending.is_empty() {
             return;
@@ -973,12 +1031,22 @@ impl ScriptRuntime {
 
     pub fn execute(&self, chunk_name: &str, source: &str) -> mlua::Result<Thread> {
         let function = compile_source(&self.lua, None, chunk_name, source)?;
+        if !self.shared.classes.ready() {
+            let thread = self.lua.create_thread(function)?;
+            self.shared.setup_waiting.lock().push(Deferred::Thread(thread.clone()));
+            return Ok(thread);
+        }
         self.shared.scheduler.spawn(&self.lua, Target::Function(function), ResumeArgs::None)
+    }
+
+    fn advance_setup(&self) {
+        self.shared.classes.sync(&self.lua, &self.shared);
+        self.release_setup_waiters();
     }
 
     pub fn step(&self) {
         self.shared.clear_dead_scripts();
-        self.shared.classes.sync(&self.lua, &self.shared);
+        self.advance_setup();
         crate::memory::maintain();
         if let Some(host) = self.shared.owns_threads() {
             host.maintain();
@@ -1002,6 +1070,9 @@ impl ScriptRuntime {
         self.process_pending_starts();
         self.process_behaviours();
         self.shared.scheduler.step(&self.lua);
+        if !self.shared.classes.ready() {
+            self.advance_setup();
+        }
         if let Some(network) = &self.shared.network {
             network.flush_all();
         }

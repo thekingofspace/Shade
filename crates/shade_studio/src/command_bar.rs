@@ -278,6 +278,9 @@ pub fn execute(context: &mut StudioContext, target: CommandTarget, source: &str)
         return;
     };
     let (before, known) = capture(&root);
+    if !context.state.command_bar.runtimes[index].1.setup_finished() {
+        context.output.with_source(COMMAND_SOURCE).warn("Shade Script setup is still running in this runtime, so the command runs when it finishes and its changes can't be undone");
+    }
     let failure = {
         let runtime = &context.state.command_bar.runtimes[index].1;
         let failure = runtime.execute(CHUNK_NAME, source).err().map(|error| error_message(&error));

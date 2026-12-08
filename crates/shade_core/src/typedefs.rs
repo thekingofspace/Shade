@@ -98,6 +98,12 @@ fn instance_library() -> String {
 }
 
 pub fn generate() -> String {
+    let mut out = generate_base();
+    out.push_str(&crate::custom::global_types());
+    out
+}
+
+pub fn generate_base() -> String {
     let mut out = String::new();
     push_fragments(&mut out, TypeSection::Base);
     for descriptor in registry().all() {

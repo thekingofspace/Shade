@@ -130,6 +130,9 @@ pub fn asset_browser(ui: &mut egui::Ui, state: &StudioState, actions: &mut Vec<A
                 if ui.small_button("+ New Enum").clicked() {
                     actions.push(Action::NewEnum);
                 }
+                if ui.small_button("+ New Global").clicked() {
+                    actions.push(Action::NewGlobal);
+                }
             });
         });
         egui::CollapsingHeader::new("🔧 Extensions").default_open(false).show(ui, |ui| {
@@ -438,6 +441,7 @@ fn file_icon(name: &str) -> Icon {
         "shademodel" | "class" => Icon::Package,
         "enum" => Icon::GuiList,
         "trait" => Icon::Tag,
+        "global" => Icon::Globe,
         "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tga" | "gif" | "hdr" | "exr" => Icon::Image,
         "wav" | "ogg" | "mp3" | "flac" => Icon::Speaker,
         "webm" | "mkv" => Icon::GuiVideo,

@@ -582,6 +582,66 @@ fn parse_rule(kind: RuleKind, rest: &str, line: u32) -> Result<RuleDecl, ClassEr
     Ok(RuleDecl { kind, names: parse_names(inner, line, keyword)?, line })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GlobalDecl {
+    pub name: String,
+    pub ty: String,
+    pub line: u32,
+    pub deferred: Option<u32>,
+}
+
+pub const DEFERRED: &str = "deferred";
+
+pub fn parse_global(source: &str) -> Result<GlobalDecl, Vec<ClassError>> {
+    let statements = statements(source).map_err(|error| vec![error])?;
+    let mut decl: Option<GlobalDecl> = None;
+    let mut deferred: Option<u32> = None;
+    let mut errors = Vec::new();
+    for (line, text) in statements {
+        let (keyword, rest) = match text.find(char::is_whitespace) {
+            Some(space) => (&text[..space], text[space..].trim()),
+            None => (text.as_str(), ""),
+        };
+        if keyword == DEFERRED {
+            match (deferred, rest) {
+                (Some(first), _) => errors.push(ClassError::new(line, format!("`{DEFERRED}` appears twice (first on line {first})"))),
+                (None, "") => deferred = Some(line),
+                (None, other) => errors.push(ClassError::new(line, format!("`{DEFERRED}` takes no value, got \"{other}\""))),
+            }
+            continue;
+        }
+        if keyword != "global" {
+            errors.push(ClassError::new(line, format!("unexpected \"{keyword}\"; a .global file has `global Name: Type` and optionally `{DEFERRED}`")));
+            continue;
+        }
+        if let Some(first) = &decl {
+            errors.push(ClassError::new(line, format!("`global` appears twice (first on line {})", first.line)));
+            continue;
+        }
+        let (name, ty) = match rest.split_once(':') {
+            Some((name, ty)) => (name.trim(), ty.trim()),
+            None => (rest, "any"),
+        };
+        if let Err(error) = check_name(name, line, "global") {
+            errors.push(error);
+            continue;
+        }
+        if ty.is_empty() {
+            errors.push(ClassError::new(line, format!("global {name} is missing its type after `:`")));
+            continue;
+        }
+        decl = Some(GlobalDecl { name: name.to_string(), ty: ty.to_string(), line, deferred: None });
+    }
+    match decl {
+        Some(decl) if errors.is_empty() => Ok(GlobalDecl { deferred, ..decl }),
+        None if errors.is_empty() => Err(vec![ClassError::new(1, "missing `global <Name>: <Type>`")]),
+        _ => {
+            errors.sort_by_key(|error| error.line);
+            Err(errors)
+        }
+    }
+}
+
 pub fn parse(source: &str) -> Result<ClassDecl, Vec<ClassError>> {
     parse_as(source, DeclKind::Class)
 }
@@ -888,6 +948,25 @@ mod tests {
 
     fn errors_trait(source: &str) -> Vec<(u32, String)> {
         parse_trait(source).expect_err("source should not parse").into_iter().map(|error| (error.line, error.message)).collect()
+    }
+
+    #[test]
+    fn global_files_declare_one_name_and_type() {
+        let decl = parse_global("-- shortcut\nglobal Players: PlayerService\n").unwrap();
+        assert_eq!(decl, GlobalDecl { name: String::from("Players"), ty: String::from("PlayerService"), line: 2, deferred: None });
+        assert_eq!(parse_global("global Boss: Model\n\ndeferred").unwrap().deferred, Some(3));
+        let table = parse_global("global Settings: {\n\tVolume: number, -- 0 to 1\n\tGreet: (name: string) -> string,\n}").unwrap();
+        assert_eq!(table.ty, "{ Volume: number, Greet: (name: string) -> string, }");
+        assert_eq!(parse_global("global Anything").unwrap().ty, "any");
+        let errors = |source: &str| parse_global(source).expect_err("should not parse").into_iter().map(|error| (error.line, error.message)).collect::<Vec<_>>();
+        assert_eq!(errors(""), [(1, String::from("missing `global <Name>: <Type>`"))]);
+        assert_eq!(errors("global A: number\nglobal B: number"), [(2, String::from("`global` appears twice (first on line 1)"))]);
+        assert_eq!(errors("global A: number\nproperty X: number"), [(2, String::from("unexpected \"property\"; a .global file has `global Name: Type` and optionally `deferred`"))]);
+        assert_eq!(errors("global A: number\ndeferred\ndeferred"), [(3, String::from("`deferred` appears twice (first on line 2)"))]);
+        assert_eq!(errors("global A: number\ndeferred yes"), [(2, String::from("`deferred` takes no value, got \"yes\""))]);
+        assert_eq!(errors("global A:"), [(1, String::from("global A is missing its type after `:`"))]);
+        assert!(errors("global 9A: number")[0].1.contains("not a valid global name"));
+        assert!(errors("global A.B: number")[0].1.contains("not a valid global name"));
     }
 
     #[test]

@@ -243,6 +243,7 @@ pub enum StudioModal {
     NewClass { name: String, error: Option<String> },
     NewEnum { name: String, error: Option<String> },
     NewTrait { name: String, error: Option<String> },
+    NewGlobal { name: String, error: Option<String> },
     About,
     Error(String),
     DeleteAsset(PathBuf),

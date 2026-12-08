@@ -1,4 +1,5 @@
 pub mod enums;
+pub mod globals;
 pub mod literal;
 pub mod parse;
 mod shape;
@@ -12,7 +13,8 @@ use std::sync::{Arc, LazyLock};
 use parking_lot::{Mutex, RwLock};
 
 pub use enums::{ENUM_EXTENSION, EnumDecl, ItemDecl};
-pub use parse::{ClassDecl, ClassError, EventDecl, MethodDecl, Param, PropertyDecl, ServiceDecl, TypeDecl};
+pub use globals::{CustomGlobal, ENGINE_GLOBALS, GLOBAL_EXTENSION, create_global_files, global_names, global_template, global_types, global_unit_template};
+pub use parse::{ClassDecl, ClassError, EventDecl, GlobalDecl, MethodDecl, Param, PropertyDecl, ServiceDecl, TypeDecl};
 pub use shape::{CATEGORY, CustomShape, CustomState, MAX_SLOTS, Slot, Stored, extra_values, intern, placeholder, store_raw, store_serialized, track};
 
 use crate::instance::{AssetFilter, ClassDescriptor, Instance, PropertyKind, ServiceScope, Variant, class_registry, is_builtin_class, set_custom_classes};
@@ -151,11 +153,12 @@ pub struct Sources {
     pub classes: Vec<ClassSource>,
     pub traits: Vec<ClassSource>,
     pub enums: Vec<EnumSource>,
+    pub globals: Vec<ClassSource>,
 }
 
 impl From<Vec<ClassSource>> for Sources {
     fn from(classes: Vec<ClassSource>) -> Self {
-        Self { classes, traits: Vec::new(), enums: Vec::new() }
+        Self { classes, ..Self::default() }
     }
 }
 
@@ -260,14 +263,19 @@ pub struct ClassSet {
     pub classes: Vec<Arc<CustomClass>>,
     pub traits: Vec<Arc<CustomTrait>>,
     pub enums: Vec<Arc<CustomEnum>>,
+    pub globals: Vec<Arc<CustomGlobal>>,
     pub generation: u64,
     by_name: HashMap<&'static str, usize>,
 }
 
 impl ClassSet {
-    fn new(classes: Vec<Arc<CustomClass>>, traits: Vec<Arc<CustomTrait>>, enums: Vec<Arc<CustomEnum>>, generation: u64) -> Self {
-        let by_name = classes.iter().enumerate().map(|(index, class)| (class.name, index)).collect();
-        Self { classes, traits, enums, generation, by_name }
+    fn new(built: Built, generation: u64) -> Self {
+        let by_name = built.classes.iter().enumerate().map(|(index, class)| (class.name, index)).collect();
+        Self { classes: built.classes, traits: built.traits, enums: built.enums, globals: built.globals, generation, by_name }
+    }
+
+    pub fn get_global(&self, name: &str) -> Option<&Arc<CustomGlobal>> {
+        self.globals.iter().find(|global| global.name == name)
     }
 
     pub fn get_trait(&self, name: &str) -> Option<&Arc<CustomTrait>> {
@@ -296,10 +304,12 @@ impl ClassSet {
     }
 }
 
+#[derive(Default)]
 pub struct Built {
     pub classes: Vec<Arc<CustomClass>>,
     pub traits: Vec<Arc<CustomTrait>>,
     pub enums: Vec<Arc<CustomEnum>>,
+    pub globals: Vec<Arc<CustomGlobal>>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -500,12 +510,16 @@ fn trait_file_name(file: &str) -> Option<&str> {
     file.strip_suffix(&format!(".{TRAIT_EXTENSION}")).filter(|stem| !stem.is_empty())
 }
 
+fn global_file_name(file: &str) -> Option<&str> {
+    file.strip_suffix(&format!(".{GLOBAL_EXTENSION}")).filter(|stem| !stem.is_empty())
+}
+
 fn source_file_name(file: &str) -> bool {
-    class_file_name(file).is_some() || enum_file_name(file).is_some() || trait_file_name(file).is_some()
+    class_file_name(file).is_some() || enum_file_name(file).is_some() || trait_file_name(file).is_some() || global_file_name(file).is_some()
 }
 
 fn declaration_stem(path: &str) -> &str {
-    [CLASS_EXTENSION, TRAIT_EXTENSION].iter().find_map(|extension| path.strip_suffix(&format!(".{extension}"))).unwrap_or(path)
+    [CLASS_EXTENSION, TRAIT_EXTENSION, GLOBAL_EXTENSION].iter().find_map(|extension| path.strip_suffix(&format!(".{extension}"))).unwrap_or(path)
 }
 
 fn unit_path_for(class_path: &str) -> String {
@@ -593,7 +607,7 @@ pub fn read_sources(root: &Path) -> Sources {
         .collect();
     let declaration = |class_path: String| {
             let file = class_path.rsplit('/').next().unwrap_or_default();
-            let name = class_file_name(file).or_else(|| trait_file_name(file)).unwrap_or_default().to_string();
+            let name = class_file_name(file).or_else(|| trait_file_name(file)).or_else(|| global_file_name(file)).unwrap_or_default().to_string();
             let declaration = crate::pack::read_to_string(&root.join(&class_path)).map_err(|error| error.to_string());
             let unit_path = unit_path_for(&class_path);
             let unit_file = root.join(&unit_path);
@@ -604,7 +618,8 @@ pub fn read_sources(root: &Path) -> Sources {
         };
     let classes = files.iter().filter(|path| path.rsplit('/').next().and_then(class_file_name).is_some()).cloned().map(declaration).collect();
     let traits = files.iter().filter(|path| path.rsplit('/').next().and_then(trait_file_name).is_some()).cloned().map(declaration).collect();
-    Sources { classes, traits, enums }
+    let globals = files.iter().filter(|path| path.rsplit('/').next().and_then(global_file_name).is_some()).cloned().map(declaration).collect();
+    Sources { classes, traits, enums, globals }
 }
 
 pub fn fingerprint(root: &Path) -> u64 {
@@ -1094,7 +1109,7 @@ fn build_traits(parsed: Vec<Parsed>, class_names: &HashSet<String>, declared: &H
 }
 
 pub fn build(sources: impl Into<Sources>) -> Built {
-    let Sources { classes: sources, traits: trait_sources, enums: enum_sources } = sources.into();
+    let Sources { classes: sources, traits: trait_sources, enums: enum_sources, globals: global_sources } = sources.into();
     let mut diagnostics = Vec::new();
     let custom_enums = build_enums(enum_sources, &mut diagnostics);
     let enum_lookup = |name: &str| -> Option<&'static crate::enums::EnumDescriptor> {
@@ -1108,6 +1123,7 @@ pub fn build(sources: impl Into<Sources>) -> Built {
     let parsed_traits = parse_sources(trait_sources, parse::DeclKind::Trait, &mut diagnostics);
     let class_names: HashSet<String> = parsed.iter().map(|entry| entry.decl.name.clone()).collect();
     let declared: HashSet<String> = class_names.iter().cloned().chain(parsed_traits.iter().map(|entry| entry.decl.name.clone())).collect();
+    let trait_paths: HashMap<String, String> = parsed_traits.iter().map(|entry| (entry.decl.name.clone(), entry.source.class_path.clone())).collect();
     let traits = build_traits(parsed_traits, &class_names, &declared, &enum_lookup, &mut diagnostics);
     let index: HashMap<String, usize> = parsed.iter().enumerate().map(|(position, entry)| (entry.decl.name.clone(), position)).collect();
     let mut failed: HashSet<usize> = HashSet::new();
@@ -1334,8 +1350,19 @@ pub fn build(sources: impl Into<Sources>) -> Built {
         built.insert(decl.name.clone(), class.clone());
         classes.push(class);
     }
+    let globals = if global_sources.is_empty() {
+        Vec::new()
+    } else {
+        let mut taken: HashMap<String, String> = trait_paths;
+        taken.extend(parsed.iter().map(|entry| (entry.decl.name.clone(), entry.source.class_path.clone())));
+        let class_list: Vec<String> = classes.iter().map(|class| class.name.to_string()).collect();
+        let trait_list: Vec<String> = traits.iter().map(|trait_| trait_.name.to_string()).collect();
+        let enum_list: Vec<String> = custom_enums.iter().map(|custom| custom.name.to_string()).collect();
+        let context = globals::context(&globals::Declared { classes: &class_list, traits: &trait_list, enums: &enum_list });
+        globals::build(global_sources, &taken, &context, &mut diagnostics)
+    };
     diagnostics.sort_by(|a, b| (a.path.as_str(), a.line).cmp(&(b.path.as_str(), b.line)));
-    Built { classes, traits, enums: custom_enums, diagnostics }
+    Built { classes, traits, enums: custom_enums, globals, diagnostics }
 }
 
 pub fn install(built: Built) -> Vec<Diagnostic> {
@@ -1390,7 +1417,7 @@ pub fn install(built: Built) -> Vec<Diagnostic> {
     }
     let generation = GENERATION.load(Ordering::Acquire) + 1;
     RULES.store(built.classes.iter().any(|class| class.descriptor.meta.custom.is_some_and(|shape| !shape.rules.is_empty())), Ordering::Release);
-    *CURRENT.write() = Arc::new(ClassSet::new(built.classes, built.traits, built.enums, generation));
+    *CURRENT.write() = Arc::new(ClassSet::new(Built { diagnostics: Vec::new(), ..built }, generation));
     GENERATION.store(generation, Ordering::Release);
     for diagnostic in &diagnostics {
         report(diagnostic.clone());
@@ -1423,7 +1450,7 @@ pub fn load_project(root: &Path) -> Vec<Diagnostic> {
 }
 
 pub fn clear() {
-    install(Built { classes: Vec::new(), traits: Vec::new(), enums: Vec::new(), diagnostics: Vec::new() });
+    install(Built::default());
 }
 
 pub fn member_lines(class_name: &str) -> Vec<String> {
@@ -1548,11 +1575,7 @@ pub fn create_trait_files(root: &Path, name: &str) -> Result<String, String> {
     if is_builtin_class(name) {
         return Err(format!("{name} is a built-in class"));
     }
-    let taken = [CLASS_EXTENSION, TRAIT_EXTENSION].iter().any(|extension| {
-        let file = format!("{name}.{extension}");
-        class_files_on_disk(root).iter().any(|path| path.rsplit('/').next() == Some(file.as_str()))
-    });
-    if taken {
+    if name_taken(root, name) {
         return Err(format!("{name} already exists"));
     }
     let path = format!("{CLASSES_DIR}/{name}.{TRAIT_EXTENSION}");
@@ -1563,6 +1586,14 @@ pub fn create_trait_files(root: &Path, name: &str) -> Result<String, String> {
         std::fs::write(root.join(&unit), trait_unit_template(name)).map_err(|error| error.to_string())?;
     }
     Ok(path)
+}
+
+fn name_taken(root: &Path, name: &str) -> bool {
+    let files = class_files_on_disk(root);
+    [CLASS_EXTENSION, TRAIT_EXTENSION, GLOBAL_EXTENSION].iter().any(|extension| {
+        let file = format!("{name}.{extension}");
+        files.iter().any(|path| path.rsplit('/').next() == Some(file.as_str()))
+    })
 }
 
 pub fn unit_template(name: &str) -> String {
@@ -1583,7 +1614,7 @@ pub fn create_files(root: &Path, name: &str) -> Result<String, String> {
         return Err(format!("{name} is a built-in class"));
     }
     let class_path = format!("{CLASSES_DIR}/{name}.{CLASS_EXTENSION}");
-    if root.join(&class_path).exists() || class_files_on_disk(root).iter().any(|path| path.rsplit('/').next() == Some(&format!("{name}.{CLASS_EXTENSION}"))) {
+    if root.join(&class_path).exists() || name_taken(root, name) {
         return Err(format!("{name} already exists"));
     }
     let unit_path = unit_path_for(&class_path);

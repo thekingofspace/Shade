@@ -1,6 +1,6 @@
 # Shade Script
 
-Shade Script is the `.class`, `.trait` and `.enum` files in a project: small declaration scripts that add new entries to Shade's registries (instance classes, services, traits and enums), with their behaviour programmed in Luau. A `.class` file says what a class is (its properties, methods and events); its *unit*, a `unit.luau` next to it, implements it. A `.trait` file declares members that many classes can share, and a `.enum` file adds an enum.
+Shade Script is the `.class`, `.trait`, `.enum` and `.global` files in a project: small declaration scripts that add new entries to Shade's registries (instance classes, services, traits, enums and globals), with their behaviour programmed in Luau. A `.class` file says what a class is (its properties, methods and events); its *unit*, a `unit.luau` next to it, implements it. A `.trait` file declares members that many classes can share, a `.enum` file adds an enum, and a `.global` file adds a global name that every script can use, with its value returned by its unit.
 
 What Shade Script adds is real: custom classes work with `Instance.new`, `IsA`, `ClassName`, `FindFirstChildOfClass`, `CollectionService`, `Changed`, saving, `Clone`, `GetService`, the generated types and Studio's Insert menu, Explorer and Properties panel like built-in classes do.
 
@@ -20,6 +20,9 @@ MyGame/
     Damageable/
       unit.luau              default methods for the trait
     Rarity.enum              a custom enum
+    Settings.global          a global every script can use
+    Settings/
+      unit.luau              returns the global's value
     Loot/                    any folder layout works
       Gem.class
       Gem/unit.luau
@@ -30,7 +33,8 @@ MyGame/
 - `classes/<Name>/icon.svg` is the icon Studio shows in the Explorer, the Insert menu and the Properties header. Classes without an icon use their parent class's icon, or a package icon.
 - `classes/<Name>.trait` declares a trait, with optional default methods in `classes/<Name>/unit.luau`, see [Traits](#traits).
 - `classes/<Name>.enum` declares a custom enum, see [Enums](#enums).
-- Declarations can sit in subfolders of `classes/` (up to 8 levels deep). Class and enum names are still global, so two files can't declare the same name.
+- `classes/<Name>.global` declares a global, with its value returned by `classes/<Name>/unit.luau`, see [Globals](#globals).
+- Declarations can sit in subfolders of `classes/` (up to 8 levels deep). Class, enum and global names are still global, so two files can't declare the same name.
 - Extension crates can ship their own Shade Script in `extensions/<crate>/classes/`, see [Shade Script in extensions](#shade-script-in-extensions).
 
 ## Classes
@@ -297,6 +301,138 @@ Enum properties are saved by item name. When an enum changes:
 
 `types.d.luau` declares each custom enum like a built-in one (`EnumRarity`, `Enum.Rarity.Epic`), so luau-lsp checks enum property assignments.
 
+## Globals
+
+A `.global` file adds a global name that every script, module and unit can use, with a Luau type for autocomplete. Its unit returns the value. Globals are handy for things code reaches for all the time, the way it uses `game`:
+
+`classes/Players.global`:
+
+```
+global Players: PlayerService
+```
+
+`classes/Players/unit.luau`:
+
+```lua
+return game:GetService("PlayerService")
+```
+
+From then on, any script can write `Players:GetPlayers()` instead of `game:GetService("PlayerService"):GetPlayers()`.
+
+A global can hold any value: a service, a table of settings and functions, a custom class instance. A type that is too long for one line can wrap inside its brackets:
+
+`classes/Settings.global`:
+
+```
+-- game-wide settings
+global Settings: {
+	Volume: number,
+	Muted: boolean,
+	SetVolume: (volume: number) -> (),
+}
+```
+
+`classes/Settings/unit.luau`:
+
+```lua
+local Settings = { Volume = 1, Muted = false }
+
+function Settings.SetVolume(volume: number)
+	Settings.Volume = math.clamp(volume, 0, 1)
+end
+
+return Settings
+```
+
+The rules:
+
+- A `.global` file has one `global <Name>: <Type>` line and, optionally, a [`deferred`](#deferred-globals) line. Leave out `: <Type>` for `any`. The file name must match the name, and the unit is `<Name>/unit.luau` next to it, like a class unit.
+- The unit returns exactly one value, like a ModuleScript (`return nil` is allowed). Its value is used as it is; a table stays the same table, so writes like `Settings.Volume = 0.5` are seen by every script.
+- The name can't be an engine global (`game`, `workspace`, `script`, `plugin`, `shared`, `require`, `Instance`, `Enum`, `task`, `print`, `math`, `Vector3`, `MemoryService`, `Globals`, …, or anything the engine or an extension declares), can't be the name of a class or trait (they would share the `<Name>/` folder), and can only be declared once across the project and its extensions.
+- The type can use Luau's built-in types, class and trait names, enum types (`EnumMaterial`, not `Enum.Material`) and any type in `types.d.luau`, in table, function, union and optional types. Unknown names and `typeof(...)` are errors, because one bad type would stop luau-lsp from loading `types.d.luau` at all.
+
+`types.d.luau` gets a `declare` line for each global, so luau-lsp types and autocompletes it:
+
+```luau
+declare Players: PlayerService
+declare Settings: { Volume: number, Muted: boolean, SetVolume: (volume: number) -> (), }
+```
+
+### When globals are set up
+
+Each runtime has its own globals, set up when it starts, before any of its scripts run. The order is:
+
+1. Trait and class units run (their top-level code, then `Registered`).
+2. Global units run, one at a time. A unit that mentions another global's name runs after that global; if two units mention each other, they run in name order and the Output warns.
+3. `Constructed` runs for the custom instances already in the game.
+4. Scripts start.
+
+So a global can use custom classes (create instances, call their methods), and classes can use globals in `Constructed`, methods and hooks. Only a class unit's top-level code and `Registered` run before the globals exist; read globals inside functions there.
+
+Setup can yield, for example while a `require` waits for a module to load from disk, or in `task.wait` or `WaitForChild`. Scripts wait until setup is done. If it is still running after 10 seconds, the Output names what is still running and scripts start anyway; a global that is still being set up gets its value when its unit returns. Start endless loops with `task.spawn` instead of running them in a unit's top level, `Registered` or a global unit.
+
+If a global's unit errors, or doesn't return exactly one value, the Output shows
+
+```
+Global Settings failed to set up, so it is nil: classes/Settings/unit.luau:4: attempt to index nil with 'Volume'
+```
+
+with a clickable location, the global stays `nil`, and scripts still start.
+
+Global units run in every runtime, including Studio's command bar and plugins, so in edit mode too. Like `Constructed`, they shouldn't change the scene.
+
+### Deferred globals
+
+A `deferred` line keeps the unit from running at setup:
+
+`classes/Boss.global`:
+
+```
+global Boss: BossController
+deferred
+```
+
+`Boss` is `nil` and `Globals.Has("Boss")` is `false` until a script calls `Globals.Init("Boss")`. That call runs the unit right then, so whatever the unit does happens at that point of the game, sets the global and returns its value. If the unit yields, `Globals.Init` waits for it. Later calls return the same value without running the unit again, from any script. If the unit errors, `Globals.Init` raises the error (`Global Boss failed to set up, so it is nil: …`), the global stays `nil` and a later `Globals.Init` tries again.
+
+```lua
+local boss = Globals.Init("Boss")
+print(boss == Boss)
+```
+
+### Declaring globals while the game runs
+
+`Globals.Declare(name, value)` makes a global from Luau, visible to every script, module and unit of that runtime from then on, including code that is already running:
+
+```lua
+Globals.Declare("RoundNumber", 1)
+
+task.delay(5, function()
+	print(RoundNumber)
+end)
+```
+
+Calling `Globals.Declare` again with the same name replaces the value, and `Globals.Remove(name)` removes it. Declared globals have no type, so luau-lsp reports their names as unknown globals; give the global a `.global` file with a `deferred` line instead when you want it typed. `Globals.Declare` errors for invalid names, engine globals, names of `.global` files, other existing globals and `nil` values. It only makes values: classes can't be made from Luau (see [below](#classes-and-globals-across-scenes)).
+
+### The Globals library
+
+| Member | Meaning |
+| --- | --- |
+| `Globals.Init(name)` | Sets up a `.global` file's global that isn't set yet (a deferred one, or one whose setup failed) and returns its value. Returns the value right away when it is already set. Yields while the unit yields. |
+| `Globals.Declare(name, value)` | Declares or replaces a global made from Luau. |
+| `Globals.Remove(name)` | Removes a global made with `Globals.Declare`; returns whether there was one. `.global` files' globals can't be removed. |
+| `Globals.Has(name)` | Whether the custom global is set. |
+| `Globals.Get(name)` | The custom global's value, or `nil`. |
+| `Globals.GetNames()` | The names of the custom globals that are set, sorted. |
+| `Globals.Declared` | A [signal](api/signals.md) fired with the name whenever a custom global is set: at setup, by `Globals.Init`, by `Globals.Declare` and when a reload re-runs a unit. |
+
+`Globals.Declared` lets code wait for a global that another script declares:
+
+```lua
+while not Globals.Has("Arena") do
+	Globals.Declared:Wait()
+end
+```
+
 ## Units
 
 The unit is the Luau side of a class: a Luau file that runs with a `class` global: a table for that class.
@@ -339,7 +475,7 @@ Calling a method that the declaration doesn't list fails like any unknown member
 
 ### When units run
 
-Units run first in every runtime: the game client, the server, Studio's command bar, Studio plugins and the loading runtime. When a runtime starts, Shade runs each class's unit and `Registered` (parents before children), then constructs every custom instance already in that runtime's game, and only then starts scripts.
+Units run first in every runtime: the game client, the server, Studio's command bar, Studio plugins and the loading runtime. When a runtime starts, Shade runs each trait's and class's unit and `Registered` (parents before children), then sets up the [globals](#when-globals-are-set-up), then constructs every custom instance already in that runtime's game, and only then starts scripts. If a unit yields, for example in a `require` of a module that is still loading, scripts wait for it (up to 10 seconds, see [When globals are set up](#when-globals-are-set-up)). Units can [require modules](#using-modules-from-units).
 
 `Constructed` runs once per instance per runtime, before that runtime's code can use the instance:
 
@@ -369,6 +505,44 @@ Every hook except `Changing` runs like a signal handler: on a new thread through
 
 `Changing` runs only for writes made by Luau in the same runtime (`instance.Prop = value` and `game:BulkUpdate`) from outside the class. It doesn't run for the class's own writes, for writes from Studio's Properties panel, IPC or Rust, or for writes from another runtime. It must not yield. `Changed` still runs for all of them.
 
+## Using modules from units
+
+Class, trait and global units `require` ModuleScripts the way scripts do:
+
+```lua
+local Damage = require(game.GameModuleService.Combat.Damage)
+local Util = require("Util")
+local Loot = require("Combat/Loot")
+```
+
+- By instance: any ModuleScript in the runtime's game, for example in GameModuleService (the shared tree, in every scene and the server), the scene or the server tree.
+- By path: a string is a path below GameModuleService, separated by `/` or `.`.
+- Units aren't instances, so they have no `script` and can't require relative to themselves (`script.Parent`). Keep the modules they use in GameModuleService.
+- Requires made during setup go into the runtime's module cache, the same one scripts use. A module required by a global's unit, a class unit and then a script runs once in that runtime, and all of them get the same value. Setup waits for modules that are still loading from disk, so scripts never see a class whose unit hasn't finished.
+- Modules can read globals. A module loaded during setup sees the globals set up before it while it loads, so read globals inside the module's functions when they may come later.
+- Compiled games ship units and modules as bytecode, and require works the same there.
+
+## Classes and globals across scenes
+
+Every scene has its own runtime, so a scene change starts Shade Script over:
+
+- Custom globals are cleared, both `.global` files' globals and the ones made with `Globals.Declare`. The new scene sets up its `.global` files again from scratch (deferred ones wait for `Globals.Init` again).
+- Class and trait state is rebuilt: units run again, `Registered` runs again, and `class.Data` and every `self.Data` start empty.
+- The setup runs first in the new scene, before its scripts, and its requires go into the new scene's module cache, so modules run once per scene.
+
+Use [MemoryService](api/classes/MemoryService.md) to carry data from one scene to the next.
+
+Runtimes that don't change scenes keep their globals and class state and never run setup again: the loading runtime (LoadingService scripts) sets up once at boot, and the server's runtime lasts for the whole server session (each [server thread](server-threads.md) has its own runtime and its own globals). In Studio, every Play starts with fresh runtimes.
+
+| | Classes and traits | Globals |
+| --- | --- | --- |
+| Made by | `.class` and `.trait` files only | `.global` files, or `Globals.Declare` while the game runs |
+| Set up | when the runtime starts, first | when the runtime starts, after classes; deferred ones at `Globals.Init`; declared ones at `Globals.Declare` |
+| Typed for luau-lsp | yes | `.global` files yes, `Globals.Declare` no |
+| On a scene change | rebuilt in the new scene | cleared; `.global` files set up again |
+
+Classes can only be made with `.class` and `.trait` files, never from Luau: no API defines or registers a class while the game runs. Their setup runs first in every runtime so their units can load and cache the modules they use before any script runs, and every script then sees complete classes. A class made halfway through a scene couldn't promise that.
+
 ## Errors
 
 Problems are reported in Studio's Output (and the player's and server's log) as `file:line: message`, and clicking the location opens the file:
@@ -379,9 +553,11 @@ classes/Inventory.class:2: Inventory can only inherit another custom class; Fold
 classes/Container.class:2: inheritance cycle: Container -> Crate -> Container
 classes/Container/unit.luau:30: Expected identifier when parsing expression, got 'end'
 classes/Inventory.class:9: Inventory declares GetItems, but classes/Inventory/unit.luau doesn't define function class.GetItems(self, ...)
+classes/Settings.global:1: task is already an engine global; pick another name
+classes/Settings.global:2: global Settings: unknown type Volum; use built-in types, class names or types from types.d.luau (an unknown type would stop types.d.luau from loading)
 ```
 
-A class with errors is not registered. A class whose unit fails to compile is registered without its unit, so its methods error when called.
+A class with errors is not registered. A class whose unit fails to compile is registered without its unit, so its methods error when called. A global with errors in its `.global` file is not declared; a global whose unit fails to compile is declared, typed, and stays `nil`.
 
 ## Saving, loading and reloading
 
@@ -390,7 +566,7 @@ Custom properties are saved like built-in ones in scene files, the binary format
 - **Deleting a class.** When a `.class` file is deleted while Studio is open, Studio removes the instances of that class from the open scene, shared and server trees in one undo step (Ctrl+Z restores them) and writes how many it removed to the Output. Classes that `inherits` the deleted one are flagged in the Output; their instances stay as placeholders until the `inherits` line is fixed. A `.class` file with an error is not treated as deleted.
 - **Unknown classes.** If a scene contains a class that isn't defined (the `.class` file was deleted while the scene was closed, renamed, or has an error), its instances load as placeholders that keep their class name, properties and children, save them back unchanged, and can't be created with `Instance.new`. When the class appears, they become real instances of it.
 - **Reloading in Studio.** Studio rescans `classes/` and `extensions/*/classes/` every 1.5 s outside Play and reloads changed declarations and units. Instances keep their values: new properties get their defaults, values that still fit a changed type are converted (for example `number` to `string`), and values that don't fit fall back to the default with a warning naming the property. Values of removed properties are kept and saved, so putting the property back restores them.
-- **Units in running runtimes.** When a unit changes, plugins and the command bar re-run it: function fields are replaced, `class.Data` and every `self.Data` are kept, and `Registered` runs again. Existing instances are not constructed again.
+- **Units in running runtimes.** When a unit changes, plugins and the command bar re-run it: function fields are replaced, `class.Data` and every `self.Data` are kept, and `Registered` runs again. Existing instances are not constructed again. A changed global's unit runs again and replaces the value (a deferred one goes back to `nil` until the next `Globals.Init`), and a deleted `.global` file's global is removed.
 
 ## Types and autocomplete
 
@@ -429,11 +605,11 @@ export type Damageable = BaseInstance & {
 }
 ```
 
-Trait names are also in `ClassName`, so `IsA("Damageable")` autocompletes. In trait units, `trait` is typed `ShadeTrait`; trait units made with **New Trait** start with `local trait: DamageableTrait = trait :: any` for full typing. Ranges and hierarchy rules aren't part of the types; they are checked when the game runs.
+Trait names are also in `ClassName`, so `IsA("Damageable")` autocompletes. Each [global](#globals) gets a `declare <Name>: <Type>` line. In trait units, `trait` is typed `ShadeTrait`; trait units made with **New Trait** start with `local trait: DamageableTrait = trait :: any` for full typing. Ranges and hierarchy rules aren't part of the types; they are checked when the game runs.
 
 ## Studio
 
-- **Insert** lists custom classes under *Custom* (services and internal classes are left out, and classes the selected instance's [hierarchy rules](#hierarchy-rules) refuse are greyed out). **Project > New Class…** / **New Trait…** / **New Enum…**, or **+ New Class** / **+ New Trait** / **+ New Enum** in the Assets panel's *Shade Script* section, create a template and open it.
+- **Insert** lists custom classes under *Custom* (services and internal classes are left out, and classes the selected instance's [hierarchy rules](#hierarchy-rules) refuse are greyed out). **Project > New Class…** / **New Trait…** / **New Enum…** / **New Global…**, or **+ New Class** / **+ New Trait** / **+ New Enum** / **+ New Global** in the Assets panel's *Shade Script* section, create a template and open it.
 - **Explorer** and the **Properties** header draw a class's `icon.svg`; classes without one use their parent's icon, or a package icon. Custom services are listed among the services.
 - **Properties** groups custom properties under their class (trait properties under the trait), shows read-only ones greyed out, uses the instance picker for instance properties, a dropdown for enums and a slider for numbers with both bounds, and records edits for undo.
 - **Live reload.** Outside Play, Studio rescans the Shade Script files every 1.5 s and reloads what changed (see [reloading](#saving-loading-and-reloading)), rewrites `types.d.luau` and redraws icons.
@@ -455,7 +631,7 @@ extensions/radar/
 ```
 
 - `extensions/<crate>/classes/**` works exactly like the project's `classes/`: the files load, hot-reload, get types and icons, and are packed into game and server builds with the project's own classes.
-- Names are global. If two crates, or a crate and the project, declare the same class or enum, the second one fails to load with an error naming both files, so clashes never pass silently. Prefix names with the extension's name when that helps (`RadarBlip`).
+- Names are global. If two crates, or a crate and the project, declare the same class, enum or global, the second one fails to load with an error naming both files, so clashes never pass silently. Prefix names with the extension's name when that helps (`RadarBlip`).
 - Units can use the Rust side like any script, for example `game:GetService("RadarService")` inside `class.Constructed`, so Rust can do the heavy lifting while Luau classes shape the game-facing API.
 - Rust classes declare their Studio icons with `ShadeExtension::icons()`, see [class icons](extensions.md#class-icons).
 
@@ -463,7 +639,7 @@ extensions/radar/
 
 ## Compiled games
 
-Compile packs every `.class` and `.enum` file and every unit (as bytecode) from `classes/` and `extensions/*/classes/` into both the game and the server pack. Icons and any other files there are not packed. Packed games load their classes before the shared tree and the first scene.
+Compile packs every `.class`, `.trait`, `.enum` and `.global` file and every unit (as bytecode) from `classes/` and `extensions/*/classes/` into both the game's and the server's game data. Icons and any other files there are not packed. Packed games load their classes and globals before the shared tree and the first scene.
 
 ## Example: a service that hands out internal items
 

@@ -118,6 +118,8 @@ pub enum Action {
     CreateEnum(String),
     NewTrait,
     CreateTrait(String),
+    NewGlobal,
+    CreateGlobal(String),
     CreateExtension(String),
     RefreshAssets,
     OpenSettings,
@@ -506,6 +508,10 @@ fn show_modal(ctx: &egui::Context, state: &mut StudioState, actions: &mut Vec<Ac
             StudioModal::NewEnum { name, error } => {
                 ui.label("Creates classes/<Name>.enum. Scripts use it as Enum.<Name> and .class files as a property type.");
                 name_prompt(ui, "New Enum", name, error, Action::CreateEnum, actions);
+            }
+            StudioModal::NewGlobal { name, error } => {
+                ui.label("Creates classes/<Name>.global and classes/<Name>/unit.luau. Every script, module and unit can then use <Name>; the unit returns its value.");
+                name_prompt(ui, "New Global", name, error, Action::CreateGlobal, actions);
             }
             StudioModal::About => {
                 ui.heading("Shade Studio");
@@ -1492,6 +1498,17 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
         Action::NewClass => context.state.modal = Some(StudioModal::NewClass { name: String::new(), error: None }),
         Action::NewEnum => context.state.modal = Some(StudioModal::NewEnum { name: String::new(), error: None }),
         Action::NewTrait => context.state.modal = Some(StudioModal::NewTrait { name: String::new(), error: None }),
+        Action::NewGlobal => context.state.modal = Some(StudioModal::NewGlobal { name: String::new(), error: None }),
+        Action::CreateGlobal(name) => match shade_core::custom::create_global_files(context.state.project.root(), name.trim()) {
+            Ok(path) => {
+                context.state.modal = None;
+                context.state.status = format!("Created {path}");
+                context.state.class_sync.rescan_now();
+                context.state.refresh_assets();
+                context.state.open_path(context.state.project.root().join(&path));
+            }
+            Err(error) => context.state.modal = Some(StudioModal::NewGlobal { name, error: Some(error) }),
+        },
         Action::CreateTrait(name) => match shade_core::custom::create_trait_files(context.state.project.root(), name.trim()) {
             Ok(path) => {
                 context.state.modal = None;

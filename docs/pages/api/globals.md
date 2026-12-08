@@ -2,7 +2,7 @@
 
 These names are available in every script without a `require`. Shade also loads the standard Luau libraries (`math`, `string`, `table`, `coroutine`, `buffer` and the rest).
 
-The shared globals and the built-in libraries are read-only. A global variable you assign lives only in your own script's environment, so scripts cannot share data through globals. Use [MemoryService](services/MemoryService.md) for that.
+The shared globals and the built-in libraries are read-only. A global variable you assign lives only in your own script's environment. To give every script of a runtime a global, use a [`.global` file](../shade-script.md#globals) or [`Globals.Declare`](#globals); to keep data across scene changes, use [MemoryService](services/MemoryService.md).
 
 ## game
 
@@ -338,6 +338,25 @@ See [Alloc buffers](alloc.md) for kinds, schemas, views, methods and performance
 `Dealloc(buffer: AllocBuffer)`
 
 Frees a buffer made by `Alloc` immediately. Any later use of it, or of a view into it, raises `attempt to use a deallocated Alloc buffer`. A buffer you never pass to `Dealloc` is freed by the garbage collector once nothing refers to it. See [Dealloc and garbage collection](alloc.md#dealloc-and-garbage-collection).
+
+## Globals
+
+The library for custom globals: the ones [`.global` files](../shade-script.md#globals) declare and the ones made while the game runs. Every runtime has its own, and a scene change clears them.
+
+| Member | What it does |
+| --- | --- |
+| `Globals.Init(name: string): any` | Sets up a `.global` file's global that isn't set yet (a [deferred](../shade-script.md#deferred-globals) one, or one whose setup failed) by running its unit now, and returns the value. Yields while the unit yields. |
+| `Globals.Declare(name: string, value: any)` | Declares a global every script, module and unit of this runtime sees from then on, or replaces one made this way. |
+| `Globals.Remove(name: string): boolean` | Removes a global made with `Declare`. |
+| `Globals.Has(name: string): boolean` | Whether the custom global is set. |
+| `Globals.Get(name: string): any` | The custom global's value, or `nil`. |
+| `Globals.GetNames(): { string }` | The custom globals that are set. |
+| `Globals.Declared` | Signal fired with the name when a custom global is set. |
+
+```lua
+Globals.Declare("RoundNumber", 1)
+local boss = Globals.Init("Boss")
+```
 
 ## Datatype constructors
 

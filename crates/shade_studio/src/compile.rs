@@ -1175,7 +1175,7 @@ fn check_pak_groups(project: &Project, roles: &[(bool, BuildMethod)], log: &Outp
 
 fn is_class_file(path: &Path) -> bool {
     path.extension().is_some_and(|extension| {
-        extension == shade_core::custom::CLASS_EXTENSION || extension == shade_core::custom::ENUM_EXTENSION || extension == shade_core::custom::TRAIT_EXTENSION
+        extension == shade_core::custom::CLASS_EXTENSION || extension == shade_core::custom::ENUM_EXTENSION || extension == shade_core::custom::TRAIT_EXTENSION || extension == shade_core::custom::GLOBAL_EXTENSION
     })
         || path.file_name().is_some_and(|name| name == shade_core::custom::UNIT_FILE)
 }
@@ -1383,6 +1383,7 @@ mod tests {
         std::fs::create_dir_all(project.resolve("classes/Loot")).unwrap();
         std::fs::write(project.resolve("classes/Loot/Gem.class"), "class Gem\n").unwrap();
         shade_core::custom::create_enum_file(project.root(), "Grade").unwrap();
+        shade_core::custom::create_global_files(project.root(), "Settings").unwrap();
         let extension = project.resolve("extensions/radar");
         std::fs::create_dir_all(extension.join("src")).unwrap();
         std::fs::write(extension.join("Cargo.toml"), "[package]\nname = \"radar\"\n").unwrap();
@@ -1415,7 +1416,8 @@ mod tests {
             let settings: serde_json::Value = serde_json::from_slice(&bytes(&packed[PROJECT_FILE])).unwrap();
             assert_eq!(settings["settings"]["show_splash"], serde_json::Value::Bool(false), "server: {server}");
             let classes: Vec<&String> = packed.keys().filter(|file| file.starts_with("classes/")).collect();
-            assert_eq!(classes, ["classes/Crate.class", "classes/Crate/unit.luau", "classes/Grade.enum", "classes/Loot/Gem.class"], "server: {server}");
+            assert_eq!(classes, ["classes/Crate.class", "classes/Crate/unit.luau", "classes/Grade.enum", "classes/Loot/Gem.class", "classes/Settings.global", "classes/Settings/unit.luau"], "server: {server}");
+            assert!(bytes(&packed["classes/Settings/unit.luau"]).starts_with(shade_core::scripting::BYTECODE_MAGIC));
             let shipped: Vec<&String> = packed.keys().filter(|file| file.starts_with("extensions/")).collect();
             assert_eq!(shipped, ["extensions/radar/classes/Blip.class", "extensions/radar/classes/Blip/unit.luau", "extensions/radar/classes/Pinging.trait"], "server: {server}");
             assert!(bytes(&packed["classes/Crate/unit.luau"]).starts_with(shade_core::scripting::BYTECODE_MAGIC));

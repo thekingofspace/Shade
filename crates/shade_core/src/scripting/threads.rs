@@ -485,7 +485,10 @@ fn run_worker(host: &Arc<ThreadHost>, control: &Arc<ThreadControl>, script: &Ins
     let main_done = Arc::new(AtomicBool::new(false));
     match control.kind {
         ThreadKind::Script => runtime.run_script(script),
-        ThreadKind::Spawned => launch_spawned(&runtime, script, control, arguments, main_done.clone()),
+        ThreadKind::Spawned => {
+            let (script, control, done) = (script.clone(), control.clone(), main_done.clone());
+            runtime.after_setup(move |runtime| launch_spawned(runtime, &script, &control, arguments, done));
+        }
     }
     let mut next_frame = Instant::now();
     let mut last_frame = Instant::now();

@@ -168,6 +168,7 @@ fn enums_build_and_type_class_properties() {
             enum_source("classes/More/BuildRarity.enum", "enum BuildRarity\nOnly"),
             enum_source("classes/Broken.enum", "enum Broken\nA = x"),
         ],
+        globals: Vec::new(),
     });
     let errors: Vec<(String, u32, String)> = built.diagnostics.iter().map(|diagnostic| (diagnostic.path.clone(), diagnostic.line, diagnostic.message.clone())).collect();
     assert_eq!(built.enums.iter().map(|custom| custom.name).collect::<Vec<_>>(), ["BuildRarity"]);
@@ -304,6 +305,7 @@ fn traits_merge_into_classes_and_report_conflicts() {
             trait_source("TraitBadMember", "trait TraitBadMember\nmethod Destroy()"),
         ],
         enums: Vec::new(),
+        globals: Vec::new(),
     });
     let errors = all_errors(&built);
     let at = |path: &str| -> Vec<(u32, String)> { errors.iter().filter(|(file, ..)| file == path).map(|(_, line, message)| (*line, message.clone())).collect() };
@@ -344,6 +346,7 @@ fn hierarchy_rules_resolve_names_and_combine_with_parents() {
         ],
         traits: vec![trait_source("RuleValuable", "trait RuleValuable\nproperty Worth: number")],
         enums: Vec::new(),
+        globals: Vec::new(),
     });
     assert_eq!(all_errors(&built), [(String::from("classes/RuleBad.class"), 2, String::from("parents: there is no class or trait named Nowhere"))]);
     let safe = built.classes.iter().find(|class| class.name == "RuleSafe").unwrap();
@@ -351,4 +354,107 @@ fn hierarchy_rules_resolve_names_and_combine_with_parents() {
     assert_eq!(rules.children, [vec!["RuleCoin", "Folder"], vec!["RuleCoin"]]);
     assert_eq!(rules.descendants, [vec!["RuleValuable", "Folder"]]);
     assert_eq!(rules.parents, [vec!["Model", "BaseInstance"]]);
+}
+
+fn global_source(path: &str, text: &str, unit: Option<&str>) -> ClassSource {
+    let name = path.rsplit('/').next().and_then(|file| file.strip_suffix(".global")).unwrap_or_default().to_string();
+    let stem = path.strip_suffix(".global").unwrap_or(path);
+    ClassSource {
+        name,
+        class_path: path.to_string(),
+        declaration: Ok(text.to_string()),
+        unit_path: format!("{stem}/unit.luau"),
+        unit: unit.map(|source| Ok(source.as_bytes().to_vec())),
+        icon_path: None,
+    }
+}
+
+fn warnings(built: &Built) -> Vec<(String, u32, String)> {
+    built.diagnostics.iter().filter(|diagnostic| diagnostic.severity == Severity::Warning).map(|diagnostic| (diagnostic.path.clone(), diagnostic.line, diagnostic.message.clone())).collect()
+}
+
+#[test]
+fn globals_build_in_mention_order_with_checked_types() {
+    let built = build(Sources {
+        classes: vec![source("GlobalBag", "class GlobalBag")],
+        enums: vec![enum_source("classes/GlobalGrade.enum", "enum GlobalGrade\nLow\nHigh\n")],
+        globals: vec![
+            global_source("classes/Alpha.global", "global Alpha: { Bag: GlobalBag, Grade: EnumGlobalGrade, Settings: typeof(nil)? }", Some("return {}")),
+            global_source("classes/Beta.global", "global Beta: <T>(value: T) -> { T }\ndeferred", Some("return function(value) return { value } end")),
+            global_source("classes/Ui.global", "global Ui: {\n\tread Scale: number,\n\t[string]: Vector3 | CFrame | \"auto\",\n\tOpen: (self: any, name: string, ...number) -> GameBindableInput<string>,\n}", Some("return { Scale = Zed.Scale, Theme = Beta(1) }")),
+            global_source("classes/Zed.global", "global Zed: { Scale: number, Bag: GlobalBag, Grade: EnumGlobalGrade }", Some("return { Scale = 1 }")),
+            global_source("extensions/kit/classes/Plain.global", "global Plain", None),
+        ],
+        ..Sources::default()
+    });
+    let errors = all_errors(&built);
+    assert_eq!(errors, [(String::from("classes/Alpha.global"), 1, String::from("global Alpha: typeof(...) can't be used in a global's type; write the type out (a table or function type, a class name or a type from types.d.luau)"))]);
+    let names: Vec<&str> = built.globals.iter().map(|global| global.name).collect();
+    assert_eq!(names, ["Beta", "Plain", "Zed", "Ui"], "Ui's unit mentions Zed and Beta, so both set up before it");
+    let ui = built.globals.iter().find(|global| global.name == "Ui").unwrap();
+    assert_eq!(ui.after, ["Beta", "Zed"]);
+    assert_eq!(ui.type_text, "{ read Scale: number, [string]: Vector3 | CFrame | \"auto\", Open: (self: any, name: string, ...number) -> GameBindableInput<string>, }");
+    assert!(built.globals.iter().find(|global| global.name == "Beta").unwrap().deferred);
+    assert!(built.globals.iter().find(|global| global.name == "Plain").unwrap().unit.is_none());
+    assert_eq!(warnings(&built), [(String::from("extensions/kit/classes/Plain.global"), 1, String::from("global Plain has no extensions/kit/classes/Plain/unit.luau, so it stays nil; the unit returns its value"))]);
+}
+
+#[test]
+fn globals_reject_bad_names_types_and_clashes() {
+    let built = build(Sources {
+        classes: vec![source("GlobalShop", "class GlobalShop")],
+        traits: vec![trait_source("GlobalSellable", "trait GlobalSellable")],
+        globals: vec![
+            global_source("classes/task.global", "global task: number", Some("return 1")),
+            global_source("classes/Globals.global", "global Globals: number", Some("return 1")),
+            global_source("classes/GlobalShop.global", "global GlobalShop: GlobalShop", Some("return 1")),
+            global_source("classes/GlobalSellable.global", "global GlobalSellable: number", Some("return 1")),
+            global_source("classes/Wrong.global", "global Right: number", Some("return 1")),
+            global_source("classes/Typo.global", "global Typo: { Count: numbr, Owner: Playr? }", Some("return 1")),
+            global_source("classes/Dotted.global", "global Dotted: Enum.Material", Some("return 1")),
+            global_source("classes/Broken.global", "global Broken: { Count: number", Some("return 1")),
+            global_source("classes/Syntax.global", "global Syntax: number number", Some("return 1")),
+            global_source("classes/Sneaky.global", "global Sneaky: number) x = (1", Some("return 1")),
+            global_source("classes/Twice.global", "global Twice: number", Some("return 1")),
+            global_source("extensions/kit/classes/Twice.global", "global Twice: number", Some("return 1")),
+            global_source("classes/Bad.global", "global Bad: number", Some("return )")),
+            global_source("classes/Loop.global", "global Loop: number", Some("return Spin")),
+            global_source("classes/Spin.global", "global Spin: number", Some("return Loop")),
+        ],
+        ..Sources::default()
+    });
+    let errors = all_errors(&built);
+    let expect = |path: &str, line: u32, text: &str| {
+        assert!(errors.iter().any(|(found, at, message)| found == path && *at == line && message.contains(text)), "{path}:{line}: {text} not in {errors:#?}");
+    };
+    expect("classes/task.global", 1, "task is already an engine global; pick another name");
+    expect("classes/Globals.global", 1, "Globals is already an engine global");
+    expect("classes/GlobalShop.global", 1, "GlobalShop is already declared in classes/GlobalShop.class; globals, classes and traits share names");
+    expect("classes/GlobalSellable.global", 1, "already declared in classes/GlobalSellable.trait");
+    expect("classes/Wrong.global", 1, "this file declares global Right, but its name says Wrong");
+    expect("classes/Typo.global", 1, "global Typo: unknown types numbr, Playr; use built-in types");
+    expect("classes/Dotted.global", 1, "Enum.Material is not a type name here; enum types are written EnumMaterial");
+    expect("classes/Broken.global", 1, "this declaration never closes its brackets");
+    expect("classes/Syntax.global", 1, "global Syntax: the type doesn't parse");
+    expect("classes/Sneaky.global", 1, "global Sneaky: the type doesn't parse: its brackets or quotes don't match");
+    expect("extensions/kit/classes/Twice.global", 1, "global Twice is already declared in classes/Twice.global");
+    expect("classes/Bad/unit.luau", 1, "Expected");
+    let names: Vec<&str> = built.globals.iter().map(|global| global.name).collect();
+    assert_eq!(names, ["Bad", "Twice", "Loop", "Spin"]);
+    let cycle: Vec<(String, String)> = warnings(&built).into_iter().map(|(path, _, message)| (path, message)).collect();
+    assert_eq!(cycle.len(), 2, "{cycle:#?}");
+    assert!(cycle[0].1.starts_with("Loop's unit mentions Spin and the other way round, so they set up in name order"), "{cycle:#?}");
+}
+
+#[test]
+fn global_names_types_and_bytecode_strings() {
+    let bytecode = crate::scripting::luau_compiler().compile("return Settings.Volume + Other").unwrap();
+    let strings: Vec<&[u8]> = globals::string_constants(&bytecode);
+    assert!(strings.contains(&b"Settings".as_slice()) && strings.contains(&b"Other".as_slice()) && strings.contains(&b"Volume".as_slice()), "{strings:?}");
+    assert!(globals::string_constants(&[0, b'x']).is_empty());
+    assert!(globals::string_constants(&[]).is_empty());
+    let known: HashSet<String> = ["number", "string", "Model"].iter().map(|name| name.to_string()).collect();
+    assert_eq!(globals::unknown_types("{ Items: { [string]: Model }, Count: number, Owner: Player? }", &known).unwrap(), ["Player"]);
+    assert_eq!(globals::unknown_types("<K, V...>(key: K, ...V) -> (V...)", &known).unwrap(), Vec::<String>::new());
+    assert_eq!(globals::unknown_types("\"a\" | 'b' | Widget<number>", &known).unwrap(), ["Widget"]);
 }

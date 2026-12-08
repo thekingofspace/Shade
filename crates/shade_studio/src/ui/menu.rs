@@ -89,6 +89,10 @@ pub fn menu_bar(ui: &mut egui::Ui, state: &StudioState, settings: &StudioSetting
                 actions.push(Action::NewEnum);
                 ui.close();
             }
+            if ui.button("New Global…").on_hover_text("Add a global (classes/<Name>.global) that every script, module and unit can use; its unit returns the value").clicked() {
+                actions.push(Action::NewGlobal);
+                ui.close();
+            }
             if ui.button("New Extension…").clicked() {
                 actions.push(Action::NewExtension);
                 ui.close();

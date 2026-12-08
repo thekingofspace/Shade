@@ -114,6 +114,10 @@ function module.boot(chunk, tbl)
 	end
 end
 
+function module.runGlobal(chunk, finish)
+	finish(pcall(chunk))
+end
+
 function module.hasHooks(className)
 	for _, hook in DELIVERED do
 		if find(className, hook) ~= nil then
