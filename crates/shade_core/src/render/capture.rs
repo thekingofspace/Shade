@@ -21,6 +21,7 @@ const IN_FLIGHT: u64 = 6;
 const GAP_LIMIT: usize = 24;
 const STALL: Duration = Duration::from_secs(5);
 const REPORT_EVERY: u64 = 120;
+const SETTLE_LIMIT: u32 = 600;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CaptureTarget {
@@ -117,6 +118,7 @@ pub struct CaptureState {
     progress: Arc<Progress>,
     reported: u64,
     started: Option<Instant>,
+    settling: u32,
 }
 
 pub struct CapturePlugin(pub CaptureSettings);
@@ -129,7 +131,7 @@ impl Plugin for CapturePlugin {
         let writer = Writer { settings: self.0.clone(), receiver, progress: progress.clone() };
         std::thread::Builder::new().name("shade-capture".into()).spawn(move || writer.run()).expect("could not start the capture writer");
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
-            .insert_resource(CaptureState { settings: self.0.clone(), ready: 0, requested: 0, sender, progress, reported: 0, started: None })
+            .insert_resource(CaptureState { settings: self.0.clone(), ready: 0, requested: 0, sender, progress, reported: 0, started: None, settling: 0 })
             .add_systems(Last, step_capture);
     }
 }
@@ -152,9 +154,15 @@ pub fn step_capture(
     let total = state.settings.frames();
     let written = state.progress.written.load(Ordering::Acquire);
     if state.progress.finished.load(Ordering::Acquire) {
-        let seconds = state.started.map_or(0.0, |started| started.elapsed().as_secs_f64());
-        bevy::log::info!("Capture finished: {written} frames in {seconds:.1} s");
-        exit.write(AppExit::Success);
+        *strategy = TimeUpdateStrategy::ManualDuration(Duration::ZERO);
+        state.settling += 1;
+        if state.settling == 1 {
+            let seconds = state.started.map_or(0.0, |started| started.elapsed().as_secs_f64());
+            bevy::log::info!("Capture finished: {written} frames in {seconds:.1} s");
+        }
+        if super::view_gate::ready(0) || state.settling > SETTLE_LIMIT {
+            exit.write(AppExit::Success);
+        }
         return;
     }
     if written >= state.reported + REPORT_EVERY {
