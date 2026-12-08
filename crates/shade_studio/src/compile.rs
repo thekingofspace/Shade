@@ -10,6 +10,7 @@ use shade_core::environment::{Environment, EnvironmentKey, EnvironmentScope, KEY
 use shade_core::layout::{SERVER_FOLDER, sanitize, sync_containers};
 use shade_core::net::NetworkRole;
 use shade_core::output::{OutputLevel, OutputLocation, OutputSink};
+use shade_core::pack::{MetaError, MetaSource, PackBuild, PackReport, PackSource, PakGroups};
 use shade_core::project::{
     ASSETS_DIR, BuildMethod, PROJECT_FILE, Project, SCENES_DIR, SCRIPTS_DIR, SERVER_FILE, SHARED_FILE, compile_tree_file,
 };
@@ -23,6 +24,8 @@ pub enum Platform {
 }
 
 impl Platform {
+    pub const ALL: [Platform; 2] = [Platform::Windows, Platform::Linux];
+
     pub fn host() -> Self {
         if cfg!(windows) { Self::Windows } else { Self::Linux }
     }
@@ -309,19 +312,88 @@ pub fn crate_name(manifest: &Path) -> Option<String> {
 }
 
 const PACK_KEY_FILE: &str = "pack.key";
+pub const PACK_SECRET_FILE: &str = "pack-key.txt";
+pub const PACK_SECRET_VARIABLE: &str = "SHADE_PACK_KEY";
+pub const LAYOUT_DIRECTORY: &str = "pak-layout";
+const PACK_SECRET_SALT: &[u8] = b"shade-pack-key-v1";
+const PACK_SECRET_MEMORY_KIB: u32 = 64 * 1024;
+const PACK_SECRET_PASSES: u32 = 3;
 
-fn pack_key(project: &Project) -> Result<[u8; 32], String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeySource {
+    Variable,
+    Setting,
+    Random,
+}
+
+impl KeySource {
+    fn describe(self) -> &'static str {
+        match self {
+            Self::Variable => "the SHADE_PACK_KEY environment variable",
+            Self::Setting => "the encryption key in Settings > Compile",
+            Self::Random => "the project's random key in .shade/pack.key",
+        }
+    }
+}
+
+pub fn pack_secret_path(root: &Path) -> PathBuf {
+    root.join(KEY_DIRECTORY).join(PACK_SECRET_FILE)
+}
+
+pub fn read_pack_secret(root: &Path) -> String {
+    std::fs::read_to_string(pack_secret_path(root)).map(|text| text.trim().to_string()).unwrap_or_default()
+}
+
+pub fn save_pack_secret(root: &Path, secret: &str) -> Result<(), String> {
+    let path = pack_secret_path(root);
+    let secret = secret.trim();
+    if secret.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!("Could not remove {}: {error}", path.display())),
+            _ => Ok(()),
+        };
+    }
+    std::fs::create_dir_all(root.join(KEY_DIRECTORY)).map_err(|error| error.to_string())?;
+    shade_core::project::write_atomic(&path, secret.as_bytes()).map_err(|error| format!("Could not save {}: {error}", path.display()))?;
+    shade_core::environment::ensure_ignored(root).map_err(|error| format!("Could not update .gitignore: {error}"))
+}
+
+pub fn pack_secret_variable() -> Option<String> {
+    std::env::var(PACK_SECRET_VARIABLE).ok().map(|value| value.trim().to_string()).filter(|value| !value.is_empty())
+}
+
+pub fn derive_pack_key(secret: &str) -> Result<[u8; 32], String> {
+    let params = argon2::Params::new(PACK_SECRET_MEMORY_KIB, PACK_SECRET_PASSES, 1, Some(32)).map_err(|error| error.to_string())?;
+    let mut key = [0u8; 32];
+    argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+        .hash_password_into(secret.trim().as_bytes(), PACK_SECRET_SALT, &mut key)
+        .map_err(|error| format!("Could not derive the encryption key: {error}"))?;
+    Ok(key)
+}
+
+fn pack_key(project: &Project) -> Result<([u8; 32], KeySource), String> {
+    if let Some(secret) = pack_secret_variable() {
+        return Ok((derive_pack_key(&secret)?, KeySource::Variable));
+    }
+    let secret = read_pack_secret(project.root());
+    if !secret.is_empty() {
+        return Ok((derive_pack_key(&secret)?, KeySource::Setting));
+    }
     let path = project.root().join(KEY_DIRECTORY).join(PACK_KEY_FILE);
     if let Ok(text) = std::fs::read_to_string(&path)
         && let Ok(bytes) = hex::decode(text.trim())
         && let Ok(key) = <[u8; 32]>::try_from(bytes.as_slice())
     {
-        return Ok(key);
+        return Ok((key, KeySource::Random));
     }
     let key = shade_core::pack::random_key();
     std::fs::create_dir_all(project.root().join(KEY_DIRECTORY)).map_err(|error| error.to_string())?;
     std::fs::write(&path, hex::encode(key)).map_err(|error| error.to_string())?;
-    Ok(key)
+    Ok((key, KeySource::Random))
+}
+
+pub fn layout_cache(project: &Project, server: bool) -> PathBuf {
+    project.root().join(KEY_DIRECTORY).join(LAYOUT_DIRECTORY).join(if server { "server.shadecache" } else { "game.shadecache" })
 }
 
 fn key_parts(key: [u8; 32]) -> ([u8; 32], [u8; 32]) {
@@ -791,22 +863,25 @@ impl LoadingSources {
     }
 }
 
-fn collect_scripts(root: &Path, prefix: &str, skip: &dyn Fn(&Path) -> bool, loading: &LoadingSources, files: &mut std::collections::BTreeMap<String, Vec<u8>>) -> Result<(), String> {
-    let mut collected = std::collections::BTreeMap::new();
+type PackFiles = std::collections::BTreeMap<String, PackSource>;
+
+fn collect_scripts(root: &Path, prefix: &str, skip: &dyn Fn(&Path) -> bool, loading: &LoadingSources, files: &mut PackFiles) -> Result<(), String> {
+    let mut collected = PackFiles::new();
     collect_tree(root, prefix, skip, &mut collected)?;
-    for (key, bytes) in collected {
+    for (key, packed) in collected {
         let script = loading.scripts.contains(&key);
         if !script && !loading.modules.contains(&key) {
-            files.insert(key, bytes);
+            files.insert(key, packed);
             continue;
         }
-        let source = std::fs::read(project_file(root, prefix, &key)).map_err(|error| format!("{key}: {error}"))?;
+        let path = project_file(root, prefix, &key);
         if script {
-            files.insert(key.clone(), shade_core::scripting::compile_bytecode_with(&source, true).map_err(|error| format!("{key}: {error}"))?);
+            let source = std::fs::read(&path).map_err(|error| format!("{key}: {error}"))?;
+            files.insert(key.clone(), PackSource::Bytes(shade_core::scripting::compile_bytecode_with(&source, true).map_err(|error| format!("{key}: {error}"))?));
         } else {
-            files.insert(key.clone(), bytes);
+            files.insert(key.clone(), packed);
         }
-        files.insert(format!("{key}{}", shade_core::scripting::SOURCE_SUFFIX), source);
+        files.insert(format!("{key}{}", shade_core::scripting::SOURCE_SUFFIX), PackSource::File(path));
     }
     Ok(())
 }
@@ -816,7 +891,7 @@ fn project_file(root: &Path, prefix: &str, key: &str) -> PathBuf {
     relative.split('/').fold(root.to_path_buf(), |path, part| path.join(part))
 }
 
-fn collect_tree(root: &Path, prefix: &str, skip: &dyn Fn(&Path) -> bool, files: &mut std::collections::BTreeMap<String, Vec<u8>>) -> Result<(), String> {
+fn collect_tree(root: &Path, prefix: &str, skip: &dyn Fn(&Path) -> bool, files: &mut PackFiles) -> Result<(), String> {
     let Ok(entries) = std::fs::read_dir(root) else {
         return Ok(());
     };
@@ -831,13 +906,13 @@ fn collect_tree(root: &Path, prefix: &str, skip: &dyn Fn(&Path) -> bool, files: 
             collect_tree(&path, &key, skip, files)?;
             continue;
         }
-        let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        let bytes = if path.extension().and_then(|extension| extension.to_str()) == Some("luau") {
-            shade_core::scripting::compile_bytecode(&bytes).map_err(|error| format!("{key}: {error}"))?
+        let packed = if path.extension().and_then(|extension| extension.to_str()) == Some("luau") {
+            let source = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            PackSource::Bytes(shade_core::scripting::compile_bytecode(&source).map_err(|error| format!("{key}: {error}"))?)
         } else {
-            bytes
+            PackSource::File(path)
         };
-        files.insert(key, bytes);
+        files.insert(key, packed);
     }
     Ok(())
 }
@@ -875,21 +950,30 @@ fn package(
     key: [u8; 32],
     runtime: &[crate::runtime_files::RuntimeFile],
     job: &CompileJob,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, PackReport), String> {
     let settings = &project.settings().compile;
-    let output = project.root().join(&settings.output_directory).join(platform.name());
+    let builds = project.root().join(&settings.output_directory);
     let folder_name = if server { format!("{game_name}Server") } else { game_name.to_string() };
-    let folder = output.join(&folder_name);
+    let folder = builds.join(platform.name()).join(&folder_name);
     let staging = staging_folder(&folder);
     if staging.exists() {
         std::fs::remove_dir_all(&staging).map_err(|error| format!("Could not clear {}: {error}", staging.display()))?;
     }
-    let filled = fill_package(project, binaries, platform, &folder_name, &staging, server, method, key, runtime, job);
-    let published = filled.and_then(|_| job.check()).and_then(|_| publish_staged(&staging, &folder));
+    let data_folder = data_folder(server);
+    let reuse: Vec<PathBuf> = std::iter::once(folder.join(data_folder))
+        .chain(Platform::ALL.into_iter().filter(|other| *other != platform).map(|other| builds.join(other.name()).join(&folder_name).join(data_folder)))
+        .filter(|data| data.join(shade_core::pack::PAK_DIRECTORY).is_dir())
+        .collect();
+    let filled = fill_package(project, binaries, platform, &folder_name, &staging, server, method, key, runtime, &reuse, job);
+    let published = filled.and_then(|report| job.check().and_then(|_| publish_staged(&staging, &folder)).map(|_| report));
     if published.is_err() {
         let _ = std::fs::remove_dir_all(&staging);
     }
-    published.map(|_| folder)
+    published.map(|report| (folder, report))
+}
+
+fn data_folder(server: bool) -> &'static str {
+    if server { "server" } else { "game" }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -903,11 +987,13 @@ fn fill_package(
     method: BuildMethod,
     key: [u8; 32],
     runtime: &[crate::runtime_files::RuntimeFile],
+    reuse: &[PathBuf],
     job: &CompileJob,
-) -> Result<(), String> {
+) -> Result<PackReport, String> {
     let settings = &project.settings().compile;
     let folder_name = folder_name.to_string();
-    let (data_folder, binary) = if server { ("server", "server") } else { ("game", "game") };
+    let data_folder = data_folder(server);
+    let binary = data_folder;
     let data = folder.join(data_folder);
     std::fs::create_dir_all(&data).map_err(|error| error.to_string())?;
     match method {
@@ -941,8 +1027,12 @@ fn fill_package(
     } else {
         write_environment(project, &data, NetworkRole::Client, true)?;
     }
-    shade_core::pack::write_pack(&data.join(shade_core::pack::PACK_FILE), &files, key).map_err(|error| format!("Could not write the game data: {error}"))?;
-    Ok(())
+    let groups = pak_groups(project, server).map_err(|errors| errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))?;
+    let cache = layout_cache(project, server);
+    let build = PackBuild { data: &data, key, cache: Some(&cache), reuse, groups: &groups };
+    shade_core::pack::build_packs(&build, &files, &|| job.is_cancelled()).map_err(|error| {
+        if job.is_cancelled() { CANCELLED.to_string() } else { format!("Could not write the game data: {error}") }
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -973,12 +1063,12 @@ fn default_paths(project: &Project) -> Result<Vec<(String, Reach)>, String> {
     Ok(found)
 }
 
-fn pack_files(project: &Project, server: bool) -> Result<std::collections::BTreeMap<String, Vec<u8>>, String> {
-    let mut files = std::collections::BTreeMap::new();
-    files.insert(PROJECT_FILE.to_string(), std::fs::read(project.file_path()).map_err(|error| format!("{PROJECT_FILE}: {error}"))?);
+fn pack_files(project: &Project, server: bool) -> Result<PackFiles, String> {
+    let mut files = PackFiles::new();
+    files.insert(PROJECT_FILE.to_string(), PackSource::File(project.file_path()));
     if project.shared_path().exists() {
         let shared = if server { compiled_tree(&project.shared_path())? } else { compiled_client_tree(&project.shared_path())? };
-        files.insert(SHARED_FILE.to_string(), shared);
+        files.insert(SHARED_FILE.to_string(), PackSource::Bytes(shared));
     }
     collect_tree(&project.assets_dir(), ASSETS_DIR, &|_| false, &mut files)?;
     let scripts = project.scripts_dir();
@@ -991,7 +1081,7 @@ fn pack_files(project: &Project, server: bool) -> Result<std::collections::BTree
     let excluded = |path: &Path| foreign.iter().any(|foreign| foreign == path) || (!server && path == server_scripts);
     if server {
         if project.server_path().exists() {
-            files.insert(SERVER_FILE.to_string(), compiled_tree(&project.server_path())?);
+            files.insert(SERVER_FILE.to_string(), PackSource::Bytes(compiled_tree(&project.server_path())?));
         }
         collect_scripts(
             &scripts,
@@ -1006,7 +1096,7 @@ fn pack_files(project: &Project, server: bool) -> Result<std::collections::BTree
     } else {
         for scene in project.scene_names() {
             let name = format!("{SCENES_DIR}/{scene}.{}", shade_core::project::SCENE_EXTENSION);
-            files.insert(name, compiled_client_tree(&project.scene_path(&scene))?);
+            files.insert(name, PackSource::Bytes(compiled_client_tree(&project.scene_path(&scene))?));
         }
         collect_scripts(&scripts, SCRIPTS_DIR, &excluded, &loading, &mut files)?;
     }
@@ -1025,10 +1115,10 @@ fn pack_files(project: &Project, server: bool) -> Result<std::collections::BTree
     for (name, directory) in shade_core::vfs::extension_asset_crates(&project.assets_dir()) {
         let prefix = format!("{ASSETS_DIR}/{}/{name}", shade_core::project::EXTENSIONS_DIR);
         let other = directory.join(if server { CLIENT_ASSETS } else { SERVER_ASSETS });
-        let mut shipped = std::collections::BTreeMap::new();
+        let mut shipped = PackFiles::new();
         collect_tree(&directory, &prefix, &|path| path == other, &mut shipped)?;
-        for (key, bytes) in shipped {
-            files.entry(key).or_insert(bytes);
+        for (key, packed) in shipped {
+            files.entry(key).or_insert(packed);
         }
     }
     if !server {
@@ -1039,6 +1129,49 @@ fn pack_files(project: &Project, server: bool) -> Result<std::collections::BTree
 
 pub const CLIENT_ASSETS: &str = "client";
 pub const SERVER_ASSETS: &str = "server";
+
+pub fn pak_groups(project: &Project, server: bool) -> Result<PakGroups, Vec<MetaError>> {
+    let assets = project.assets_dir();
+    let mut found = shade_core::pack::find_meta_files(&assets, ASSETS_DIR, &|_| false);
+    let known: std::collections::HashSet<String> = found.iter().map(|(folder, _)| folder.clone()).collect();
+    for (name, directory) in shade_core::vfs::extension_asset_crates(&assets) {
+        let prefix = format!("{ASSETS_DIR}/{}/{name}", shade_core::project::EXTENSIONS_DIR);
+        let other = directory.join(if server { CLIENT_ASSETS } else { SERVER_ASSETS });
+        let shipped = shade_core::pack::find_meta_files(&directory, &prefix, &|path| path == other);
+        found.extend(shipped.into_iter().filter(|(folder, _)| !known.contains(folder)));
+    }
+    let mut sources = Vec::new();
+    let mut errors = Vec::new();
+    for (folder, file) in found {
+        let shown = project.relative_path(&file).unwrap_or_else(|| file.display().to_string());
+        match std::fs::read_to_string(&file) {
+            Ok(text) => sources.push(MetaSource { folder, file, shown, text }),
+            Err(error) => errors.push(MetaError { file, shown, line: 1, message: format!("could not read the .meta file: {error}") }),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    PakGroups::resolve(sources)
+}
+
+fn check_pak_groups(project: &Project, roles: &[(bool, BuildMethod)], log: &OutputSink) -> Result<(), String> {
+    let mut errors: Vec<MetaError> = Vec::new();
+    for (server, _) in roles {
+        for error in pak_groups(project, *server).err().unwrap_or_default() {
+            if !errors.contains(&error) {
+                errors.push(error);
+            }
+        }
+    }
+    if errors.is_empty() {
+        return Ok(());
+    }
+    for error in &errors {
+        log.write(OutputLevel::Error, error.to_string(), false, Some(OutputLocation::new(&error.shown, error.line, Some(&error.shown))));
+    }
+    Err(format!("{} .meta file error(s); see the Output", errors.len()))
+}
 
 fn is_class_file(path: &Path) -> bool {
     path.extension().is_some_and(|extension| {
@@ -1069,7 +1202,9 @@ fn compile(project: &Project, engine_root: &Path, log: &OutputSink, job: &Arc<Co
     let builds = roles.iter().filter(|(_, method)| *method == BuildMethod::SharedLibrary).count() + usize::from(roles.iter().any(|(_, method)| *method == BuildMethod::Executable));
     job.update(|status| status.steps = 1 + platforms.len() * (builds + roles.len()));
     job.enter(CompilePhase::Preparing, String::from("Generating the build crate"));
-    let key = pack_key(project)?;
+    check_pak_groups(project, &roles, log)?;
+    let (key, key_source) = pack_key(project)?;
+    log.info(format!("Encrypting the game data with {}", key_source.describe()));
     let generated = generate_crate(project, engine_root, key)?;
     job.check()?;
     log.info(format!("Compiling {game_name} with {} extension crate(s)", project.extension_crates().len()));
@@ -1102,7 +1237,10 @@ fn compile(project: &Project, engine_root: &Path, log: &OutputSink, job: &Arc<Co
                 }
             };
             job.enter(CompilePhase::Packaging, format!("{} {role}: packing scripts, scenes and assets", platform.name()));
-            folders.push(package(project, &binaries, platform, &game_name, *server, *method, key, &runtime, job)?);
+            let (folder, report) = package(project, &binaries, platform, &game_name, *server, *method, key, &runtime, job)?;
+            let fresh = if report.fresh_layout { "; no layout cache, so the paks were laid out from scratch" } else { "" };
+            log.info(format!("{} {role} data: {report}{fresh}", platform.name()));
+            folders.push(folder);
         }
     }
     Ok(folders)
@@ -1183,6 +1321,10 @@ mod tests {
     use super::*;
     use shade_core::instance::{Instance, Variant, game};
     use shade_core::layout::{apply_source_paths, execute_moves, plan_script_layout, template_map};
+
+    fn bytes(source: &PackSource) -> Vec<u8> {
+        source.read().unwrap().into_owned()
+    }
 
     fn listing(root: &Path) -> Vec<String> {
         let mut entries = Vec::new();
@@ -1270,20 +1412,20 @@ mod tests {
         assert!(!client_files.iter().any(|file| file.starts_with("src/server/") || file.starts_with("scripts/secret/") || file == "src/notes.txt" || file == "server.shadeserver"), "{client_files:?}");
         for server in [false, true] {
             let packed = pack_files(&project, server).unwrap();
-            let settings: serde_json::Value = serde_json::from_slice(&packed[PROJECT_FILE]).unwrap();
+            let settings: serde_json::Value = serde_json::from_slice(&bytes(&packed[PROJECT_FILE])).unwrap();
             assert_eq!(settings["settings"]["show_splash"], serde_json::Value::Bool(false), "server: {server}");
             let classes: Vec<&String> = packed.keys().filter(|file| file.starts_with("classes/")).collect();
             assert_eq!(classes, ["classes/Crate.class", "classes/Crate/unit.luau", "classes/Grade.enum", "classes/Loot/Gem.class"], "server: {server}");
             let shipped: Vec<&String> = packed.keys().filter(|file| file.starts_with("extensions/")).collect();
             assert_eq!(shipped, ["extensions/radar/classes/Blip.class", "extensions/radar/classes/Blip/unit.luau", "extensions/radar/classes/Pinging.trait"], "server: {server}");
-            assert!(packed["classes/Crate/unit.luau"].starts_with(shade_core::scripting::BYTECODE_MAGIC));
+            assert!(bytes(&packed["classes/Crate/unit.luau"]).starts_with(shade_core::scripting::BYTECODE_MAGIC));
             let assets: Vec<&String> = packed.keys().filter(|file| file.starts_with("assets/extensions/")).collect();
             let side = if server { "assets/extensions/radar/server/table.json" } else { "assets/extensions/radar/client/hud.png" };
             let mut expected = vec!["assets/extensions/radar/icons/blip.png", "assets/extensions/radar/init.luau", side];
             expected.sort();
             assert_eq!(assets, expected, "server: {server}");
-            assert_eq!(packed["assets/extensions/radar/icons/blip.png"], b"project wins");
-            assert!(packed["assets/extensions/radar/init.luau"].starts_with(shade_core::scripting::BYTECODE_MAGIC));
+            assert_eq!(bytes(&packed["assets/extensions/radar/icons/blip.png"]), b"project wins");
+            assert!(bytes(&packed["assets/extensions/radar/init.luau"]).starts_with(shade_core::scripting::BYTECODE_MAGIC));
         }
         let server_files: Vec<String> = pack_files(&project, true).unwrap().into_keys().collect();
         for expected in ["src/server/Boot.script.luau", "scripts/secret/Key.script.luau", "src/shared/Util.luau", "server.shadeserver", "shared.shadeshared"] {
@@ -1300,7 +1442,9 @@ mod tests {
         std::fs::create_dir_all(root.join("native")).unwrap();
         std::fs::write(root.join("native/libradar.so"), "elf").unwrap();
         let runtime = [crate::runtime_files::RuntimeFile { source: root.join("native/libradar.so"), target: String::from("libradar.so") }];
-        let data = |folder: &str| vec![format!("{folder}/"), format!("{folder}/data.shadepak"), format!("{folder}/project.shade"), String::from("libradar.so")];
+        let data = |folder: &str| {
+            ["/", "/data.shadepak", "/paks/", "/paks/0001.shadepak", "/paks/0002.shadepak", "/project.shade"].map(|file| format!("{folder}{file}")).into_iter().chain([String::from("libradar.so")]).collect::<Vec<_>>()
+        };
         let host = ["host/", "host/ShadeHost.cs", "host/shade.h", "host/shade_host.mjs", "host/shade_host.py"].map(String::from);
         let cases = [
             (false, BuildMethod::Executable, [vec![String::from("Game")], data("game")].concat()),
@@ -1310,7 +1454,7 @@ mod tests {
         ];
         let job = CompileJob::new(String::from("Game"), root.join("Builds"));
         for (server, method, mut expected) in cases {
-            let folder = package(&project, &binaries, Platform::Linux, "Game", server, method, key, &runtime, &job).unwrap();
+            let (folder, _) = package(&project, &binaries, Platform::Linux, "Game", server, method, key, &runtime, &job).unwrap();
             expected.sort();
             assert_eq!(listing(&folder), expected, "server: {server}");
             assert!(!staging_folder(&folder).exists(), "the staging folder is moved into place");
@@ -1322,6 +1466,178 @@ mod tests {
         assert_eq!(cancelled, Err(String::from(CANCELLED)));
         assert_eq!(listing(&folder), before, "a cancelled compile leaves the previous build untouched");
         assert!(!staging_folder(&folder).exists(), "a cancelled compile leaves no half-written folder");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn noise(seed: u64, size: usize) -> Vec<u8> {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        (0..size)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state as u8
+            })
+            .collect()
+    }
+
+    fn game_data(folder: &Path) -> std::collections::BTreeMap<String, (Vec<u8>, u64)> {
+        let data = folder.join("game");
+        let mut files = std::collections::BTreeMap::new();
+        for name in listing(&data).into_iter().filter(|name| name == shade_core::pack::PACK_FILE || (name.starts_with("paks/") && !name.ends_with('/'))) {
+            let path = data.join(&name);
+            #[cfg(unix)]
+            let inode = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&path).unwrap());
+            #[cfg(not(unix))]
+            let inode = 0;
+            files.insert(name, (std::fs::read(&path).unwrap(), inode));
+        }
+        files
+    }
+
+    fn differing(before: &std::collections::BTreeMap<String, (Vec<u8>, u64)>, after: &std::collections::BTreeMap<String, (Vec<u8>, u64)>) -> Vec<String> {
+        let names: std::collections::BTreeSet<String> = before.keys().chain(after.keys()).filter(|name| before.get(*name).map(|file| &file.0) != after.get(*name).map(|file| &file.0)).cloned().collect();
+        names.into_iter().collect()
+    }
+
+    fn shared_inodes(before: &std::collections::BTreeMap<String, (Vec<u8>, u64)>, after: &std::collections::BTreeMap<String, (Vec<u8>, u64)>) -> Vec<String> {
+        before.iter().filter(|(name, file)| cfg!(unix) && after.get(*name).is_some_and(|other| other.1 == file.1)).map(|(name, _)| name.clone()).collect()
+    }
+
+    #[test]
+    fn meta_files_make_named_pak_groups_and_are_never_packed() {
+        let root = std::env::temp_dir().join(format!("shade-pak-groups-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut project = Project::create(root.join("Game"), "Game").unwrap();
+        project.set_settings(shade_core::project::ProjectSettings { show_splash: false, ..project.settings().clone() }).unwrap();
+        for (file, contents) in [
+            ("assets/dlc/forest/.meta", String::from(r#"{"name": "forest_dlc", "required": false}"#)),
+            ("assets/dlc/forest/forest.json", String::from("{}")),
+            ("assets/dlc/forest/trees/oak.png", String::from("oak")),
+            ("assets/levels/one/.meta", String::new()),
+            ("assets/levels/one/map.json", String::from("[]")),
+            ("assets/ui/icon.png", String::from("icon")),
+        ] {
+            let path = project.resolve(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        }
+        let extension = project.resolve("extensions/radar");
+        std::fs::create_dir_all(extension.join("src")).unwrap();
+        std::fs::write(extension.join("Cargo.toml"), "[package]\nname = \"radar\"\n").unwrap();
+        for (file, contents) in [("server/.meta", r#"{"name": "radar-server"}"#), ("server/table.json", "{}"), ("icons/.meta", r#"{"name": "radar-icons"}"#), ("icons/blip.png", "blip")] {
+            let path = extension.join("assets").join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        }
+        for server in [false, true] {
+            let files = pack_files(&project, server).unwrap();
+            assert!(files.keys().all(|key| !key.ends_with(shade_core::pack::META_FILE)), "{:?}", files.keys().collect::<Vec<_>>());
+            let groups = pak_groups(&project, server).unwrap();
+            let mut names: Vec<(String, bool)> = groups.groups().map(|group| (group.name.clone(), group.required)).collect();
+            names.sort();
+            let side = if server { "radar-server" } else { "radar-icons" };
+            let mut expected = vec![(String::from("assets-levels-one"), true), (String::from("forest_dlc"), false), (String::from("radar-icons"), true)];
+            if server {
+                expected.push((String::from(side), true));
+            }
+            assert_eq!(names, expected, "server: {server}");
+        }
+        let binaries = root.join("binaries");
+        std::fs::create_dir_all(&binaries).unwrap();
+        std::fs::write(binaries.join("game"), "game").unwrap();
+        let job = CompileJob::new(String::from("Game"), root.join("Builds"));
+        let (folder, report) = package(&project, &binaries, Platform::Linux, "Game", false, BuildMethod::Executable, shade_core::pack::random_key(), &[], &job).unwrap();
+        let paks: Vec<String> = listing(&folder.join("game").join("paks"));
+        assert_eq!(paks, ["0004.shadepak", "0005.shadepak", "assets-levels-one.shadepak", "forest_dlc.shadepak", "radar-icons.shadepak"]);
+        assert_eq!(report.paks, 5);
+
+        std::fs::write(project.resolve("assets/dlc/forest/.meta"), "{\n  \"name\": \"forest_dlc\",\n  \"requred\": false\n}").unwrap();
+        std::fs::create_dir_all(project.resolve("assets/more")).unwrap();
+        std::fs::write(project.resolve("assets/more/.meta"), r#"{"name": "Forest_DLC"}"#).unwrap();
+        let errors = pak_groups(&project, false).unwrap_err();
+        let places: Vec<(&str, u32)> = errors.iter().map(|error| (error.shown.as_str(), error.line)).collect();
+        assert_eq!(places, [("assets/dlc/forest/.meta", 3)]);
+        std::fs::write(project.resolve("assets/dlc/forest/.meta"), r#"{"name": "forest_dlc"}"#).unwrap();
+        let errors = pak_groups(&project, false).unwrap_err();
+        assert_eq!(errors.iter().map(ToString::to_string).collect::<Vec<_>>(), [
+            "assets/more/.meta:1: pak name \"Forest_DLC\" is already used by assets/dlc/forest/.meta; give one of the folders its own \"name\""
+        ]);
+        let log = OutputSink::compact();
+        let roles = [(false, BuildMethod::Executable), (true, BuildMethod::Executable)];
+        assert_eq!(check_pak_groups(&project, &roles, &log), Err(String::from("1 .meta file error(s); see the Output")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn repackaging_rewrites_only_the_paks_that_changed() {
+        let root = std::env::temp_dir().join(format!("shade-repack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut project = Project::create(root.join("Game"), "Game").unwrap();
+        project.set_settings(shade_core::project::ProjectSettings { show_splash: false, ..project.settings().clone() }).unwrap();
+        let scene = project.load_scene(project.start_scene(), None).unwrap();
+        add("Script", "Hello", &game::get_service(&scene, "Workspace").unwrap());
+        let moves = plan_script_layout(&[(scene.clone(), project.start_scene())]);
+        apply_source_paths(&moves);
+        assert!(execute_moves(&project, &moves, &template_map(&moves)).is_empty());
+        project.write_scene(project.start_scene(), &scene).unwrap();
+        std::fs::create_dir_all(project.resolve("assets/ui")).unwrap();
+        std::fs::create_dir_all(project.resolve("assets/textures")).unwrap();
+        for index in 0..40u64 {
+            std::fs::write(project.resolve(&format!("assets/ui/icon_{index:02}.png")), noise(index, 250 * 1024)).unwrap();
+        }
+        std::fs::write(project.resolve("assets/textures/rock.png"), noise(99, 1024 * 1024)).unwrap();
+
+        for server in [false, true] {
+            let first = pack_files(&project, server).unwrap();
+            let second = pack_files(&project, server).unwrap();
+            assert_eq!(first.keys().collect::<Vec<_>>(), second.keys().collect::<Vec<_>>());
+            for (path, source) in &first {
+                assert_eq!(bytes(source), bytes(&second[path]), "{path} compiles to the same bytes every time (server: {server})");
+            }
+        }
+
+        let binaries = root.join("binaries");
+        std::fs::create_dir_all(&binaries).unwrap();
+        for file in ["game", "game.exe"] {
+            std::fs::write(binaries.join(file), file).unwrap();
+        }
+        let key = shade_core::pack::random_key();
+        let job = CompileJob::new(String::from("Game"), root.join("Builds"));
+        let linux = |job: &CompileJob| package(&project, &binaries, Platform::Linux, "Game", false, BuildMethod::Executable, key, &[], job).unwrap();
+        let (folder, report) = linux(&job);
+        assert!(report.fresh_layout);
+        assert_eq!((report.paks, report.written, report.reused), (4, 4, 0));
+        assert!(layout_cache(&project, false).is_file());
+        let original = game_data(&folder);
+        let paks: Vec<String> = (1..=4).map(|id| format!("paks/{}", shade_core::pack::pak_file_name(id, None))).collect();
+        assert_eq!(original.keys().cloned().collect::<Vec<_>>(), [vec![String::from(shade_core::pack::PACK_FILE)], paks.clone()].concat());
+
+        let (folder, report) = linux(&job);
+        assert_eq!((report.written, report.reused, report.fresh_layout), (0, 4, false));
+        let unchanged = game_data(&folder);
+        assert!(differing(&original, &unchanged).is_empty(), "an unchanged project packs to identical bytes");
+        if cfg!(unix) {
+            assert_eq!(shared_inodes(&original, &unchanged), paks, "clean paks are hard-linked from the previous build");
+        }
+
+        std::fs::write(project.resolve("assets/ui/icon_05.png"), noise(1005, 250 * 1024)).unwrap();
+        let (folder, report) = linux(&job);
+        assert_eq!((report.written, report.reused), (1, 3));
+        let changed = game_data(&folder);
+        assert_eq!(differing(&unchanged, &changed), [shade_core::pack::PACK_FILE, "paks/0002.shadepak"]);
+        if cfg!(unix) {
+            assert_eq!(shared_inodes(&unchanged, &changed), ["paks/0001.shadepak", "paks/0003.shadepak", "paks/0004.shadepak"]);
+        }
+
+        let (windows, report) = package(&project, &binaries, Platform::Windows, "Game", false, BuildMethod::Executable, key, &[], &job).unwrap();
+        assert_eq!((report.written, report.reused), (0, 4), "the Windows build reuses the paks the Linux build just wrote");
+        let mirrored = game_data(&windows);
+        assert!(differing(&changed, &mirrored).is_empty());
+        assert!(windows.join("Game.exe").is_file());
+        if cfg!(unix) {
+            assert_eq!(shared_inodes(&changed, &mirrored), paks);
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

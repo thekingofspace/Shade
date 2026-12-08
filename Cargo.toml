@@ -14,6 +14,7 @@ shade_tween = { path = "crates/shade_tween" }
 shade_extensions = { path = "crates/shade_extensions" }
 shade_update = { path = "crates/shade_update" }
 shade_net = { path = "crates/shade_net" }
+shade_sar = { path = "crates/shade_sar" }
 
 bevy = { version = "0.20.1", features = ["jpeg", "webp", "bmp", "tga", "gif", "exr", "pbr_light_textures"] }
 bevy_egui = "0.43.1"
@@ -28,6 +29,7 @@ chacha20poly1305 = "0.11.0"
 getrandom = "0.4.3"
 hex = "0.4.3"
 lz4_flex = "0.14.2"
+blake3 = "1.8.8"
 avian3d = "0.8.0"
 image = { version = "0.25.2", default-features = false }
 crossbeam-channel = "0.5.17"

@@ -52,7 +52,7 @@ When a game starts, the shared tree is copied into both the client game and the 
 
 These hidden services exist on both the client and the server:
 
-- ConnectionService, NetworkingService, EnvironmentService, AssetService, RunService, MemoryService, DebrisService, HttpService, CollectionService, BuildService, SceneService, DataStoreService, MessagingService
+- ConnectionService, NetworkingService, EnvironmentService, AssetService, RunService, MemoryService, DebrisService, HttpService, CollectionService, BuildService, SceneService, DataStoreService, MessagingService, SarService
 
 These hidden services exist on the client:
 
@@ -85,6 +85,7 @@ See [Plugins](../plugins.md) and [Server](../server.md) for more on those sides.
 | [RunService](services/RunService.md) | Client and server | Frame events, display and window settings, system info. |
 | [MemoryService](services/MemoryService.md) | Client and server | Named tables that survive scene switches. |
 | [DebrisService](services/DebrisService.md) | Client and server | Timed and grouped cleanup of instances, bindings and threads. |
+| [SarService](services/SarService.md) | Client and server | Loads mods packed as SAR files and holds the mods loaded in the scene. |
 | [HttpService](services/HttpService.md) | Client and server | HTTP requests to web servers, JSON encoding and decoding. |
 | [CollectionService](services/CollectionService.md) | Client and server | Finds instances by tag and signals when tagged instances come and go. |
 | [BuildService](services/BuildService.md) | Server | Messages and requests to the program hosting a shared-library build. |

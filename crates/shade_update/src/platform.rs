@@ -43,6 +43,20 @@ impl Platform {
         }
     }
 
+    pub fn sar_asset(self) -> &'static str {
+        match self {
+            Self::Linux => "shade-sar-linux-x64",
+            Self::Windows => "shade-sar-windows-x64.exe",
+        }
+    }
+
+    pub fn sar_folder(self) -> &'static str {
+        match self {
+            Self::Linux => crate::layout::BIN,
+            Self::Windows => crate::layout::CLI,
+        }
+    }
+
     pub fn executable(self, name: &str) -> String {
         match self {
             Self::Linux => name.to_string(),

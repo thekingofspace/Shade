@@ -202,6 +202,7 @@ Every service in the tree is also reachable as a field named after its class, su
 | [PopupService](PopupService.md) | Game | Game (client) scripts only |
 | [RenderedStorage](RenderedStorage.md) | Game | Game (client) scripts only |
 | [RunService](RunService.md) | Shared | Game and server scripts |
+| [SarService](SarService.md) | Shared | Game and server scripts |
 | [SceneService](SceneService.md) | Shared | Game and server scripts |
 | [SelectionService](SelectionService.md) | Studio | Studio plugins only |
 | [ServerScriptService](ServerScriptService.md) | Server | Server scripts only |

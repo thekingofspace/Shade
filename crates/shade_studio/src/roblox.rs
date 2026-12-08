@@ -16,6 +16,7 @@ pub enum NoteKind {
     Replaced,
     Emptied,
     Skipped,
+    Warning,
 }
 
 impl NoteKind {
@@ -25,6 +26,7 @@ impl NoteKind {
             NoteKind::Replaced => "Converted",
             NoteKind::Emptied => "Missing assets",
             NoteKind::Skipped => "Not supported",
+            NoteKind::Warning => "Warnings",
         }
     }
 }

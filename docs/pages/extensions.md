@@ -12,7 +12,7 @@ All hooks are plain Rust functions and types in `shade_core`. The [engine rules]
 | --- | --- | --- |
 | `kind` | `HostKind` | `Studio`, `Player` (a compiled game or `shade_player`), `Server` (the headless server) or `Headless` (tests and tools). |
 | `platform` | `Platform` | `Windows`, `Linux` or `Other`. |
-| `packed` | `bool` | Whether the game data comes from a compiled, encrypted `data.shadepak`. |
+| `packed` | `bool` | Whether the game data comes from compiled, encrypted [game data](building.md#game-data) (`data.shadepak` and its paks). |
 | `project_root` | `Option<PathBuf>` | The project or game folder. |
 | `project_name` | `Option<String>` | The project name. |
 | `args` | `Vec<String>` | Command-line arguments, for example launch options a store passed to the game. |
@@ -472,7 +472,7 @@ Files in `extensions/<crate>/assets/` appear read-only in the asset file system 
 
 Studio lists them in the **Extension Assets** section of the Assets panel. They can't be renamed or deleted there, but they can be picked for asset properties like any other file.
 
-Compile packs them into `data.shadepak` with the project's assets. Files under the crate's `assets/client/` go only into the game, files under `assets/server/` only into the server, and everything else into both. The folder stays in the path, for example `extensions/radar/server/table.json`.
+Compile packs them into the [game data](building.md#game-data) with the project's assets. A `.meta` file in one of the crate's asset folders makes it a [pak group](building.md#pak-groups-and-dlc), like in the project's `assets/`. Files under the crate's `assets/client/` go only into the game, files under `assets/server/` only into the server, and everything else into both. The folder stays in the path, for example `extensions/radar/server/table.json`.
 
 Rust code reads them with `shade_core::extension::read_asset(crate, relative)`. It goes through the same reader as the engine, so it works in Studio and in compiled builds:
 

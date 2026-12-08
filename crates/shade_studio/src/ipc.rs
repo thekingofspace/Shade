@@ -50,6 +50,7 @@ pub const ACTIONS: &[(&str, &str)] = &[
     ("compile_cancel", "{} -> cancels the running compile: stops cargo and its child processes and keeps the previous build output"),
     ("import_model", "{ file } -> imports a .ssmf, .rbxm, .rbxmx, .rbxl or .rbxlx file in the background; output gets an \"Imported ...\" or \"Import failed\" line"),
     ("export_model", "{ paths, file } -> exports instances to .ssmf (with scripts and assets), .rbxm or .rbxmx in the background; output gets an \"Exported ...\" or \"Export failed\" line"),
+    ("export_sar", "{ path, file } -> exports a SarFolder as a .sar mod archive (scripts, assets and the files they reference) in the background; output gets an \"Exported ...\" or \"Export failed\" line"),
     ("open_window", "{ name, tab? } -> opens a Studio window (collision_groups, settings, support, packages)"),
     ("packages_list", "{ refresh? } -> packages in the index (Settings > Studio > Package index or SHADE_PACKAGES_INDEX) with installed version, local changes and compatibility"),
     ("packages_install", "{ name, version?, overwrite?, prompt? } -> downloads, verifies and installs a package into extensions/<name>, answering when done; prompt = true opens the Packages window's confirmation instead"),
@@ -753,6 +754,21 @@ pub fn handle(context: &mut StudioContext, actions: &mut Vec<Action>, action: &s
             let path = std::path::PathBuf::from(file);
             std::thread::spawn(move || {
                 let _ = sender.send(crate::state::StudioEvent::RobloxExported(crate::roblox_studio::export_file(&project, &instances, &path)));
+            });
+            Ok(json!({ "queued": file }))
+        }
+        "export_sar" => {
+            let file = args.get("file").and_then(Value::as_str).filter(|file| !file.trim().is_empty()).ok_or("export_sar needs a file")?;
+            let path = args.get("path").ok_or("missing \"path\"")?;
+            let folder = roots.resolve(path)?;
+            if folder.class_name() != "SarFolder" {
+                return Err(format!("{} is a {}, not a SarFolder", folder.full_name(), folder.class_name()));
+            }
+            let sender = context.state.emitter();
+            let project = context.state.project.clone();
+            let target = std::path::PathBuf::from(file);
+            std::thread::spawn(move || {
+                let _ = sender.send(crate::state::StudioEvent::RobloxExported(crate::sar_export::export_file(&project, &folder, &target)));
             });
             Ok(json!({ "queued": file }))
         }

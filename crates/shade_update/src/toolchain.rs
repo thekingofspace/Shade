@@ -300,6 +300,10 @@ pub fn spawn(command: &mut Command) -> std::io::Result<std::process::Child> {
 }
 
 pub fn probe(program: &Path, args: &[&str]) -> Option<String> {
+    probe_output(program, args).filter(|(success, _)| *success).map(|(_, text)| text)
+}
+
+pub fn probe_output(program: &Path, args: &[&str]) -> Option<(bool, String)> {
     let mut command = quiet_command(program);
     command.args(args).stdout(Stdio::piped()).stderr(Stdio::null());
     if let Some(path) = command_path(program) {
@@ -325,7 +329,7 @@ pub fn probe(program: &Path, args: &[&str]) -> Option<String> {
         }
     };
     let text = reader.join().ok()?;
-    status.success().then(|| text.trim().to_string())
+    Some((status.success(), text.trim().to_string()))
 }
 
 fn first_line(text: &str) -> String {

@@ -129,6 +129,8 @@ pub enum Icon {
     GradeEffect,
     BlurEffect,
     ShaderEffect,
+    SarFolder,
+    AssetReference,
 }
 
 struct Canvas<'a> {
@@ -264,6 +266,8 @@ pub fn tint(icon: Icon) -> Option<Color32> {
         Icon::EditableImage => Color32::from_rgb(160, 180, 205),
         Icon::SoundBlock => Color32::from_rgb(214, 150, 110),
         Icon::PostVolume => Color32::from_rgb(210, 140, 240),
+        Icon::SarFolder => Color32::from_rgb(150, 204, 112),
+        Icon::AssetReference => Color32::from_rgb(160, 180, 205),
         Icon::OutlineEffect | Icon::CelEffect | Icon::PosterizeEffect | Icon::PixelateEffect | Icon::GradeEffect | Icon::BlurEffect | Icon::ShaderEffect => {
             Color32::from_rgb(196, 150, 245)
         }
@@ -625,6 +629,20 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             c.disc(8.0, 8.0, 6.4, shade(color, 0.25));
             c.disc(8.0, 8.0, 4.6, shade(color, 0.5));
             c.disc(8.0, 8.0, 2.6, color);
+        }
+        Icon::SarFolder => {
+            c.fill(&[(1.5, 3.5), (6.0, 3.5), (7.5, 5.0), (14.5, 5.0), (14.5, 13.0), (1.5, 13.0)], shade(color, 0.8));
+            c.rect_fill(1.5, 6.5, 14.5, 13.0, 1.0, color);
+            let dark = Color32::from_rgb(36, 62, 24);
+            c.rect_fill(5.5, 8.6, 9.5, 12.2, 0.5, dark);
+            c.disc(7.5, 8.4, 1.25, dark);
+            c.disc(9.8, 10.4, 1.25, dark);
+        }
+        Icon::AssetReference => {
+            c.fill(&[(3.0, 1.5), (10.0, 1.5), (13.0, 4.5), (13.0, 14.5), (3.0, 14.5)], shade(color, 0.35));
+            c.closed(&[(3.0, 1.5), (10.0, 1.5), (13.0, 4.5), (13.0, 14.5), (3.0, 14.5)], 1.2);
+            c.circle(6.6, 10.2, 2.0, 1.2);
+            c.circle(9.4, 7.4, 2.0, 1.2);
         }
         Icon::ShaderEffect => {
             c.rect(1.5, 2.5, 14.5, 13.5, 1.5, 1.2);
@@ -1167,6 +1185,8 @@ fn known(class_name: &str) -> Option<Icon> {
         "ColorGradeEffect" => Icon::GradeEffect,
         "BlurEffect" => Icon::BlurEffect,
         "ShaderEffect" | "PostEffect" => Icon::ShaderEffect,
+        "SarFolder" | "SarService" => Icon::SarFolder,
+        "AssetReference" => Icon::AssetReference,
         "LightManager" => Icon::Sliders,
         "PointLight" | "Light" => Icon::PointLight,
         "SpotLight" => Icon::SpotLight,

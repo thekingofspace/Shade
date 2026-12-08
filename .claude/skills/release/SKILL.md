@@ -15,6 +15,7 @@ A release has five downloads:
 | `shade-installer-linux-x64` | the installer app on its own (no version in the name) |
 | `shade-installer-linux-x64.tar.gz` | the same Linux installer in a tarball, which keeps its executable bit (browser downloads lose it, and file managers then refuse to run the bare file) |
 | `shade-installer-windows-x64.exe` | the same for Windows |
+| `shade-sar-linux-x64` / `shade-sar-windows-x64.exe` | the standalone SAR mod builder (not in the archives) |
 
 Plus `SHA256SUMS`. No changelog is needed. The installer app, Studio's updater and the one-line installers in `install/` download these files by name from the latest release, so keep the names. The docs link to `https://github.com/thekingofspace/Shade/releases/latest/download/shade-installer-<platform>`, which only works while the installer names stay version-free.
 
@@ -28,8 +29,9 @@ Shade 0.2.0 and later update themselves: Studio (Help > Check for Updates, and a
   - `shade-<version>-linux-x64.tar.gz`: the programs at the archive root (no top folder), with their executable bits.
   - `shade-<version>-windows-x64.zip`: the `.exe` programs at the zip root.
   - Both archives must contain `shade_studio` / `shade_studio.exe`; an archive without it is rejected.
-  - `luau-lsp-shade-<version>.vsix`, `shade-installer-linux-x64`, `shade-installer-linux-x64.tar.gz`, `shade-installer-windows-x64.exe`.
+  - `luau-lsp-shade-<version>.vsix`, `shade-installer-linux-x64`, `shade-installer-linux-x64.tar.gz`, `shade-installer-windows-x64.exe`, `shade-sar-linux-x64`, `shade-sar-windows-x64.exe`.
   - `SHA256SUMS`: `sha256sum` output (`<hex>  <file name>`, one line per asset) covering every other asset. The updater refuses an archive whose SHA-256 doesn't match its line (it also cross-checks GitHub's own asset digest).
+- **shade-sar assets are part of the updater contract.** `shade-sar-linux-x64` and `shade-sar-windows-x64.exe` are plain executables at the release root (not inside the archives, no version in the name), each with a line in `SHA256SUMS`. The installer app, its CLI (`--install-sar`, `--update sar`), Studio's updater (every engine update also updates an installed shade-sar) and `install/install.sh` / `install/install.ps1` download them by exactly these names. They verify each one against `SHA256SUMS` and GitHub's digest like the archives; a mismatch, or a `SHA256SUMS` without a shade-sar line while the asset exists, makes the whole update fail and keep the old files. Never rename them. A release without them still installs and updates the engine (the installed shade-sar is kept, with a warning), so leaving them out is safe, but every release after 0.2.5 should ship them. Installing shade-sar on its own uses the release of the installed Studio (`releases/tags/v<version>`), so keep old releases' shade-sar assets in place.
 - **Source at the tag.** Installs and updates put the engine source next to the programs (`source/`, used to compile games): a shallow git fetch of `refs/tags/v<version>` from `https://github.com/thekingofspace/Shade.git`, or the tag archive `https://github.com/thekingofspace/Shade/archive/refs/tags/v<version>.tar.gz` without git. Never delete or move a released tag.
 - **Changing the format** (asset names, archive layout, checksum file, repository): change `crates/shade_update` to accept both the old and the new format, ship that in a release, and only switch the format in a later release. Installed copies can't follow a change they don't know about.
 
@@ -91,8 +93,13 @@ build is slow, so expect a long wait.
 - Installer: `release/<version>/shade-installer-linux-x64` opens its window and
   shows the latest published release. `shade-installer-linux-x64 --check` prints it.
   To try an install without touching your real one, pass `--dir` with a scratch
-  folder and set `SHADE_DESKTOP_DIR`, `SHADE_MENU_DIR`, `SHADE_ICONS_DIR` and
-  `SHADE_COMMAND_DIR` to scratch folders too.
+  folder and set `SHADE_DESKTOP_DIR`, `SHADE_MENU_DIR`, `SHADE_ICONS_DIR`,
+  `SHADE_COMMAND_DIR` and `SHADE_INSTALLER_CONFIG` to scratch folders and
+  `SHADE_PATH_FILE` to a scratch file too (the last keeps Windows' user PATH
+  untouched).
+- shade-sar: `release/<version>/shade-sar-linux-x64 --help` runs, and
+  `shade-installer-linux-x64 --install --components sar --dir <scratch>` (with the
+  scratch variables above) installs it once the release is published.
 - Extension: `code --install-extension release/<version>/luau-lsp-shade-<version>.vsix`,
   open a Shade project, check hover and autocomplete on `game:GetService`.
 
@@ -116,6 +123,8 @@ gh release create "v$VERSION" \
   "release/$VERSION/shade-installer-linux-x64" \
   "release/$VERSION/shade-installer-linux-x64.tar.gz" \
   "release/$VERSION/shade-installer-windows-x64.exe" \
+  "release/$VERSION/shade-sar-linux-x64" \
+  "release/$VERSION/shade-sar-windows-x64.exe" \
   "release/$VERSION/SHA256SUMS"
 ```
 
@@ -128,10 +137,10 @@ Add `--draft` to look it over on GitHub before it goes public, then
 gh release view "v$VERSION"
 ```
 
-All seven files are attached and the sizes look right (the Windows zip and the
+All nine files are attached and the sizes look right (the Windows zip and the
 Linux archive are each tens of megabytes, the installers a few megabytes). Then
 check that the updater sees it: `shade-installer-linux-x64 --check` prints the
-new version as the latest release.
+new version as the latest release, "with shade-sar".
 
 ## 8. Announce it
 

@@ -1361,6 +1361,7 @@ pub fn all_classes() -> Vec<&'static ClassDescriptor> {
         .chain(super::overlap::OVERLAP_CLASSES.iter())
         .chain(super::trail::TRAIL_CLASSES.iter())
         .chain(super::post_volume::POST_VOLUME_CLASSES.iter())
+        .chain(super::sar::SAR_CLASSES.iter())
         .copied()
         .collect()
 }

@@ -48,7 +48,15 @@ When `gcc` isn't on `PATH`, Studio adds `C:\msys64\mingw64\bin` (or `C:\mingw64\
 
 ## Install
 
-The Shade installer downloads the latest release from [GitHub](https://github.com/thekingofspace/Shade/releases), checks it, installs Shade Studio, the player, the server and the engine source at the same version (Studio compiles games from it), and adds shortcuts.
+The Shade installer downloads the latest release from [GitHub](https://github.com/thekingofspace/Shade/releases), checks it and installs the parts you pick:
+
+| Component | What it is |
+| --- | --- |
+| **Shade Studio** | Studio, the player, the server and the engine source at the same version (Studio compiles games from it), plus shortcuts. |
+| **shade-sar** | The `shade-sar` command, which builds `.sar` mod archives from a folder without Studio. See [shade-sar](#shade-sar). |
+| **Rust** | rustup and cargo, which Studio needs to compile games. See [Rust](#rust). |
+
+Pick any combination: a modder can install only shade-sar, with no Studio and no engine source.
 
 ### With the installer
 
@@ -75,13 +83,16 @@ The installer window shows:
 - **Latest release**: the newest version on GitHub, with its release notes.
 - **Install folder**: where Shade goes. Type a path or press **Browse…**. **Default** goes back to `~/.local/share/shade` (Linux) or `%LOCALAPPDATA%\Shade` (Windows). Below the field the installer says what is in the folder:
   - a new or empty folder is fine;
-  - a folder with Shade in it shows the installed version, and the button becomes **Update to …** or **Reinstall …**;
+  - a folder with Shade in it lists what is installed there and switches the window to [managing that install](#managing-an-install);
   - a folder with other files in it needs **Install into this folder anyway** ticked first, or **Use a Shade subfolder**;
-  - a folder that already has a `bin` or `source` folder of its own, a file, or a folder you can't write to is refused.
-- **Shortcuts**: **Desktop**, **App menu** (Linux) or **Start menu** (Windows), and on Linux the `shade-studio` terminal command.
-- **Rust**: whether a working `cargo` was found (on `PATH` or in `~/.cargo/bin`). **Install Rust (rustup + cargo)** is ticked when it wasn't, and greyed out when Rust is already set up. Below it, **Also needed to compile games** lists the C compiler and system libraries (Linux) or MinGW-w64 (Windows), and on Linux the optional pieces for Windows builds, each with the command that installs it and a **Copy** button. See [Requirements](#requirements).
+  - a folder that already has a `bin`, `cli` or `source` folder of its own, a file, or a folder you can't write to is refused.
+- **Components**, each with a checkbox and a short description:
+  - **Shade Studio**, ticked at first.
+  - **Also install shade-sar (mod builder for the command line)**, not ticked at first. It is greyed out while the latest release has no shade-sar download.
+  - **Install Rust (rustup + cargo)**: ticked when Shade Studio is ticked and no working `cargo` was found (on `PATH` or in `~/.cargo/bin`), greyed out when Rust is already set up. Below it, **Also needed to compile games** lists the C compiler and system libraries (Linux) or MinGW-w64 (Windows), and on Linux the optional pieces for Windows builds, each with the command that installs it and a **Copy** button. See [Requirements](#requirements).
+- **Shortcuts** (with Shade Studio ticked): **Desktop**, **App menu** (Linux) or **Start menu** (Windows), and on Linux the `shade-studio` terminal command.
 
-**Install** downloads the archive for your system, checks its SHA-256 against the release's `SHA256SUMS`, puts the programs in `<folder>/bin` and the engine source in `<folder>/source` (with git when it is installed, otherwise the release's source archive), adds the shortcuts and records the version. A progress bar shows each step, and **Details** lists them. **Launch Studio** opens Studio when it's done.
+**Install** applies the selection. For Shade Studio it downloads the archive for your system, checks its SHA-256 against the release's `SHA256SUMS`, puts the programs in `<folder>/bin` and the engine source in `<folder>/source` (with git when it is installed, otherwise the release's source archive), adds the shortcuts and records the version. For shade-sar it downloads `shade-sar-linux-x64` or `shade-sar-windows-x64.exe`, checks it the same way and puts it on the command line. A progress bar shows each step, and **Details** lists them. With nothing ticked the button says **Nothing selected**.
 
 With **Install Rust** ticked, Install then sets up Rust:
 
@@ -89,11 +100,29 @@ With **Install Rust** ticked, Install then sets up Rust:
 - With rustup but no working toolchain, it runs `rustup toolchain install stable --profile minimal` and `rustup default stable` (`stable-x86_64-pc-windows-gnu` on Windows).
 - With Rust but without the target Shade builds for (the MSVC toolchain on Windows), it runs `rustup target add x86_64-pc-windows-gnu`.
 
-rustup's output appears in **Details**. **Cancel**, or a failure, removes what the unfinished Rust install added (with `rustup self uninstall` for a fresh install) and keeps everything that was there before. When Shade is already in the folder, **Install Rust only** does just this step.
+rustup's output appears in **Details**. **Cancel**, or a failure, removes what the unfinished Rust install added (with `rustup self uninstall` for a fresh install) and keeps everything that was there before. When the installer made a fresh Rust install (no `~/.cargo` or `~/.rustup` before), it notes that in `rust.json` in its settings folder, so that Rust, and only that one, can be removed again with Shade.
 
-If Shade is already installed somewhere else and you choose another folder, the installer asks whether to **move** it (install into the new folder, then remove the old one, keeping the engine's build cache) or **keep** it and install a second copy. Either way the shortcuts point to the new folder, and the installer remembers it for next time.
+If Shade Studio is already installed somewhere else and you install it into another folder, the installer asks whether to **move** it (install into the new folder, then remove the old one, keeping the engine's build cache and taking shade-sar along) or **keep** it and install a second copy. Either way the shortcuts point to the new folder, and the installer remembers it for next time.
 
 When a newer installer than the one you are running is out, the window says so and links to it.
+
+### Managing an install
+
+When the chosen folder already holds Shade, the window lists each component with its state and buttons:
+
+| Component | Shows | Buttons |
+| --- | --- | --- |
+| Shade Studio | The installed version, and the newer one when there is one. | **Update to …** or **Reinstall**, **Remove…**, or **Install** when it isn't installed. |
+| shade-sar | The installed version, and the newer one when there is one. | **Update to …** or **Reinstall**, **Remove…**, or **Install** when it isn't installed. |
+| Rust | The cargo version, whether Shade installed it, and whether `rustup check` reports an update. | **Install** when Rust isn't set up, **Update** or **Check for updates** (`rustup update` for the stable toolchain) when rustup manages it, **Remove…** only when Shade installed it. |
+
+Below the list:
+
+- **Update all** updates every installed component that has an update: Shade Studio (which brings shade-sar along), shade-sar on its own, and the Rust that Shade installed. A Rust you installed yourself is never updated by **Update all**; use its own **Update** button.
+- **Launch Studio** opens Studio.
+- **Uninstall everything…** removes Shade Studio, the engine source, shade-sar, the shortcuts and the `shade-studio` and `shade-sar` commands. When Shade installed Rust, a checkbox (ticked) also removes that Rust with `rustup self uninstall`. A Rust that was there before Shade is never removed.
+
+Every removal asks first. Removing Shade Studio keeps shade-sar working and the other way round; removing the last component removes the install folder too. Progress and errors appear in the window, with the steps under **Details**. The **Shortcuts** row stays visible while Shade Studio is installed, and **Apply** updates the shortcuts after you change the checkboxes.
 
 ### With a script
 
@@ -111,44 +140,78 @@ On Windows, in PowerShell:
 irm https://raw.githubusercontent.com/thekingofspace/Shade/master/install/install.ps1 | iex
 ```
 
-On Linux, Shade Studio appears in the app menu and on the desktop, and the `shade-studio` command opens it from a terminal. On Windows, it appears in the Start menu and on the desktop. To pin it to the dock, taskbar or Start, right-click it there and choose pin.
+The scripts ask about each component that isn't installed yet:
 
-When Rust isn't set up, the scripts ask whether to install it with rustup (checking `rustup-init`'s SHA-256 first). With no terminal to ask in, they install it. Set `SHADE_INSTALL_RUST` to `1` or `0` to decide in advance:
+1. **Install Shade Studio?** (default yes)
+2. **Also install shade-sar?** (default no)
+3. **Install Rust?**, only when no working Rust was found (default yes when Shade Studio was picked, else no).
+
+Components that are already installed are updated without asking. With no terminal to ask in, they install Shade Studio, leave shade-sar out, and install Rust only when it is missing and Shade Studio is picked. Answer in advance with `SHADE_INSTALL_STUDIO`, `SHADE_INSTALL_SAR` and `SHADE_INSTALL_RUST`, each `1` (install or update it) or `0` (leave it out). Leaving out an installed component keeps it as it is; the scripts never remove anything. With everything left out they say so and change nothing.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/thekingofspace/Shade/master/install/install.sh | SHADE_INSTALL_RUST=0 sh
+curl -fsSL https://raw.githubusercontent.com/thekingofspace/Shade/master/install/install.sh | SHADE_INSTALL_SAR=1 SHADE_INSTALL_RUST=0 sh
 ```
 
 ```powershell
-$env:SHADE_INSTALL_RUST = '1'; irm https://raw.githubusercontent.com/thekingofspace/Shade/master/install/install.ps1 | iex
+$env:SHADE_INSTALL_SAR = '1'; irm https://raw.githubusercontent.com/thekingofspace/Shade/master/install/install.ps1 | iex
 ```
 
-At the end they print the command for a missing C compiler and libraries (Linux) or the MinGW-w64 steps (Windows). If Rust can't be installed, the script still installs Shade and says so (`install.sh` then exits with status 1). When `rustup-init` fails on a machine that had no `~/.cargo` and `~/.rustup`, the script removes what it added with `rustup self uninstall`.
+For shade-sar alone (for example on a machine that only builds mods):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/thekingofspace/Shade/master/install/install.sh | SHADE_INSTALL_STUDIO=0 SHADE_INSTALL_SAR=1 sh
+```
+
+On Linux, Shade Studio appears in the app menu and on the desktop, and the `shade-studio` command opens it from a terminal. On Windows, it appears in the Start menu and on the desktop. To pin it to the dock, taskbar or Start, right-click it there and choose pin.
+
+The scripts check shade-sar against the release's `SHA256SUMS` (and on Windows also against GitHub's own digest) before installing it, and record it in `install.json` so the installer and Studio keep updating it. At the end they print the command for a missing C compiler and libraries (Linux) or the MinGW-w64 steps (Windows). If Rust or shade-sar can't be installed, the script still installs the rest and says so (`install.sh` then exits with status 1). When `rustup-init` fails on a machine that had no `~/.cargo` and `~/.rustup`, the script removes what it added with `rustup self uninstall`.
 
 ### Installer command line
 
-`shade_installer` (the installer, also copied into `<folder>/bin`) runs without a window when given one of `--install`, `--update`, `--uninstall` or `--check`:
+`shade_installer` (the installer, also copied into `<folder>/bin` with Shade Studio) runs without a window when given an action:
 
 | Option | What it does |
 | --- | --- |
-| `--dir <folder>` | The install folder. Default: the folder the installer last installed to, else the default folder. Without a mode, opens the window with this folder filled in. |
-| `--install` | Installs the latest release into the folder, or updates it. |
-| `--update` | Updates an existing install when a newer release exists. Shortcuts are left as they are. |
-| `--uninstall` | Removes the install and its shortcuts. |
-| `--check` | Prints the latest release, the version installed in the folder, and which [requirements](#requirements) for compiling games are found or missing. |
-| `--install-rust` | Also sets up Rust as described above. `--install` does this by default when no working cargo is found; with `--update` it runs even when Shade is already up to date. Without a mode, opens the window with the option ticked. |
-| `--no-install-rust` | Never sets up Rust. |
+| `--dir <folder>` | The install folder. Default: the folder the installer last installed to, else the default folder. Without an action, opens the window with this folder filled in. |
+| `--install` | Installs the chosen components into the folder; components that are installed are updated. Default components: `studio`, plus `rust` when no working cargo is found. |
+| `--components <list>` | The components for `--install`, comma-separated: `studio`, `sar`, `rust`. For example `--components sar` installs only shade-sar, and `--components studio,sar,rust` all three. |
+| `--with-sar`, `--no-sar` | Add or leave out shade-sar. `--no-sar` never removes an installed shade-sar; it keeps being updated with Shade Studio. |
+| `--install-rust`, `--no-install-rust` | Add or leave out Rust, as described above. With `--update`, `--install-rust` sets Rust up even when Shade is already up to date. Without an action, opens the window with the option ticked. |
+| `--update [<component>\|all]` | Updates what is installed: every component when none is named (or with `all`), else only `studio`, `sar` or `rust`. Shortcuts are left as they are. `all` updates Rust only when Shade installed it and rustup reports an update. |
+| `--remove <component>` | Removes `studio`, `sar` or `rust`. Removing Shade Studio keeps shade-sar, and the other way round; removing the last one removes the folder. Rust is removed only when Shade installed it. |
+| `--install-sar` | Adds shade-sar to an install, from the release of the installed Shade Studio (falling back to the latest release, with a note, when that one has no shade-sar). Same as `--install --components sar`. |
+| `--uninstall-sar` | Same as `--remove sar`. |
+| `--uninstall` | Removes everything Shade installed in the folder: Shade Studio, the engine source, shade-sar, the shortcuts and commands, and the Rust that Shade installed. |
+| `--keep-rust` | With `--uninstall`, keeps the Rust that Shade installed. |
+| `--check` | Prints the latest release (and whether it has shade-sar), each component's state in the folder, and which [requirements](#requirements) for compiling games are found or missing. |
 | `--no-desktop`, `--no-menu`, `--no-command` | Skip the desktop shortcut, the app or Start menu shortcut, or the `shade-studio` command. |
 | `--keep-old` | When installing into a new folder, keep the previous install instead of moving it. |
 | `--force` | Reinstall even when the installed version is current. |
 | `--yes` | Install into a folder that has other files in it. |
 | `--launch` | Open Shade Studio afterwards. |
 
+### shade-sar
+
+`shade-sar` builds `.sar` mod archives from a folder without Studio or the engine source. Releases after 0.2.5 have it as two plain downloads next to the archives, `shade-sar-linux-x64` and `shade-sar-windows-x64.exe`, listed in `SHA256SUMS`. 0.2.5 and older releases don't have it.
+
+Install it with the window's **Also install shade-sar** checkbox or **Install** button, `shade_installer --install-sar` (or `--install --components sar` for shade-sar alone), or the scripts with `SHADE_INSTALL_SAR=1`. Where it goes:
+
+| | Linux | Windows |
+| --- | --- | --- |
+| Program | `<folder>/bin/shade-sar` | `<folder>\cli\shade-sar.exe` |
+| Command | A `shade-sar` link in `~/.local/bin` (`SHADE_COMMAND_DIR`), like `shade-studio`. If that folder isn't on your `PATH`, the installer says so. | `<folder>\cli` is added to your user `PATH` (`HKCU\Environment\Path`, kept as `REG_EXPAND_SZ`, never shortened, never added twice), and running programs are told about the change. |
+
+Open a new terminal afterwards: terminals that were already open keep their old `PATH`.
+
+Updates: with Shade Studio installed, shade-sar follows it. Every Shade Studio install or update (from the installer, the scripts or [Studio](studio.md#updates)) also downloads the shade-sar of the same release and checks it like the archive; a damaged download stops the whole update and keeps the old files. When a release has no shade-sar download, the installed shade-sar is kept and the update says so; the Shade Studio update still goes ahead. A shade-sar installed on its own updates from the latest release that has it (`shade_installer --update sar`, or **Update** in the window).
+
+Remove it with **Remove…** in the window, `shade_installer --remove sar` (or `--uninstall-sar`), or the **Remove** button in Studio's Updates window. Removing it takes away the program, the `shade-sar` link (Linux) or the `PATH` entry (Windows). Uninstalling Shade removes it too.
+
 ### Update
 
-- **In Studio**: an installed Studio checks GitHub on startup and tells you when a newer Shade is out. Nothing is downloaded until you choose **Update**; then Studio installs it in the background and asks you to restart. **Help > Check for Updates…** checks right away. See [Updates](studio.md#updates).
-- **With the installer**: run it and press **Update to …**, or run `shade_installer --update`.
-- **With a script**: run the same command again.
+- **In Studio**: an installed Studio checks GitHub on startup and tells you when a newer Shade is out. Nothing is downloaded until you choose **Update**; then Studio installs it in the background (shade-sar too, when it is installed) and asks you to restart. **Help > Check for Updates…** checks right away. See [Updates](studio.md#updates).
+- **With the installer**: run it; the window opens on the install and shows what can be updated. Press **Update all**, or a component's own **Update** button, or run `shade_installer --update` (`--update studio`, `--update sar` or `--update rust` for one component).
+- **With a script**: run the same command again. It updates the installed components.
 
 Updates replace the programs and the engine source and keep your projects and settings. Studio can stay open while the installer updates it; restart it to load the new version.
 
@@ -158,21 +221,25 @@ Updates replace the programs and the engine source and keep your projects and se
 | --- | --- | --- |
 | Install folder (default) | `~/.local/share/shade` | `%LOCALAPPDATA%\Shade` |
 | Programs | `<folder>/bin` | `<folder>\bin` |
+| shade-sar | `<folder>/bin/shade-sar`, linked as `~/.local/bin/shade-sar` | `<folder>\cli\shade-sar.exe`, with `<folder>\cli` on the user `PATH` |
 | Engine source | `<folder>/source` | `<folder>\source` |
-| Installed version | `<folder>/version`, `<folder>/install.json` | the same |
+| Installed components | `<folder>/install.json` (Shade Studio and shade-sar with their versions) and `<folder>/version` (Shade Studio's version) | the same |
 | Shortcuts | `~/.local/share/applications/shade-studio.desktop`, the desktop, `~/.local/bin/shade-studio` | Start menu, the desktop (`Shade Studio.lnk`) |
 | The folder the installer remembers | `~/.config/shade-installer/install.json` | `%APPDATA%\ShadeInstaller\install.json` |
+| A Rust that Shade installed | `~/.config/shade-installer/rust.json` | `%APPDATA%\ShadeInstaller\rust.json` |
+
+An `install.json` from before shade-sar existed (no `studio` or `sar` fields) means Shade Studio alone.
 
 Downloads are unpacked in `<folder>/.staging` and replaced files wait in `<folder>/.trash`; both are removed when the install or update finishes (on Windows, files of a program that is still running are removed the next time Studio or the installer starts).
 
 ### Uninstall
 
-Run the installer, pick the install folder and press **Uninstall…**, or run `shade_installer --uninstall --dir <folder>`. It removes the programs, the engine source and the shortcuts that point to that folder.
+Run the installer, pick the install folder and press **Uninstall everything…** (or **Remove…** next to one component), or run `shade_installer --uninstall --dir <folder>` (`--remove studio`, `--remove sar` or `--remove rust` for one). It removes the programs, the engine source, shade-sar, and the shortcuts and commands that point to that folder, and the Rust that Shade installed unless you untick it or pass `--keep-rust`.
 
 Without the installer, on Linux:
 
 ```bash
-rm -rf ~/.local/share/shade ~/.local/bin/shade-studio ~/.local/share/applications/shade-studio.desktop ~/.local/share/icons/hicolor/256x256/apps/shade-studio.png "$(xdg-user-dir DESKTOP 2>/dev/null || echo ~/Desktop)/shade-studio.desktop"
+rm -rf ~/.local/share/shade ~/.local/bin/shade-studio ~/.local/bin/shade-sar ~/.local/share/applications/shade-studio.desktop ~/.local/share/icons/hicolor/256x256/apps/shade-studio.png "$(xdg-user-dir DESKTOP 2>/dev/null || echo ~/Desktop)/shade-studio.desktop"
 ```
 
 On Windows:
@@ -181,7 +248,9 @@ On Windows:
 Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Shade", "$([Environment]::GetFolderPath('Desktop'))\Shade Studio.lnk", "$([Environment]::GetFolderPath('Programs'))\Shade Studio.lnk"
 ```
 
-Projects and Studio's settings are not removed, and neither is Rust. To remove Rust, run `rustup self uninstall`.
+then remove `%LOCALAPPDATA%\Shade\cli` from your user `PATH` (**Settings > System > About > Advanced system settings > Environment Variables**).
+
+Projects and Studio's settings are not removed. A Rust you installed yourself is never removed; to remove it, run `rustup self uninstall`.
 
 ### Testing the installer and updates
 
@@ -189,12 +258,14 @@ Every location can be overridden with an environment variable, so installs and u
 
 | Variable | Overrides |
 | --- | --- |
-| `SHADE_INSTALL_DIR` | The default install folder. |
-| `SHADE_INSTALLER_CONFIG` | The folder of the installer's own `install.json`. |
-| `SHADE_DESKTOP_DIR`, `SHADE_MENU_DIR` | Where desktop and app/Start menu shortcuts go. A desktop folder set this way is created if missing. |
-| `SHADE_ICONS_DIR`, `SHADE_COMMAND_DIR` | Linux: the icon folder and the folder of the `shade-studio` link. |
-| `SHADE_UPDATE_API`, `SHADE_UPDATE_WEB`, `SHADE_UPDATE_REPO` | The GitHub API base (`https://api.github.com`), the web base used for the source (`https://github.com`) and the repository (`thekingofspace/Shade`). Point them at a local server that serves `repos/<repo>/releases/latest` to test a fake release. |
-| `SHADE_UPDATE_NO_GIT` | Fetch the engine source as an archive even when git is installed. |
+| `SHADE_INSTALL_DIR` | The default install folder. The install scripts read it too. |
+| `SHADE_INSTALLER_CONFIG` | The folder of the installer's own `install.json` and `rust.json`. The install scripts read it too. |
+| `SHADE_DESKTOP_DIR`, `SHADE_MENU_DIR` | Where desktop and app/Start menu shortcuts go. A desktop folder set this way is created if missing. The install scripts read them too. |
+| `SHADE_ICONS_DIR`, `SHADE_COMMAND_DIR` | Linux: the icon folder and the folder of the `shade-studio` and `shade-sar` links. The install script reads them too. |
+| `SHADE_PATH_FILE` | A text file used instead of the user `PATH` in the registry: shade-sar's folder is added to and removed from it, and the registry is left alone. `install.ps1` reads it too. |
+| `SHADE_INSTALL_STUDIO`, `SHADE_INSTALL_SAR`, `SHADE_INSTALL_RUST` | The scripts' answers: `1` or `0`. |
+| `SHADE_UPDATE_API`, `SHADE_UPDATE_WEB`, `SHADE_UPDATE_REPO` | The GitHub API base (`https://api.github.com`), the web base used for the source (`https://github.com`) and the repository (`thekingofspace/Shade`). Point them at a local server that serves `repos/<repo>/releases/latest` (and `repos/<repo>/releases/tags/<tag>`) to test a fake release. The install scripts read them too. |
+| `SHADE_UPDATE_NO_GIT` | Fetch the engine source as an archive even when git is installed. The install scripts read it too. |
 | `SHADE_RUSTUP_DIST` | The base URL `rustup-init` is downloaded from (`https://static.rust-lang.org/rustup/dist`), followed by `/<host triple>/rustup-init[.exe]` and `.sha256`. The installer refuses anything but HTTPS, except for `localhost` and `127.0.0.1`. The install scripts read it too. |
 | `CARGO_HOME`, `RUSTUP_HOME` | Where Rust is found and installed, as with rustup itself. |
 

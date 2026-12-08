@@ -318,6 +318,10 @@ fn row(ui: &mut egui::Ui, state: &StudioState, instance: &Instance, actions: &mu
                 actions.push(Action::ExportModel(instance.clone()));
                 ui.close();
             }
+            if instance.class_name() == "SarFolder" && ui.button("Export as SAR…").clicked() {
+                actions.push(Action::ExportSar(instance.clone()));
+                ui.close();
+            }
         }
         if instance.is_a("BaseScript") && ui.button("Open Source File").clicked() {
             actions.push(Action::OpenScript(instance.clone()));

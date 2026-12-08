@@ -18,6 +18,8 @@ cargo build --release -j "$JOBS" "${PACKAGES[@]}"
 cargo build --release -j "$JOBS" --target "$WINDOWS_TARGET" "${PACKAGES[@]}"
 cargo build --release -j "$JOBS" -p shade_installer
 cargo build --release -j "$JOBS" --target "$WINDOWS_TARGET" -p shade_installer
+cargo build --release -j "$JOBS" -p shade_sar
+cargo build --release -j "$JOBS" --target "$WINDOWS_TARGET" -p shade_sar
 
 for binary in "${BINARIES[@]}"; do
     cp "target/release/$binary" "$OUT/linux/"
@@ -25,6 +27,8 @@ for binary in "${BINARIES[@]}"; do
 done
 cp "target/release/shade_installer" "$OUT/shade-installer-linux-x64"
 cp "target/$WINDOWS_TARGET/release/shade_installer.exe" "$OUT/shade-installer-windows-x64.exe"
+cp "target/release/shade-sar" "$OUT/shade-sar-linux-x64"
+cp "target/$WINDOWS_TARGET/release/shade-sar.exe" "$OUT/shade-sar-windows-x64.exe"
 
 cmake -S lsp-shade -B lsp-shade/build-release -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build lsp-shade/build-release --target Luau.LanguageServer.CLI -j "$JOBS"
@@ -47,6 +51,6 @@ cp lsp-shade/build-windows/luau-lsp.exe "$EXTENSION/bin/server.exe"
 tar -czf "$OUT/shade-$VERSION-linux-x64.tar.gz" -C "$OUT/linux" .
 tar --owner=0 --group=0 --numeric-owner -czf "$OUT/shade-installer-linux-x64.tar.gz" -C "$OUT" shade-installer-linux-x64
 (cd "$OUT/windows" && zip -q -r "$OUT/shade-$VERSION-windows-x64.zip" .)
-(cd "$OUT" && sha256sum "shade-$VERSION-linux-x64.tar.gz" "shade-$VERSION-windows-x64.zip" "luau-lsp-shade-$VERSION.vsix" shade-installer-linux-x64 shade-installer-windows-x64.exe shade-installer-linux-x64.tar.gz > SHA256SUMS)
+(cd "$OUT" && sha256sum "shade-$VERSION-linux-x64.tar.gz" "shade-$VERSION-windows-x64.zip" "luau-lsp-shade-$VERSION.vsix" shade-installer-linux-x64 shade-installer-windows-x64.exe shade-installer-linux-x64.tar.gz shade-sar-linux-x64 shade-sar-windows-x64.exe > SHA256SUMS)
 
 echo "$OUT"

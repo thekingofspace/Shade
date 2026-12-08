@@ -99,6 +99,9 @@ impl Vfs {
 
     pub fn find(&self, name: &str) -> Option<VfsEntry> {
         let normalized = name.replace('\\', "/");
+        if normalized.starts_with(crate::sar::MOUNT_DIR) {
+            return crate::sar::vfs_entry(&normalized);
+        }
         let entries = self.entries();
         let found = entries
             .iter()

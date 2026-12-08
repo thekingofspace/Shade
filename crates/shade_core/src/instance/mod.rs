@@ -16,6 +16,7 @@ pub mod physics_object;
 pub mod editable;
 pub mod parts;
 pub mod plugin;
+pub mod sar;
 pub mod sound;
 pub mod collection;
 pub mod collision;
@@ -56,6 +57,7 @@ pub use sky::{SkyImage, VolumetricClouds};
 pub use nanite::NaniteGroup;
 pub use post_volume::{PostEffect, PostProcessingVolume};
 pub use texture::Texture;
+pub use sar::{AssetReference, SarFolder};
 pub use trail::Trail;
 pub use variant::{AssetFilter, PropertyKind, SerializedValue, Variant};
 

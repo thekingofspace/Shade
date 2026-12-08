@@ -22,6 +22,7 @@ Also has everything from [BaseInstance](BaseInstance.md): the properties, method
 | Brightness | `number` | `1` | Multiplies the `Brightness` of every light (0 to 10). |
 | RangeScale | `number` | `1` | Multiplies the `Range` of every light (0 to 10). |
 | ShadowsEnabled | `boolean` | `true` | When `false`, no part light casts shadows. |
+| ShadowDrawDistance | `number` | `150` | How far from the camera, in studs, the sun and moon cast shadows (10 to 20000, default 150). Past it, nothing gets a sun shadow. Raise it for games whose camera sits far away, such as top-down or strategy views, where everything on screen can be hundreds of studs from the camera. [More](#shadowdrawdistance) |
 | AmbientColor | [Color3](../datatypes.md#color3) | `Color3.fromRGB(255, 255, 255)` | Multiplies the ambient light color. |
 | AmbientBrightness | `number` | `1` | Multiplies the ambient light brightness (0 to 10). |
 | VolumetricsEnabled | `boolean` | `true` | Master switch for volumetric lighting. When `false`, no [FogVolume](FogVolume.md) is drawn and no light shines beams, which removes their cost entirely. |
@@ -39,6 +40,17 @@ Also has everything from [BaseInstance](BaseInstance.md): the properties, method
 | TransmissionEnabled | `boolean` | `true` | Master switch for Material `Transmission`. When `false`, glass is drawn as an ordinary opaque surface and the extra scene copies used for refraction stop. |
 | OrganicPatternsEnabled | `boolean` | `true` | When `false`, Materials with `Pattern = Organic` draw their maps with `Regular` tiling. |
 | TriplanarMappingEnabled | `boolean` | `true` | When `false`, Materials with `Mapping = Triplanar` use `Tiled` mapping (box-projected, one sample per map) instead. |
+
+### ShadowDrawDistance
+
+How far from the camera, in studs, the sun and moon cast shadows (10 to 20000, default 150). Past it, nothing gets a sun shadow. Raise it for games whose camera sits far away, such as top-down or strategy views, where everything on screen can be hundreds of studs from the camera.
+
+The shadow map is spread over the whole distance, so a larger value gives softer, blockier shadows close up. Use the smallest distance that covers what your camera sees. Sun shadows are drawn with `Realistic` lighting.
+
+```lua
+local manager = game:GetService("LightingService").LightManager
+manager.ShadowDrawDistance = 800
+```
 
 ## In Studio
 

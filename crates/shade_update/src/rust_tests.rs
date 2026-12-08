@@ -254,6 +254,7 @@ echo "export PATH" > "$CARGO_HOME/env""#;
             set_homes: true,
             modify_path: true,
             work: scratch.join("work"),
+            record: Some(scratch.join("rust.json")),
         }
     }
 
@@ -284,6 +285,26 @@ echo "export PATH" > "$CARGO_HOME/env""#;
         assert!(events.iter().any(|event| matches!(event, Event::Stage(Stage::Rust, message) if message.starts_with("Downloading rustup-init"))));
         assert!(events.iter().any(|event| matches!(event, Event::Progress { .. })));
         assert!(!options.work.exists());
+        let record_file = options.record.clone().unwrap();
+        let record = crate::rustup::read_record(&record_file).unwrap();
+        assert_eq!((record.cargo_home.as_path(), record.rustup_home.as_path()), (options.cargo_home.as_path(), options.rustup_home.as_path()));
+
+        let uninstalled = scratch.path().join("uninstalled");
+        std::fs::write(options.cargo_home.join("bin").join("rustup"), format!("#!/bin/sh\necho \"$@\" > '{}'\n", uninstalled.display())).unwrap();
+        std::fs::set_permissions(options.cargo_home.join("bin").join("rustup"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let removed = crate::rustup::remove_recorded(&record_file, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+        assert_eq!(std::fs::read_to_string(&uninstalled).unwrap().trim(), "self uninstall -y");
+        assert!(removed.contains(&options.cargo_home));
+        assert!(!options.cargo_home.exists() && !options.rustup_home.exists() && !record_file.exists());
+
+        let (result, _) = run(&RustPlan::Install, &options);
+        result.unwrap();
+        std::fs::remove_file(&record_file).unwrap();
+        std::fs::create_dir_all(&options.cargo_home).unwrap();
+        let existing = super::install::options(scratch.path(), &server);
+        let (result, _) = run(&RustPlan::Install, &existing);
+        assert!(!result.unwrap().fresh);
+        assert!(!record_file.exists());
     }
 
     #[test]

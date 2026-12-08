@@ -116,7 +116,7 @@ impl EnvironmentKey {
     }
 }
 
-fn ensure_ignored(project_root: &Path) -> io::Result<()> {
+pub fn ensure_ignored(project_root: &Path) -> io::Result<()> {
     let path = project_root.join(".gitignore");
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
     let entry = format!("{KEY_DIRECTORY}/");

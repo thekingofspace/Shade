@@ -90,6 +90,7 @@ pub enum Action {
     Reparent { child: Instance, parent: Instance },
     SetProperty { instance: Instance, property: &'static str, value: Variant },
     ExportModel(Instance),
+    ExportSar(Instance),
     OpenScript(Instance),
     OpenPath(PathBuf),
     OpenSource { path: PathBuf, line: u32 },
@@ -121,6 +122,7 @@ pub enum Action {
     RefreshAssets,
     OpenSettings,
     SaveProjectSettings(String, ProjectSettings),
+    SavePackSecret(String),
     SetEnvironment { name: String, value: String, scope: EnvironmentScope },
     SetEnvironmentScope(String, EnvironmentScope),
     RemoveEnvironment(String),
@@ -1418,6 +1420,7 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
             }
             Err(error) => context.state.modal = Some(StudioModal::Error(error.to_string())),
         },
+        Action::ExportSar(instance) => crate::sar_export::begin_export(context, instance),
         Action::OpenScript(instance) => {
             let path = instance.get_property("SourcePath").ok().map(|value| value.display()).filter(|path| !path.trim().is_empty());
             match path {
@@ -1547,6 +1550,20 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
                     }
                 }
                 Err(error) => context.state.modal = Some(StudioModal::Error(error.to_string())),
+            }
+        }
+        Action::SavePackSecret(secret) => {
+            let secret = secret.trim().to_string();
+            if secret == context.state.settings.saved_pack_secret {
+                return;
+            }
+            match crate::compile::save_pack_secret(context.state.project.root(), &secret) {
+                Ok(()) => {
+                    context.state.settings.saved_pack_secret = secret.clone();
+                    context.state.settings.pack_secret = secret;
+                    context.state.status = String::from("Encryption key saved. The next compile encrypts all game data again, so players download it all.");
+                }
+                Err(error) => context.state.modal = Some(StudioModal::Error(error)),
             }
         }
         Action::SetEnvironment { name, value, scope } => {
@@ -1702,10 +1719,12 @@ pub fn insert_menu(ui: &mut egui::Ui, parent: Option<Instance>, actions: &mut Ve
         .map(|class| (class, insert_placeable(class, parent.as_ref())))
         .collect();
     let valid = menu.highlight.is_some_and(|index| entries.get(index).is_some_and(|entry| entry.1));
-    if menu.search != previous || !valid {
-        menu.highlight = step_highlight(&entries, None, true);
-    }
     let mut scroll = false;
+    if menu.search != previous || !valid {
+        let exact = entries.iter().position(|(class, placeable)| *placeable && !query.is_empty() && class.name.eq_ignore_ascii_case(&query));
+        scroll = exact.is_some();
+        menu.highlight = exact.or_else(|| step_highlight(&entries, None, true));
+    }
     if down {
         menu.highlight = step_highlight(&entries, menu.highlight, true);
         scroll = true;

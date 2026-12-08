@@ -69,6 +69,10 @@ pub struct Journal {
 }
 
 impl Journal {
+    pub(crate) fn empty() -> Self {
+        Self { steps: Vec::new(), files: Vec::new() }
+    }
+
     pub fn files(&self) -> &[String] {
         &self.files
     }
@@ -181,6 +185,27 @@ pub fn replace_tree(new_root: &Path, target_root: &Path, trash: &Path) -> Result
         });
     }
     remove_empty_folders(target_root, target_root);
+    Ok(journal)
+}
+
+pub(crate) fn replace_file(source: &Path, target: &Path, trash: &Path) -> Result<Journal> {
+    let mut journal = Journal::empty();
+    if let Err(error) = place(source, target, trash, &mut journal) {
+        return Err(match journal.rollback() {
+            Ok(()) => Error::new(format!("{error} The previous file was restored.")),
+            Err(rollback) => Error::new(format!("{error} {rollback}")),
+        });
+    }
+    journal.files.push(target.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default());
+    Ok(journal)
+}
+
+pub(crate) fn take_file(target: &Path, trash: &Path) -> Result<Journal> {
+    let mut journal = Journal::empty();
+    if is_present(target) {
+        let backup = move_aside(target, trash)?;
+        journal.steps.push(Step::Removed { target: target.to_path_buf(), backup });
+    }
     Ok(journal)
 }
 

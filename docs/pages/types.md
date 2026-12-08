@@ -91,6 +91,8 @@ declare extern type Camera extends BaseInstance with
 	function ScreenPointToRay(self, x: number, y: number, depth: number?): Ray
 	function WorldToViewportPoint(self, point: Vector3): (Vector3, boolean)
 	function WorldToScreenPoint(self, point: Vector3): (Vector3, boolean)
+	function GetScreenBounds(self, target: Instance): (Rect?, boolean)
+	function IsOnScreen(self, target: Instance): boolean
 end
 ```
 

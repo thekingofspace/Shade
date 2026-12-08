@@ -37,6 +37,7 @@ struct LoadedScene {
     generation: u64,
     scene: String,
     result: Result<Instance, String>,
+    notes: Vec<String>,
 }
 
 struct DirectorInner {
@@ -154,13 +155,15 @@ impl SceneDirector {
         let generation = self.0.generation.load(Ordering::SeqCst);
         let sender = self.0.loaded_tx.clone();
         let project = project.clone();
+        let kept = self.0.persistent.kept_sars().clone();
         spawn_blocking(move || {
             let result = project
                 .project
                 .load_scene(&scene, Some(project.vfs.clone()))
                 .map(|loaded| game::compose_client_game(&loaded, &project.shared, Some(project.vfs.clone())))
                 .map_err(|error| format!("Failed to load scene {scene}: {error}"));
-            let _ = sender.send(LoadedScene { generation, scene, result });
+            let notes = result.as_ref().map(|game| crate::sar::attach_kept(game, &kept)).unwrap_or_default();
+            let _ = sender.send(LoadedScene { generation, scene, result, notes });
         });
     }
 
@@ -248,6 +251,7 @@ pub fn launch_runtime(
     apply_default_camera(game);
     match ScriptRuntime::new(game.clone(), config) {
         Ok(runtime) => {
+            crate::scripting::sar_api::queue_kept(&runtime);
             runtime.start();
             Some(runtime)
         }
@@ -300,6 +304,9 @@ pub fn process_scene_switches(
     };
     if let Some(scene) = director.take_request() {
         runtime.0 = None;
+        if let Some(previous) = active.0.as_ref() {
+            crate::sar::scene_ended(previous);
+        }
         if let (Some(previous), Some(name)) = (active.0.as_ref(), director.current_scene()) {
             crate::extension::notify_scene_ended(&name, previous);
         }
@@ -311,6 +318,9 @@ pub fn process_scene_switches(
     let Some(loaded) = director.take_loaded() else {
         return;
     };
+    for note in &loaded.notes {
+        output.error(note.clone());
+    }
     match loaded.result {
         Ok(game) => {
             let scene = loaded.scene.clone();

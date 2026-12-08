@@ -14,6 +14,7 @@ pub mod ray_api;
 mod require;
 pub mod run_api;
 pub mod scheduler;
+pub mod sar_api;
 pub mod signal_api;
 pub mod datastore_api;
 pub mod datasection_api;
@@ -149,11 +150,16 @@ pub(crate) struct OwnedBindings {
 const OWNED_PRUNE_FLOOR: usize = 16;
 
 #[derive(Clone, Default)]
-pub struct PersistentGlobals(Arc<Mutex<Vec<u8>>>);
+pub struct PersistentGlobals(Arc<Mutex<Vec<u8>>>, crate::sar::KeptSars);
 
 impl PersistentGlobals {
     pub fn clear(&self) {
         self.0.lock().clear();
+        self.1.clear();
+    }
+
+    pub fn kept_sars(&self) -> &crate::sar::KeptSars {
+        &self.1
     }
 
     pub fn is_empty(&self) -> bool {
@@ -444,6 +450,14 @@ impl RuntimeShared {
         self.chunks.lock().get(path).cloned()
     }
 
+    pub(crate) fn seed_chunk(&self, path: String, chunk: Chunk) {
+        self.chunks.lock().entry(path).or_insert(chunk);
+    }
+
+    pub fn persistent(&self) -> Option<&PersistentGlobals> {
+        self.persistent.as_ref()
+    }
+
     pub(crate) fn remember_chunk(&self, chunk_name: &str, path: &str) {
         self.script_paths.lock().insert(chunk_name.to_string(), path.into());
         if self.loading {
@@ -541,6 +555,45 @@ pub fn compile_source(lua: &Lua, script: Option<&Instance>, chunk_name: &str, so
 }
 
 
+
+pub(crate) fn run_script_in(lua: &Lua, shared: &RuntimeHandle, script: &Instance) {
+    if script.with_state(|state: &crate::instance::classes::ScriptState| state.yield_for_instance).unwrap_or(false)
+        && !expose::missing_references(&shared.game, script).is_empty()
+    {
+        shared.pending_starts.lock().push(PendingStart { script: script.downgrade(), since: std::time::Instant::now(), warned: false });
+        return;
+    }
+    launch_script(lua, shared, script);
+}
+
+pub(crate) fn launch_script(lua: &Lua, shared: &RuntimeHandle, script: &Instance) {
+    let path = match shared.source_path_of(script) {
+        Ok(path) => path,
+        Err(message) => return shared.output.error(message),
+    };
+    shared.remember_chunk(&script.full_name(), &path);
+    let script = script.clone();
+    let launch = move |lua: &Lua, chunk: Result<Chunk, String>| {
+        let Ok(runtime) = runtime_handle(lua) else {
+            return;
+        };
+        let compiled = chunk.and_then(|chunk| {
+            instantiate_chunk(lua, Some(&script), &script.full_name(), &chunk).map_err(|error| error_message(&error))
+        });
+        match compiled {
+            Ok(function) => {
+                if let Err(error) = runtime.scheduler.spawn(lua, Target::Function(function), ResumeArgs::None) {
+                    runtime.output.error(error_message(&error));
+                }
+            }
+            Err(message) => runtime.output.error(message),
+        }
+    };
+    match shared.cached_chunk(&path) {
+        Some(chunk) => launch(lua, Ok(chunk)),
+        None => shared.load_chunk(path, launch),
+    }
+}
 
 pub struct ScriptRuntime {
     lua: Lua,
@@ -781,13 +834,7 @@ impl ScriptRuntime {
     }
 
     pub fn run_script(&self, script: &Instance) {
-        if script.with_state(|state: &crate::instance::classes::ScriptState| state.yield_for_instance).unwrap_or(false)
-            && !expose::missing_references(&self.shared.game, script).is_empty()
-        {
-            self.shared.pending_starts.lock().push(PendingStart { script: script.downgrade(), since: std::time::Instant::now(), warned: false });
-            return;
-        }
-        self.start_now(script);
+        run_script_in(&self.lua, &self.shared, script);
     }
 
     fn process_pending_starts(&self) {
@@ -921,32 +968,7 @@ impl ScriptRuntime {
     }
 
     fn start_now(&self, script: &Instance) {
-        let path = match self.shared.source_path_of(script) {
-            Ok(path) => path,
-            Err(message) => return self.shared.output.error(message),
-        };
-        self.shared.remember_chunk(&script.full_name(), &path);
-        let script = script.clone();
-        let launch = move |lua: &Lua, chunk: Result<Chunk, String>| {
-            let Ok(runtime) = runtime_handle(lua) else {
-                return;
-            };
-            let compiled = chunk.and_then(|chunk| {
-                instantiate_chunk(lua, Some(&script), &script.full_name(), &chunk).map_err(|error| error_message(&error))
-            });
-            match compiled {
-                Ok(function) => {
-                    if let Err(error) = runtime.scheduler.spawn(lua, Target::Function(function), ResumeArgs::None) {
-                        runtime.output.error(error_message(&error));
-                    }
-                }
-                Err(message) => runtime.output.error(message),
-            }
-        };
-        match self.shared.cached_chunk(&path) {
-            Some(chunk) => launch(&self.lua, Ok(chunk)),
-            None => self.shared.load_chunk(path, launch),
-        }
+        launch_script(&self.lua, &self.shared, script);
     }
 
     pub fn execute(&self, chunk_name: &str, source: &str) -> mlua::Result<Thread> {

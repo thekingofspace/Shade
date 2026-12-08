@@ -53,7 +53,7 @@ Compile is disabled during Play. See [Building games](building.md).
 **Compile** saves, then opens the Compile window over the viewport. It shows:
 
 - the game name, what is happening now (for example `Linux executables (release) · step 2 of 3`) and the elapsed time;
-- three stages, **Prepare** (the generated build crate and runtime files), **Build** (cargo) and **Package** (scripts, scenes and assets packed into `data.shadepak`, executables and runtime files copied), each marked done as it finishes;
+- three stages, **Prepare** (the generated build crate and runtime files), **Build** (cargo) and **Package** (scripts, scenes and assets packed into the game data, `data.shadepak` and `paks/`, executables and runtime files copied), each marked done as it finishes;
 - a progress bar driven by cargo's own `Building [...] n/m` count, with the crates being compiled below it;
 - the number of errors and warnings, and a list of them. Click a `file:line` link to open it in the editor set in Output > Options. The same messages go to the Output with clickable locations, as before. Warnings are shown for your extension crates only, not for the engine.
 
@@ -144,7 +144,7 @@ Hidden services, such as RunService and NetworkingService, are not shown. Script
 | Open a script file | Double-click the script. |
 | Rename | Double-click the row (scripts open their file instead), F2 or Ctrl+R, then Enter to confirm or Esc to cancel. |
 
-The right-click menu has **Insert Object**, **Rename**, **Duplicate**, **Delete**, **Export as Model** (writes `assets/<Name>.shademodel`), **Open Source File** for scripts, and **Copy UUID**.
+The right-click menu has **Insert Object**, **Rename**, **Duplicate**, **Delete**, **Export as Model** (writes `assets/<Name>.shademodel`), **Export as SAR…** for a SarFolder (writes a `.sar` mod archive; see [Mods](mods.md)), **Open Source File** for scripts, and **Copy UUID**.
 
 Scripts open in your system's default program for `.luau` files. Studio has no built-in script editor.
 
@@ -401,7 +401,7 @@ See [Sound](api/sound.md).
 | Studio | The engine source folder used to compile games (empty means the source this Studio was built from), **Check for updates on startup** (see [Updates](#updates)), **Reload extensions when their source changes** (off by default; see [Reloading extensions](extensions.md#reloading-extensions-in-studio)), the package index, Reset panel layout. |
 | Appearance | Theme, colours, interface scale and fonts. See [Appearance](#appearance). |
 | Project | Project name, game name (used for the executable), author, version, icon, **Splash screen** (the "Made with Shade" splash in compiled games, see [Splash screen](building.md#splash-screen)), the start scene and the scene list. **Apply** saves them to `project.shade`. |
-| Compile | Platforms, optimized release build, also build the server, ship the environment key with the server, output folder. **Apply** or **Apply and Compile**. |
+| Compile | Platforms, optimized release build, also build the server, ship the environment key with the server, output folder, game and server build methods, and the [encryption key](building.md#encryption-key) for the game data (masked, saved only in `.shade/pack-key.txt`). **Apply** or **Apply and Compile**. |
 | Environment | Environment values. Names are listed with hidden values and a scope picker (Client, Server or Both). Add a value with a name, value and scope, then **Set**. |
 | Plugins | The plugins folder, **Open folder**, **Reload plugins**, the loaded plugins and any load errors. |
 
@@ -439,6 +439,8 @@ A Studio installed with the [installer or the install scripts](getting-started.m
    - **Later** keeps working with the running version. A **Restart to update** button stays in the menu bar, and the next launch loads the new version.
 
 On Linux the new files are renamed over the old ones, which is safe while Studio runs. Windows can't replace a running program, so the running `.exe` files are moved into `.trash` in the install folder first and deleted the next time Studio starts.
+
+When [shade-sar](getting-started.md#shade-sar) is installed next to Studio, **Update** updates it too, from the same release and with the same checks. A release without a shade-sar download keeps the installed one, and the notice says so. The Updates window (**Help > Check for Updates…**) has a **shade-sar** line with the installed version and an **Install** or **Remove** button. **Install** fetches the shade-sar of the release Studio came from.
 
 A Studio built from source (`cargo run`, `target/`), one unpacked by hand, or one whose folder is read-only shows **Updates are managed by your build** instead of **Update**: update those with git or the installer.
 

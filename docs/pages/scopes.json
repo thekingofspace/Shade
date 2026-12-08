@@ -22,6 +22,7 @@
   "PopupService": "Game",
   "RenderedStorage": "Game",
   "RunService": "Shared",
+  "SarService": "Shared",
   "SceneService": "Shared",
   "SelectionService": "Studio",
   "ServerScriptService": "Server",

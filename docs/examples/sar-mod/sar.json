@@ -1,0 +1,11 @@
+{
+  "name": "Lanterns",
+  "version": "1.0.0",
+  "author": "Shade",
+  "description": "Places glowing lanterns and registers them with the game's ModApi module when there is one.",
+  "entry": "Main.script.luau",
+  "references": {
+    "Assets/Config": "data/lanterns.json",
+    "Assets/Icon": "ui/lantern.png"
+  }
+}

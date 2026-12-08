@@ -20,6 +20,7 @@ mod play;
 mod plugins;
 mod roblox;
 mod roblox_studio;
+mod sar_export;
 mod runtime_files;
 mod script_files;
 mod script_sync;

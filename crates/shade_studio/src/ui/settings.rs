@@ -478,7 +478,26 @@ fn compile_tab(ui: &mut egui::Ui, state: &mut StudioState, settings: &StudioSett
             });
             ui.end_row();
         }
+        ui.label("Encryption key");
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut window.pack_secret)
+                    .password(!window.show_pack_secret)
+                    .hint_text("Empty: a random key for this project")
+                    .desired_width(240.0),
+            );
+            ui.checkbox(&mut window.show_pack_secret, "Show");
+        });
+        ui.end_row();
     });
+    ui.weak("The encryption key protects the game data (models, textures, scripts, scenes) in compiled builds. It is saved only on this computer, in .shade/pack-key.txt, never in project.shade. Leading and trailing spaces are ignored.");
+    if crate::compile::pack_secret_variable().is_some() {
+        ui.colored_label(ui.visuals().warn_fg_color, "SHADE_PACK_KEY is set in Studio's environment and is used instead of this field.");
+    }
+    if window.pack_secret.trim() != window.saved_pack_secret {
+        ui.colored_label(ui.visuals().warn_fg_color, "Changing the key makes players download all game data again with the next update.");
+    }
+    ui.weak("Teammates who compile must enter the same key to produce identical game data. Without a key every computer uses its own random key.");
     if compile.game_build == shade_core::project::BuildMethod::SharedLibrary || compile.server_build == shade_core::project::BuildMethod::SharedLibrary {
         ui.weak("Shared library builds produce a .dll (Windows) or .so (Linux) that a C#, JavaScript or Python program loads and runs. Each build folder gets a host/ folder with shade.h and starter host programs. Scripts talk to the host through BuildService.");
     }
@@ -494,9 +513,11 @@ fn compile_tab(ui: &mut egui::Ui, state: &mut StudioState, settings: &StudioSett
     ui.horizontal(|ui| {
         if ui.button("Apply").clicked() {
             actions.push(Action::SaveProjectSettings(window.project_name.trim().to_string(), window.draft.clone()));
+            actions.push(Action::SavePackSecret(window.pack_secret.clone()));
         }
         if ui.add_enabled(!state.compiling, egui::Button::new("Apply and Compile")).clicked() {
             actions.push(Action::SaveProjectSettings(window.project_name.trim().to_string(), window.draft.clone()));
+            actions.push(Action::SavePackSecret(window.pack_secret.clone()));
             actions.push(Action::Compile);
         }
     });

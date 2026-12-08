@@ -10,6 +10,8 @@ Studio's **Home** tab has **Import** and **Export** buttons. They move instances
 
 Both steps run in the background, then the result lands in the scene as one undo step and is selected. A report window lists anything that changed on the way.
 
+To package a folder as a mod that games load while they run, export it as a SAR instead: see [Mods (SAR files)](mods.md).
+
 3D models from Blender and other modeling tools come in as FBX files. You don't import those with these buttons: you put them in `assets/` and use them from there. See [FBX models](#fbx-models).
 
 ## Shade models (.ssmf)
@@ -98,7 +100,7 @@ An FBX file is not converted or copied into the scene. It stays in `assets/`, an
 1. Copy the `.fbx` file into the project's `assets/` folder, for example `assets/models/Robot.fbx`.
 2. Studio finds it within 2 seconds, or at once if you press refresh at the top of the [Assets panel](studio.md#assets-panel).
 
-Compiled games pack the file into `data.shadepak` with the other assets.
+Compiled games pack the file into the [game data](building.md#game-data) with the other assets.
 
 If the file can't be read, the Assets panel shows the error where the file's meshes would be listed (in its right-click menu, and in the list shown while picking a mesh). Inserting it opens an error window.
 

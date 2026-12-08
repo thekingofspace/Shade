@@ -42,7 +42,7 @@ impl Drop for Scratch {
     }
 }
 
-fn tar_gz(path: &Path, entries: &[(&str, &[u8], u32)]) {
+pub(crate) fn tar_gz(path: &Path, entries: &[(&str, &[u8], u32)]) {
     let encoder = GzEncoder::new(File::create(path).unwrap(), Compression::fast());
     let mut builder = tar::Builder::new(encoder);
     for (name, data, mode) in entries {
@@ -62,7 +62,7 @@ fn tar_gz(path: &Path, entries: &[(&str, &[u8], u32)]) {
     builder.into_inner().unwrap().finish().unwrap();
 }
 
-fn zip_file(path: &Path, entries: &[(&str, &[u8])]) {
+pub(crate) fn zip_file(path: &Path, entries: &[(&str, &[u8])]) {
     let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
     let deflated = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).unix_permissions(0o755);
     let stored = deflated.compression_method(zip::CompressionMethod::Stored).unix_permissions(0o644);
@@ -491,22 +491,29 @@ fn fake_release(scratch: &Path, version: &str, tamper: bool) -> (Server, Reposit
     (server, repository)
 }
 
-fn options(root: &Path, repository: &Repository, scratch: &Path) -> InstallOptions {
-    let dirs = ShortcutDirs {
+pub(crate) fn scratch_dirs(scratch: &Path) -> ShortcutDirs {
+    ShortcutDirs {
         desktop: Some(scratch.join("Desktop")),
         menu: Some(scratch.join("applications")),
         icons: Some(scratch.join("icons")),
         command: Some(scratch.join("local-bin")),
         create_desktop: true,
-    };
+        user_path: crate::UserPath::File(scratch.join("user-path.txt")),
+    }
+}
+
+pub(crate) fn options(root: &Path, repository: &Repository, scratch: &Path) -> InstallOptions {
+    let dirs = scratch_dirs(scratch);
     InstallOptions {
         install: InstallDir::new(root),
         repository: repository.clone(),
         platform: Platform::current(),
-        shortcuts: Some((ShortcutChoice::default(), dirs)),
+        shortcuts: Some((ShortcutChoice::default(), dirs.clone())),
         source: true,
         git: false,
         force: false,
+        sar: false,
+        commands: dirs,
     }
 }
 

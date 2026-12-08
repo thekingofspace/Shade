@@ -1,0 +1,19 @@
+[package]
+name = "shade_sar"
+version.workspace = true
+edition.workspace = true
+description = "The Shade mod archive (.sar) format and the shade-sar command-line tool that builds mod folders into .sar files without the engine."
+
+[lib]
+name = "shade_sar"
+path = "src/lib.rs"
+
+[[bin]]
+name = "shade-sar"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+lz4_flex.workspace = true
+crc32fast.workspace = true

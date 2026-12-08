@@ -1,6 +1,6 @@
 # Class reference
 
-Every instance class in Shade has a page here. There are 147 classes. The pages are generated from the engine's class registry and the Luau type definitions, so they always match the engine.
+Every instance class in Shade has a page here. There are 150 classes. The pages are generated from the engine's class registry and the Luau type definitions, so they always match the engine.
 
 A class page lists only the members that class declares itself. Everything a class inherits is listed on the page of the class that declares it; follow the **Inherits** line at the top of each page. In type annotations, `Instance` means [BaseInstance](BaseInstance.md).
 
@@ -39,6 +39,7 @@ See [Generated types](../../types.md#class-reference) for how the pages are made
 | [PopupService](PopupService.md) | Service (Game) | PopupService shows notifications in their own small borderless windows, outside the game window. |
 | [RenderedStorage](RenderedStorage.md) | Service (Game) | RenderedStorage holds parts that are ready to draw but hidden. |
 | [RunService](RunService.md) | Service (Shared) | RunService fires events every frame, tells a script where it is running, and holds the display and window settings. |
+| [SarService](SarService.md) | Service (Shared) | SarService loads mods packed as SAR files and holds the mods loaded in the current scene. See [Mods](../../mods.md). |
 | [SceneService](SceneService.md) | Service (Shared) | SceneService lists the project's scenes and switches the client to another scene. |
 | [ServerScriptService](ServerScriptService.md) | Service (Server) | ServerScriptService holds the server's [Scripts](Script.md), [ServerScripts](ServerScript.md) and [SpawnableScripts](SpawnableScript.md). |
 | [ServiceInstance](ServiceInstance.md) | Abstract | The abstract base class of every service, such as [Workspace](Workspace.md) or [RunService](RunService.md). |
@@ -109,9 +110,11 @@ See [Generated types](../../types.md#class-reference) for how the pages are made
 
 | Class | Kind | Summary |
 | --- | --- | --- |
+| [AssetReference](AssetReference.md) | Creatable | Points at one asset file. It does nothing at runtime: scripts read its `Asset` to get the file, and exporting a [SarFolder](SarFolder.md) packs the file into the SAR. See [Mods](../../mods.md). |
 | [BaseScript](BaseScript.md) | Abstract | The abstract base class of [Script](Script.md), [ModuleScript](ModuleScript.md) and [BehaviourScript](BehaviourScript.md): every kind of instance that holds Luau code. |
 | [BehaviourScript](BehaviourScript.md) | Creatable | A script you attach to instances: every instance whose `Behaviour` points at it gets its own run of the code and its own copy of the exposed fields. |
 | [ModuleScript](ModuleScript.md) | Creatable | Code that runs once, the first time it is required, and returns one value that every `require` of it then shares. |
+| [SarFolder](SarFolder.md) | Creatable | A [Folder](Folder.md) that is the root of a mod. Studio exports it as a SAR file that games load with [SarService](SarService.md). See [Mods](../../mods.md). |
 | [Script](Script.md) | Creatable | Code that runs by itself. |
 | [ServerScript](ServerScript.md) | Creatable | Server code that runs on its own thread, in parallel with the rest of the server. |
 | [SpawnableScript](SpawnableScript.md) | Creatable | Server code that runs on a new thread each time it is launched. |
@@ -214,6 +217,7 @@ See [Generated types](../../types.md#class-reference) for how the pages are made
   - [Animation](Animation.md)
   - [AnimationController](AnimationController.md)
   - [Animator](Animator.md)
+  - [AssetReference](AssetReference.md)
   - [Atmosphere](Atmosphere.md)
   - [BasePart](BasePart.md) *(abstract)*
     - [MeshPart](MeshPart.md)
@@ -235,6 +239,7 @@ See [Generated types](../../types.md#class-reference) for how the pages are made
   - [FileDirectory](FileDirectory.md)
   - [FogVolume](FogVolume.md)
   - [Folder](Folder.md)
+    - [SarFolder](SarFolder.md)
     - [SyncFolder](SyncFolder.md)
   - [GuiBase2d](GuiBase2d.md) *(abstract)*
     - [GuiObject](GuiObject.md) *(abstract)*
@@ -303,6 +308,7 @@ See [Generated types](../../types.md#class-reference) for how the pages are made
     - [PopupService](PopupService.md)
     - [RenderedStorage](RenderedStorage.md)
     - [RunService](RunService.md)
+    - [SarService](SarService.md)
     - [SceneService](SceneService.md)
     - [SelectionService](SelectionService.md)
     - [ServerScriptService](ServerScriptService.md)

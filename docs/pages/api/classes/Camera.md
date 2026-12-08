@@ -31,6 +31,8 @@ Also has everything from [BaseInstance](BaseInstance.md): the properties, method
 | [ScreenPointToRay](#screenpointtoray)`(x: number, y: number, depth: number?): Ray` | The same as `ViewportPointToRay`. |
 | [WorldToViewportPoint](#worldtoviewportpoint)`(point: Vector3): (Vector3, boolean)` | Projects a world point into the viewport. |
 | [WorldToScreenPoint](#worldtoscreenpoint)`(point: Vector3): (Vector3, boolean)` | The same as `WorldToViewportPoint`. |
+| [GetScreenBounds](#getscreenbounds)`(target: Instance): (Rect?, boolean)` | Returns the rectangle a part or model covers on screen, in viewport pixels, plus `true` when any of it is inside the view. |
+| [IsOnScreen](#isonscreen)`(target: Instance): boolean` | Returns `true` when any part of the target's box is inside the view and in front of the camera. |
 
 ### ViewportPointToRay
 
@@ -79,6 +81,36 @@ Camera:WorldToScreenPoint(point: Vector3): (Vector3, boolean)
 ```
 
 The same as `WorldToViewportPoint`.
+
+### GetScreenBounds
+
+```lua
+Camera:GetScreenBounds(target: Instance): (Rect?, boolean)
+```
+
+Returns the rectangle a part or model covers on screen, in viewport pixels, plus `true` when any of it is inside the view. The target can be a BasePart (including a MeshPart from an FBX file), a Model or any instance: the bounds cover every BasePart in it, using each part's box (`CFrame` and `Size`). Parts of the box behind the camera are cut off at the camera, so a model you are standing inside still gets sensible bounds. The rectangle isn't clipped to the view, so it can reach past the edges. Returns `nil, false` when the whole target is behind the camera or it has no parts. Walls in front of the target don't count; cast a ray if you need to know whether it is hidden.
+
+```lua
+local bounds, onScreen = camera:GetScreenBounds(workspace.Dragon)
+if onScreen then
+	marker.Position = UDim2.fromOffset(bounds.Min.X, bounds.Min.Y)
+	marker.Size = UDim2.fromOffset(bounds.Width, bounds.Height)
+end
+```
+
+### IsOnScreen
+
+```lua
+Camera:IsOnScreen(target: Instance): boolean
+```
+
+Returns `true` when any part of the target's box is inside the view and in front of the camera. It's the second value of `GetScreenBounds`.
+
+```lua
+RunService.Heartbeat:Connect(function()
+	arrow.Visible = not camera:IsOnScreen(workspace.Objective)
+end)
+```
 
 ## Example
 

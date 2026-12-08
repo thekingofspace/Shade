@@ -187,7 +187,7 @@ Each scene is its own file. `project.shade` names the start scene, which the pla
 - FileStorage is an instance tree whose contents stay on disk. Its children are saved as `assets/<Name>.shademodel`, nothing in it is loaded, and every access reads the instance from disk (or the pack) again: slower than GameStorage, but it costs no memory. Assets used by those instances load only when a copy is drawn or played.
 - A FileStorage lookup can also reach other files in `assets/`: folders become `FileDirectory` instances, `.fbx` files become imported models, and other files become `FileAsset` instances.
 - Assets loaded from files are cached weakly: they stay loaded while something uses them.
-- In compiled builds, every engine read goes through the encrypted `data.shadepak`.
+- In compiled builds, every engine read goes through the encrypted game data: the `data.shadepak` index and the pak files it lists, opened only when a file in them is read. See [Game data](building.md#game-data).
 
 See [Project files](project-files.md#assets) for the supported file types.
 

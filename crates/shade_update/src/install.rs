@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::archive::{self, ArchiveKind};
@@ -8,6 +8,7 @@ use crate::error::{Error, Result};
 use crate::github::{Asset, Release, Repository};
 use crate::layout::{self, InstallDir, STUDIO};
 use crate::platform::Platform;
+use crate::sar::{self, SarChange};
 use crate::shortcuts::{self, ShortcutChoice, ShortcutDirs};
 use crate::source::{self, AppliedSource, SourceMethod, StagedSource};
 
@@ -58,6 +59,8 @@ pub struct InstallOptions {
     pub source: bool,
     pub git: bool,
     pub force: bool,
+    pub sar: bool,
+    pub commands: ShortcutDirs,
 }
 
 impl InstallOptions {
@@ -70,6 +73,8 @@ impl InstallOptions {
             source: true,
             git: std::env::var_os("SHADE_UPDATE_NO_GIT").is_none(),
             force: false,
+            sar: false,
+            commands: ShortcutDirs::commands(),
         }
     }
 }
@@ -83,6 +88,8 @@ pub struct Outcome {
     pub source: Option<SourceMethod>,
     pub shortcuts: Vec<PathBuf>,
     pub notes: Vec<String>,
+    pub warnings: Vec<String>,
+    pub sar: Option<SarChange>,
     pub studio: PathBuf,
 }
 
@@ -123,6 +130,47 @@ pub fn expected_checksum(release: &Release, asset: &Asset) -> Result<String> {
 pub(crate) struct Staged {
     programs: PathBuf,
     source: Option<StagedSource>,
+    sar: StagedSar,
+}
+
+#[derive(Default)]
+pub(crate) struct StagedSar {
+    file: Option<PathBuf>,
+    version: Option<String>,
+    change: Option<SarChange>,
+    warning: Option<String>,
+}
+
+fn stage_sar(options: &InstallOptions, release: &Release, report: &mut dyn FnMut(Event), cancel: &AtomicBool) -> Result<StagedSar> {
+    let install = &options.install;
+    let record = install.current_record();
+    let installed = record.sar.then(|| record.sar_version.clone());
+    if !options.sar && installed.is_none() {
+        return Ok(StagedSar::default());
+    }
+    if let Some(asset) = release.sar(options.platform) {
+        let file = sar::download(install, options.platform, release, asset, report, cancel)?;
+        return Ok(StagedSar {
+            file: Some(file),
+            version: Some(release.version.clone()),
+            change: Some(SarChange::Installed { version: release.version.clone(), previous: installed }),
+            warning: None,
+        });
+    }
+    let missing = sar::missing_message(release, options.platform);
+    match installed {
+        Some(version) if install.sar().is_file() => {
+            let file = if options.platform.sar_folder() == layout::BIN { Some(sar::copy_current(install, options.platform)?) } else { None };
+            let shown = if version.is_empty() { String::new() } else { format!(" ({version})") };
+            Ok(StagedSar {
+                file,
+                version: Some(version.clone()),
+                change: Some(SarChange::Kept { version }),
+                warning: Some(format!("{missing} The installed shade-sar{shown} was kept.")),
+            })
+        }
+        _ => Ok(StagedSar { file: None, version: None, change: Some(SarChange::Unavailable), warning: Some(format!("{missing} shade-sar was not installed.")) }),
+    }
 }
 
 fn stage_programs(options: &InstallOptions, release: &Release, report: &mut dyn FnMut(Event), cancel: &AtomicBool) -> Result<PathBuf> {
@@ -161,21 +209,25 @@ fn stage_programs(options: &InstallOptions, release: &Release, report: &mut dyn 
 pub(crate) fn stage(options: &InstallOptions, release: &Release, report: &mut dyn FnMut(Event), cancel: &AtomicBool) -> Result<Staged> {
     let programs = stage_programs(options, release, report, cancel)?;
     check_cancel(cancel)?;
+    let sar = stage_sar(options, release, report, cancel)?;
+    check_cancel(cancel)?;
     let source = if options.source { Some(source::stage(&options.install, &options.repository, &release.tag, options.git, report, cancel)?) } else { None };
     check_cancel(cancel)?;
-    Ok(Staged { programs, source })
+    Ok(Staged { programs, source, sar })
 }
 
 pub(crate) struct Applied {
     programs: crate::replace::Journal,
     source: Option<AppliedSource>,
+    sar: Option<crate::replace::Journal>,
 }
 
 impl Applied {
     fn rollback(self, install: &InstallDir) -> Result<()> {
+        let sar = self.sar.map(crate::replace::Journal::rollback).unwrap_or(Ok(()));
         let source = self.source.map(|source| source.undo(install)).unwrap_or(Ok(()));
         let programs = self.programs.rollback();
-        source.and(programs)
+        sar.and(source).and(programs)
     }
 }
 
@@ -183,16 +235,38 @@ pub(crate) fn apply(options: &InstallOptions, staged: Staged, release: &Release,
     let install = &options.install;
     report(Event::Stage(Stage::Replacing, format!("Replacing the programs in {}", install.bin().display())));
     let programs = crate::replace::replace_tree(&staged.programs, &install.bin(), &install.trash())?;
-    let Some(source) = staged.source else {
-        return Ok(Applied { programs, source: None });
-    };
-    report(Event::Stage(Stage::Source, format!("Switching the engine source to {}", release.tag)));
-    match source.apply(install, &release.tag) {
-        Ok(source) => Ok(Applied { programs, source: Some(source) }),
-        Err(error) => Err(match programs.rollback() {
-            Ok(()) => Error::new(format!("{error} The previous programs were restored.")),
-            Err(rollback) => Error::new(format!("{error} {rollback}")),
-        }),
+    let mut applied = Applied { programs, source: None, sar: None };
+    if let Some(source) = staged.source {
+        report(Event::Stage(Stage::Source, format!("Switching the engine source to {}", release.tag)));
+        match source.apply(install, &release.tag) {
+            Ok(source) => applied.source = Some(source),
+            Err(error) => {
+                return Err(match applied.rollback(install) {
+                    Ok(()) => Error::new(format!("{error} The previous programs were restored.")),
+                    Err(rollback) => Error::new(format!("{error} {rollback}")),
+                });
+            }
+        }
+    }
+    if let Some(file) = &staged.sar.file {
+        report(Event::Stage(Stage::Replacing, format!("Putting shade-sar in {}", install.sar_folder().display())));
+        match crate::replace::replace_file(file, &install.sar(), &install.trash()) {
+            Ok(journal) => applied.sar = Some(journal),
+            Err(error) => {
+                return Err(match applied.rollback(install) {
+                    Ok(()) => Error::new(format!("{error} The previous programs were restored.")),
+                    Err(rollback) => Error::new(format!("{error} {rollback}")),
+                });
+            }
+        }
+    }
+    Ok(applied)
+}
+
+fn report_exposed(exposed: sar::Exposed, outcome: &mut Outcome, report: &mut dyn FnMut(Event)) {
+    for note in exposed.notes {
+        report(Event::Note(note.clone()));
+        outcome.notes.push(note);
     }
 }
 
@@ -206,22 +280,45 @@ pub fn install(options: &InstallOptions, release: &Release, report: &mut dyn FnM
         && install.has_studio()
         && (!options.source || install.source().join("crates").is_dir());
     let mut outcome = Outcome { version: release.version.clone(), previous, studio: install.studio(), ..Default::default() };
-    let mut record = install.record().unwrap_or_default();
+    let mut record = install.current_record();
     if current && !options.force {
         report(Event::Note(format!("Shade {} is already installed in {}.", release.version, install.root.display())));
+        let missing = (options.sar && !record.sar) || (record.sar && !install.sar().is_file());
+        if missing && release.sar(options.platform).is_some() {
+            let done = sar::install(options, release, report, cancel)?;
+            outcome.sar = Some(SarChange::Installed { version: done.version, previous: done.previous });
+            outcome.notes.extend(done.notes);
+            record = install.current_record();
+        } else if missing {
+            let warning = format!("{} shade-sar was not installed.", sar::missing_message(release, options.platform));
+            report(Event::Note(warning.clone()));
+            outcome.warnings.push(warning);
+            outcome.sar = Some(SarChange::Unavailable);
+        } else if record.sar {
+            report_exposed(sar::expose(install, &options.commands), &mut outcome, report);
+        }
     } else {
         let staged = stage(options, release, report, cancel).inspect_err(|_| install.clean_staging())?;
         let method = staged.source.as_ref().map(StagedSource::method);
+        let sar_version = staged.sar.version.clone();
+        outcome.sar = staged.sar.change.clone();
+        if let Some(warning) = &staged.sar.warning {
+            report(Event::Note(warning.clone()));
+            outcome.warnings.push(warning.clone());
+        }
         let applied = apply(options, staged, release, report).inspect_err(|_| install.clean_staging())?;
         outcome.files = applied.programs.files().to_vec();
         outcome.replaced = true;
         outcome.source = method;
+        record.studio = Some(true);
         record.version = release.version.clone();
         record.tag = release.tag.clone();
         record.installed_at = layout::now();
         if let Some(method) = method {
             record.source = method.label().to_string();
         }
+        record.sar = sar_version.is_some();
+        record.sar_version = sar_version.unwrap_or_default();
         report(Event::Stage(Stage::Finishing, String::from("Recording the installed version")));
         if let Err(error) = install.write_record(&record) {
             let message = format!("Could not write {}: {error}", install.record_file().display());
@@ -229,6 +326,9 @@ pub fn install(options: &InstallOptions, release: &Release, report: &mut dyn FnM
                 Ok(()) => Error::new(format!("{message}. The previous version was restored.")),
                 Err(rollback) => Error::new(format!("{message}. {rollback}")),
             });
+        }
+        if record.sar {
+            report_exposed(sar::expose(install, &options.commands), &mut outcome, report);
         }
     }
     if let Some((choice, dirs)) = &options.shortcuts {
@@ -245,6 +345,7 @@ pub fn install(options: &InstallOptions, release: &Release, report: &mut dyn FnM
         record.version = release.version.clone();
         record.tag = release.tag.clone();
     }
+    record.studio = Some(true);
     if let Err(error) = install.write_record(&record) {
         report(Event::Note(format!("Could not write {}: {error}", install.record_file().display())));
     }
@@ -255,7 +356,7 @@ pub fn install(options: &InstallOptions, release: &Release, report: &mut dyn FnM
 
 pub fn remove_install_files(install: &InstallDir) -> Result<Vec<PathBuf>> {
     let mut removed = Vec::new();
-    for folder in [install.bin(), install.source(), install.staging(), install.trash()] {
+    for folder in [install.bin(), install.cli(), install.source(), install.staging(), install.trash()] {
         if fs::symlink_metadata(&folder).is_ok() {
             crate::replace::remove_tree(&folder)?;
             removed.push(folder);
@@ -272,6 +373,20 @@ pub fn remove_install_files(install: &InstallDir) -> Result<Vec<PathBuf>> {
     Ok(removed)
 }
 
+pub(crate) fn forget_root(install: &InstallDir) {
+    if layout::remembered_root().as_deref() == Some(install.root.as_path()) {
+        let _ = layout::remember_root(None);
+    }
+}
+
+fn hide_sar(install: &InstallDir, dirs: &ShortcutDirs, report: &mut dyn FnMut(Event)) -> Vec<PathBuf> {
+    let hidden = sar::hide(install, dirs);
+    for note in &hidden.notes {
+        report(Event::Note(note.clone()));
+    }
+    hidden.added
+}
+
 pub fn uninstall(install: &InstallDir, dirs: &ShortcutDirs, report: &mut dyn FnMut(Event)) -> Result<Vec<PathBuf>> {
     if !install.is_installed() {
         return Err(Error::new(format!("There is no Shade install in {}.", install.root.display())));
@@ -282,12 +397,61 @@ pub fn uninstall(install: &InstallDir, dirs: &ShortcutDirs, report: &mut dyn FnM
     for note in &shortcuts.notes {
         report(Event::Note(note.clone()));
     }
-    report(Event::Stage(Stage::Removing, format!("Removing {}", install.root.display())));
     let mut removed = shortcuts.removed;
+    removed.extend(hide_sar(install, dirs, report));
+    report(Event::Stage(Stage::Removing, format!("Removing {}", install.root.display())));
     removed.extend(remove_install_files(install)?);
-    if layout::remembered_root().as_deref() == Some(install.root.as_path()) {
-        let _ = layout::remember_root(None);
+    forget_root(install);
+    Ok(removed)
+}
+
+fn remove_entry(path: &Path, trash: &Path) -> Result<()> {
+    let result = if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()) { crate::replace::remove_tree(path) } else { fs::remove_file(path).map_err(Error::from) };
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => crate::replace::move_aside(path, trash).map(drop).map_err(|_| Error::new(format!("Could not remove {}: {error}", path.display()))),
     }
+}
+
+pub fn remove_studio(install: &InstallDir, dirs: &ShortcutDirs, report: &mut dyn FnMut(Event)) -> Result<Vec<PathBuf>> {
+    let mut record = install.current_record();
+    if !record.has_studio() {
+        return Err(Error::new(format!("Shade Studio isn't installed in {}.", install.root.display())));
+    }
+    if !record.sar {
+        return uninstall(install, dirs, report);
+    }
+    report(Event::Stage(Stage::Removing, String::from("Removing shortcuts")));
+    let shortcuts = shortcuts::remove(install, dirs, &record.shortcuts);
+    for note in &shortcuts.notes {
+        report(Event::Note(note.clone()));
+    }
+    let mut removed = shortcuts.removed;
+    report(Event::Stage(Stage::Removing, format!("Removing Shade Studio from {}", install.root.display())));
+    let keep = install.sar();
+    if let Ok(entries) = fs::read_dir(install.bin()) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path != keep {
+                remove_entry(&path, &install.trash())?;
+                removed.push(path);
+            }
+        }
+    }
+    let _ = fs::remove_dir(install.bin());
+    if fs::symlink_metadata(install.source()).is_ok() {
+        crate::replace::remove_tree(&install.source())?;
+        removed.push(install.source());
+    }
+    for file in [install.version_file(), install.icon()] {
+        if fs::remove_file(&file).is_ok() {
+            removed.push(file);
+        }
+    }
+    record.clear_studio();
+    install.write_record(&record).map_err(|error| Error::new(format!("Shade Studio was removed, but {} could not be written: {error}", install.record_file().display())))?;
+    install.clean_leftovers();
+    report(Event::Note(format!("Shade Studio was removed. shade-sar {} stays in {}.", record.sar_version, install.sar().display())));
     Ok(removed)
 }
 
@@ -303,6 +467,7 @@ pub fn retire(old: &InstallDir, new: &InstallDir, dirs: &ShortcutDirs, report: &
     }
     let recorded = old.record().map(|record| record.shortcuts).unwrap_or_default();
     let mut removed = shortcuts::remove(old, dirs, &recorded).removed;
+    removed.extend(hide_sar(old, dirs, report));
     removed.extend(remove_install_files(old)?);
     Ok(removed)
 }

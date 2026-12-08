@@ -280,6 +280,9 @@ pub struct SettingsWindow {
     pub project_name: String,
     pub environment: EnvironmentDraft,
     pub support: bool,
+    pub pack_secret: String,
+    pub saved_pack_secret: String,
+    pub show_pack_secret: bool,
 }
 
 pub struct PlaySession {
@@ -433,6 +436,9 @@ impl StudioState {
                 error: None,
             },
             support: false,
+            pack_secret: crate::compile::read_pack_secret(loaded.project.root()),
+            saved_pack_secret: crate::compile::read_pack_secret(loaded.project.root()),
+            show_pack_secret: false,
         };
         Self {
             project: loaded.project,
@@ -792,6 +798,9 @@ impl StudioState {
     pub fn open_settings(&mut self) {
         self.settings.draft = self.project.settings().clone();
         self.settings.project_name = self.project.name().to_string();
+        self.settings.saved_pack_secret = crate::compile::read_pack_secret(self.project.root());
+        self.settings.pack_secret = self.settings.saved_pack_secret.clone();
+        self.settings.show_pack_secret = false;
         self.settings.open = true;
     }
 

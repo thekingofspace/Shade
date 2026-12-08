@@ -20,6 +20,7 @@ MyGame/
     Server/                server scripts
   plugins/                 Studio plugins
   extensions/              Rust extension crates
+  mods/                    .sar mod archives the game loads (optional)
   sourcemap.json           written by Studio for luau-lsp
   fills.lsp                lsp-shade settings
   types.d.luau             generated Luau types
@@ -28,7 +29,7 @@ MyGame/
   build/                   compiled games
 ```
 
-Studio creates `assets/`, `scenes/` and `extensions/` when it opens a project, if they are missing. `scripts/` and its subfolders only appear when a script without a `DefaultPath` gets its file, and Studio removes a script folder again once moving or deleting scripts leaves it empty. `server.shadeserver` appears on the first save. `environment.shadeenv` appears when you add the first environment value. `plugins/` is only read if you create it; see [Studio plugins](plugins.md). `classes/` appears when you create the first class or enum; see [Shade Script](shade-script.md). `build/` appears after the first compile.
+Studio creates `assets/`, `scenes/` and `extensions/` when it opens a project, if they are missing. `scripts/` and its subfolders only appear when a script without a `DefaultPath` gets its file, and Studio removes a script folder again once moving or deleting scripts leaves it empty. `server.shadeserver` appears on the first save. `environment.shadeenv` appears when you add the first environment value. `plugins/` is only read if you create it; see [Studio plugins](plugins.md). `classes/` appears when you create the first class or enum; see [Shade Script](shade-script.md). `build/` appears after the first compile. `mods/` is only a convention: games load mods from it with [SarService](api/services/SarService.md), and nothing creates it; see [Mods](mods.md).
 
 ## project.shade
 
@@ -132,13 +133,14 @@ Scene names use letters, numbers, spaces, `-` and `_`, up to 64 characters.
 `.shademodel` files in `assets/` hold one instance tree without the `format` wrapper. Studio writes them in two cases:
 
 - **Export as Model** in the Explorer's right-click menu writes `assets/<Name>.shademodel`.
+- `shade-sar` embeds `.shademodel` files from a mod folder; see [Mods](mods.md#folder-layout).
 - Children of **FileStorage** are saved as `assets/<Name>.shademodel` on every save. Removing a child from FileStorage deletes its file on the next save.
 
 A model gets fresh UUIDs each time it is loaded. Models cannot contain services.
 
 ## JSON and the binary format
 
-Files you edit are JSON. Compiled builds store trees in a binary format instead: it starts with the magic bytes `SHDB`, is LZ4 compressed and is at version 4 (version 2 added attributes, 3 shader parameters and textures, 4 tags). The engine checks the magic bytes, so it reads either format from any tree file or model. Compile converts scenes, `shared.shadeshared` and `server.shadeserver` to the binary format and puts them in the encrypted `data.shadepak`. See [Building games](building.md).
+Files you edit are JSON. Compiled builds store trees in a binary format instead: it starts with the magic bytes `SHDB`, is LZ4 compressed and is at version 4 (version 2 added attributes, 3 shader parameters and textures, 4 tags). The engine checks the magic bytes, so it reads either format from any tree file or model. Compile converts scenes, `shared.shadeshared` and `server.shadeserver` to the binary format and puts them in the encrypted [game data](building.md#game-data).
 
 ## environment.shadeenv
 
@@ -302,7 +304,9 @@ A new project also gets `.vscode/settings.json`, if there is none, that points l
 | --- | --- |
 | `.shade/ipc.json` | Port and token of the running Studio. Removed when the project closes. See [Studio IPC](ipc.md). |
 | `.shade/environment.key` | The environment key, as hex. |
-| `.shade/pack.key` | The key that encrypts `data.shadepak` in builds. Created by the first compile. |
+| `.shade/pack.key` | The random key that encrypts the game data in builds when no encryption key is set. Created by the first compile that needs it. |
+| `.shade/pack-key.txt` | The encryption key string from Settings > Compile, if you set one. See [Encryption key](building.md#encryption-key). |
+| `.shade/pak-layout/` | `game.shadecache` and `server.shadecache`: where Compile put every file, so updates only change the paks that changed. Deleting them makes the next update replace every numbered pak. See [Layout cache](building.md#layout-cache). |
 | `.shade/build/` | The Rust crate Compile generates. |
 | `.shade/trash/` | Deleted scripts, and deleted assets under `trash/assets/<timestamp>/`. |
 | `.shade/datastore/` | DataStoreService data while playing in Studio. |
@@ -320,4 +324,4 @@ sourcemap.json
 types.d.luau
 ```
 
-Keep the two keys safe outside git. Without `.shade/environment.key` the environment values cannot be decrypted. Without `.shade/pack.key` the next compile creates a new pack key.
+Keep the keys safe outside git. Without `.shade/environment.key` the environment values cannot be decrypted. Without `.shade/pack.key` (and no encryption key set) the next compile creates a new pack key, which changes all game data.

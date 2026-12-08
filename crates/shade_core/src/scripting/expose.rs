@@ -36,7 +36,7 @@ fn denies_external(script: &Instance) -> bool {
     container.is_some_and(|container| container.deny_external_editing() || container.behaviour().is_some_and(|behaviour| behaviour.deny_external_editing()))
 }
 
-fn calling_script(lua: &Lua) -> Option<Instance> {
+pub(crate) fn calling_script(lua: &Lua) -> Option<Instance> {
     for level in 1..MAX_STACK_WALK {
         let function = lua.inspect_stack(level, |debug| debug.function())?;
         let Some(environment) = function.environment() else {

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::platform::Platform;
 
 pub const BIN: &str = "bin";
+pub const CLI: &str = "cli";
 pub const SOURCE: &str = "source";
 pub const VERSION_FILE: &str = "version";
 pub const RECORD_FILE: &str = "install.json";
@@ -15,6 +16,7 @@ pub const STAGING: &str = ".staging";
 pub const TRASH: &str = ".trash";
 pub const STUDIO: &str = "shade_studio";
 pub const INSTALLER: &str = "shade_installer";
+pub const SAR: &str = "shade-sar";
 const REMEMBERED_FILE: &str = "install.json";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +27,41 @@ pub struct InstallRecord {
     pub installed_at: u64,
     pub source: String,
     pub shortcuts: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub studio: Option<bool>,
+    pub sar: bool,
+    pub sar_version: String,
+}
+
+impl InstallRecord {
+    pub fn has_studio(&self) -> bool {
+        self.studio.unwrap_or(!self.version.is_empty())
+    }
+
+    pub fn clear_studio(&mut self) {
+        self.studio = Some(false);
+        self.version.clear();
+        self.tag.clear();
+        self.source.clear();
+        self.shortcuts.clear();
+    }
+
+    pub fn clear_sar(&mut self) {
+        self.sar = false;
+        self.sar_version.clear();
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Components {
+    pub studio: Option<String>,
+    pub sar: Option<String>,
+}
+
+impl Components {
+    pub fn any(&self) -> bool {
+        self.studio.is_some() || self.sar.is_some()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -100,6 +137,18 @@ impl InstallDir {
         self.bin().join(Platform::current().executable(INSTALLER))
     }
 
+    pub fn cli(&self) -> PathBuf {
+        self.root.join(CLI)
+    }
+
+    pub fn sar_folder(&self) -> PathBuf {
+        self.root.join(Platform::current().sar_folder())
+    }
+
+    pub fn sar(&self) -> PathBuf {
+        self.sar_folder().join(Platform::current().executable(SAR))
+    }
+
     pub fn version_file(&self) -> PathBuf {
         self.root.join(VERSION_FILE)
     }
@@ -120,21 +169,59 @@ impl InstallDir {
         self.root.join(TRASH)
     }
 
+    fn file_version(&self) -> Option<String> {
+        fs::read_to_string(self.version_file()).ok().map(|text| text.trim().to_string()).filter(|text| !text.is_empty())
+    }
+
     pub fn version(&self) -> Option<String> {
-        fs::read_to_string(self.version_file())
-            .ok()
-            .map(|text| text.trim().to_string())
-            .filter(|text| !text.is_empty())
-            .or_else(|| self.record().map(|record| record.version).filter(|version| !version.is_empty()))
+        let record = self.record();
+        if record.as_ref().and_then(|record| record.studio) == Some(false) {
+            return None;
+        }
+        self.file_version().or_else(|| record.map(|record| record.version).filter(|version| !version.is_empty()))
     }
 
     pub fn record(&self) -> Option<InstallRecord> {
-        fs::read(self.record_file()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        let bytes = fs::read(self.record_file()).ok()?;
+        serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)).ok()
+    }
+
+    pub fn current_record(&self) -> InstallRecord {
+        let mut record = self.record().unwrap_or_default();
+        if record.studio.is_none() {
+            record.studio = Some(self.version_file().is_file() || !record.version.is_empty() || self.has_studio());
+        }
+        if record.studio == Some(true)
+            && let Some(version) = self.file_version()
+        {
+            if !crate::version::same(&version, &record.tag) {
+                record.tag = format!("v{}", crate::version::normalize(&version));
+            }
+            record.version = version;
+        }
+        if !record.sar {
+            record.sar_version.clear();
+        }
+        record
+    }
+
+    pub fn components(&self) -> Components {
+        let record = self.current_record();
+        Components { studio: record.has_studio().then(|| record.version.clone()), sar: record.sar.then(|| record.sar_version.clone()) }
     }
 
     pub fn write_record(&self, record: &InstallRecord) -> io::Result<()> {
         let bytes = serde_json::to_vec_pretty(record).map_err(io::Error::other)?;
         write_atomic(&self.record_file(), &bytes)?;
+        if !record.has_studio() {
+            match fs::remove_file(self.version_file()) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => return Ok(()),
+            }
+        }
+        if record.version.is_empty() {
+            return Ok(());
+        }
         write_atomic(&self.version_file(), format!("{}\n", record.version).as_bytes())
     }
 
@@ -246,7 +333,7 @@ pub fn check_folder(root: &Path) -> FolderCheck {
                         if entries.next().is_none() {
                             FolderState::Empty
                         } else {
-                            let conflicts = [BIN, SOURCE, VERSION_FILE, RECORD_FILE, ICON_FILE]
+                            let conflicts = [BIN, CLI, SOURCE, VERSION_FILE, RECORD_FILE, ICON_FILE]
                                 .into_iter()
                                 .filter(|name| root.join(name).exists())
                                 .map(|name| format!("a {name} {}", if root.join(name).is_dir() { "folder" } else { "file" }))

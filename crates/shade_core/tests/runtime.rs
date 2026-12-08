@@ -883,7 +883,7 @@ fn every_service_is_reachable_through_get_service() {
         "#,
     );
     harness.expect_printed(&[
-        "AssetService,CollectionService,ConnectionService,DataStoreService,DebrisService,EnvironmentService,FileStorage,GameModuleService,GameScriptService,GameStorage,GameUI,HttpService,LightingService,LoadingService,MemoryService,MessagingService,NetworkingService,PhysicsService,PopupService,RenderedStorage,RunService,SceneService,SoundService,UserInputService,VoxelService,Workspace",
+        "AssetService,CollectionService,ConnectionService,DataStoreService,DebrisService,EnvironmentService,FileStorage,GameModuleService,GameScriptService,GameStorage,GameUI,HttpService,LightingService,LoadingService,MemoryService,MessagingService,NetworkingService,PhysicsService,PopupService,RenderedStorage,RunService,SarService,SceneService,SoundService,UserInputService,VoxelService,Workspace",
         "true RunService",
     ]);
 }
@@ -1078,6 +1078,9 @@ fn user_input_service_fires_roblox_style_events() {
         print(math.round(ray.Direction.Z), typeof(ray), math.round(ray:Distance(Vector3.new(3, 10, 0))))
         local point, visible = camera:WorldToViewportPoint(Vector3.new(0, 10, 0))
         print(math.round(point.X), math.round(point.Y), visible, camera.ViewportSize.Y)
+        local bounds, onScreen = camera:GetScreenBounds(target)
+        print(typeof(bounds), onScreen, bounds.Min.X < 400 and bounds.Max.X > 400, camera:IsOnScreen(target))
+        print(camera:GetScreenBounds(Instance.new("Model")))
         print(GameUI:GetViewportSize().X)
         GameUI.ViewportSizeChanged:BindAction("resize", function(size)
             print("resized", size.X, size.Y)
@@ -1114,14 +1117,16 @@ fn user_input_service_fires_roblox_style_events() {
         "nil true",
         "-1 Ray 3",
         "400 300 true 600",
+        "Rect true true true",
+        "nil false",
         "800",
-        &mouse_harness.printed().get(5).cloned().unwrap_or_default(),
+        &mouse_harness.printed().get(7).cloned().unwrap_or_default(),
         "clicked",
         "resized 1024 768",
         "focus lost",
         "focus gained",
     ]);
-    assert!(mouse_harness.printed()[5].starts_with("uis focus false"), "{}", mouse_harness.printed()[5]);
+    assert!(mouse_harness.printed()[7].starts_with("uis focus false"), "{}", mouse_harness.printed()[7]);
 }
 
 #[test]
@@ -1394,8 +1399,50 @@ fn bone_rigs_rotate_parts_around_bone_offsets() {
     assert_eq!(shoulder.get_property("Transform").unwrap(), shade_core::instance::Variant::CFrame(shade_core::datatypes::CFrame::IDENTITY));
 }
 
+static PACK_MOUNT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn asset_service_reports_optional_paks_and_installed_assets() {
+    let _mounted = PACK_MOUNT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let harness = Harness::new();
+    let mut files = std::collections::BTreeMap::new();
+    files.insert(String::from("assets/base/readme.txt"), shade_core::pack::PackSource::Bytes(b"base".to_vec()));
+    files.insert(String::from("assets/dlc/forest/forest.json"), shade_core::pack::PackSource::Bytes(b"{}".to_vec()));
+    let groups = shade_core::pack::PakGroups::resolve(vec![shade_core::pack::MetaSource {
+        folder: String::from("assets/dlc/forest"),
+        file: harness.root.join("assets/dlc/forest/.meta"),
+        shown: String::from("assets/dlc/forest/.meta"),
+        text: String::from(r#"{"name": "forest", "required": false}"#),
+    }])
+    .unwrap();
+    let key = shade_core::pack::random_key();
+    let build = shade_core::pack::PackBuild { data: &harness.root, key, cache: None, reuse: &[], groups: &groups };
+    shade_core::pack::build_packs(&build, &files, &|| false).unwrap();
+    std::fs::remove_file(shade_core::pack::pak_path(&harness.root, 1, Some("forest"))).unwrap();
+    shade_core::pack::mount(&harness.root, key).unwrap();
+    harness.run(
+        r#"
+        local AssetService = game:GetService("AssetService")
+        print("base", AssetService:IsAsset("base/readme.txt"), AssetService:ReadAsync("base/readme.txt"))
+        print("dlc", AssetService:IsAsset("dlc/forest/forest.json"), AssetService:IsPakInstalled("forest"))
+        print("other", AssetService:IsAsset("base"), AssetService:IsAsset("../project.shade"), AssetService:IsAsset("nope.txt"))
+        local paks = AssetService:GetPaks()
+        print("paks", #paks, paks[1].Name, paks[1].Required, paks[1].Installed, paks[2].Name, paks[2].Required, paks[2].Installed)
+        print("read", pcall(function() return AssetService:ReadAsync("dlc/forest/forest.json") end))
+        "#,
+    );
+    harness.expect_printed(&[
+        "base true base",
+        "dlc false false",
+        "other false false false",
+        "paks 2 forest false false 0002 true true",
+        "read false Asset dlc/forest/forest.json is in paks/forest.shadepak, which is not installed",
+    ]);
+}
+
 #[test]
 fn packed_builds_run_bytecode_and_read_assets() {
+    let _mounted = PACK_MOUNT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let harness = Harness::new();
     let mut files = std::collections::BTreeMap::new();
     let source = br#"print("from bytecode", script.Name)"#;

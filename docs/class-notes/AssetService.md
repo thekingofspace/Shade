@@ -18,6 +18,52 @@ sound.SoundId = AssetService:GetAsset("audio/click.ogg")
 sound.Parent = game:GetService("SoundService")
 ```
 
+### ReadAsync
+
+Reads any file under `assets/` and returns its bytes as a string, without adding it to the asset store. The calling script yields while the file is read. It raises an error when the file is missing, is a folder, leaves `assets/`, or is in an optional pak that isn't installed (see [Pak groups and DLC](../../building.md#pak-groups-and-dlc)).
+
+```lua
+local AssetService = game:GetService("AssetService")
+local HttpService = game:GetService("HttpService")
+
+local items = HttpService:JSONDecode(AssetService:ReadAsync("data/items.json"))
+```
+
+### IsAsset
+
+Returns `true` when the file at `path` (relative to `assets/`) can be read now, without yielding. In a compiled game the file must be in the game data and its pak must be installed, so it is `false` for the assets of an optional pak (DLC) that the player doesn't have. In Studio and unpacked projects it checks the file under `assets/`, extension assets included. Folders and paths that leave `assets/` give `false`.
+
+```lua
+local AssetService = game:GetService("AssetService")
+
+if AssetService:IsAsset("dlc/forest/forest.json") then
+	print("The forest DLC is installed")
+end
+```
+
+### GetPaks
+
+Returns one table per pak of a compiled game: `Name` (the pak file name without `.shadepak`, such as `"0003"` or `"forest_dlc"`), `Required` and `Installed`. Numbered paks are always required. In Studio and unpacked projects there are no paks and the list is empty. See [Pak groups and DLC](../../building.md#pak-groups-and-dlc).
+
+```lua
+local AssetService = game:GetService("AssetService")
+
+for _, pak in AssetService:GetPaks() do
+	if not pak.Required then
+		print(pak.Name, pak.Installed)
+	end
+end
+```
+
+### IsPakInstalled
+
+Returns `true` when the compiled game has a pak with this name and its file is present. A pak installed while the game runs shows up within a second. In Studio and unpacked projects it returns `false`; use `IsAsset` for checks that should also pass there.
+
+```lua
+local AssetService = game:GetService("AssetService")
+print(AssetService:IsPakInstalled("forest_dlc"))
+```
+
 ### LoadAsync
 
 Reads a file from `assets/` and returns it as an Asset. The path can be a path inside `assets/` or a file name without its extension. If the store already holds an asset with that id, it is returned without reading the disk. The calling script yields while the file is read. It raises an error when the file is missing or is a folder.

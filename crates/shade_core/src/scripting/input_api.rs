@@ -7,7 +7,7 @@ use super::runtime_handle;
 use super::signal_api::LuaSignal;
 use crate::datatypes::{CFrame, Vector2, Vector3};
 use crate::enums::{KeyCode, NormalId, ShadeEnum, UserInputState, UserInputType};
-use crate::input::{InputMessage, InputObjectData, InputPhase, snapshot, viewport_ray, world_to_viewport};
+use crate::input::{InputMessage, InputObjectData, InputPhase, screen_bounds, snapshot, viewport_ray, world_to_viewport};
 use crate::instance::{BasePart, Camera, ClassHandle, DataModel, Instance, WeakInstance};
 use crate::raycast::{RayFilter, raycast};
 use crate::signal::{GameBindableInput, SignalArgs};
@@ -261,6 +261,18 @@ fn project(this: &Instance, point: Vector3) -> mlua::Result<(Vector3, bool)> {
     Ok((Vector3::from_vec3(screen), visible))
 }
 
+fn target_bounds(this: &Instance, target: &Instance) -> mlua::Result<Option<(Vec2, Vec2, bool)>> {
+    let camera = camera_of(this)?;
+    let (cframe, field_of_view) = camera_view(Some(&camera));
+    let boxes: Vec<(CFrame, Vec3)> = target
+        .cast::<BasePart>()
+        .into_iter()
+        .chain(target.descendants().iter().filter_map(|instance| instance.cast::<BasePart>()))
+        .map(|part| part.read(|state| (state.cframe, state.size.to_vec3())))
+        .collect();
+    Ok(screen_bounds(cframe, field_of_view, snapshot().viewport_size, &boxes))
+}
+
 pub fn camera_methods(lua: &Lua) -> mlua::Result<Vec<(&'static str, Function)>> {
     let to_ray = |lua: &Lua| lua.create_function(|_, (this, x, y, depth): (Instance, f32, f32, Option<f32>)| ray_through(&this, x, y, depth));
     let to_screen = |lua: &Lua| lua.create_function(|_, (this, point): (Instance, Vector3)| project(&this, point));
@@ -269,6 +281,19 @@ pub fn camera_methods(lua: &Lua) -> mlua::Result<Vec<(&'static str, Function)>> 
         ("ScreenPointToRay", to_ray(lua)?),
         ("WorldToViewportPoint", to_screen(lua)?),
         ("WorldToScreenPoint", to_screen(lua)?),
+        (
+            "GetScreenBounds",
+            lua.create_function(|_, (this, target): (Instance, Instance)| {
+                Ok(match target_bounds(&this, &target)? {
+                    Some((min, max, visible)) => (Some(crate::datatypes::Rect::from_components(min.x, min.y, max.x, max.y)), visible),
+                    None => (None, false),
+                })
+            })?,
+        ),
+        (
+            "IsOnScreen",
+            lua.create_function(|_, (this, target): (Instance, Instance)| Ok(target_bounds(&this, &target)?.is_some_and(|(_, _, visible)| visible)))?,
+        ),
     ])
 }
 
@@ -620,6 +645,8 @@ function ViewportPointToRay(self, x: number, y: number, depth: number?): Ray
 function ScreenPointToRay(self, x: number, y: number, depth: number?): Ray
 function WorldToViewportPoint(self, point: Vector3): (Vector3, boolean)
 function WorldToScreenPoint(self, point: Vector3): (Vector3, boolean)
+function GetScreenBounds(self, target: Instance): (Rect?, boolean)
+function IsOnScreen(self, target: Instance): boolean
 "#);
 
 crate::luau_types!(crate::typedefs::TypeSection::ClassMembers("UserInputService"), 0, r#"

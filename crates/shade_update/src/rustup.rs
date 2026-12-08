@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
+
 use crate::error::{Error, Result};
 use crate::install::{Event, Stage};
 use crate::platform::Platform;
@@ -25,6 +27,7 @@ pub struct RustOptions {
     pub set_homes: bool,
     pub modify_path: bool,
     pub work: PathBuf,
+    pub record: Option<PathBuf>,
 }
 
 impl RustOptions {
@@ -40,6 +43,7 @@ impl RustOptions {
             set_homes: false,
             modify_path: true,
             work: std::env::temp_dir().join(format!("shade-rustup-{}-{nanos}", std::process::id())),
+            record: record_file(),
         })
     }
 
@@ -52,6 +56,112 @@ impl RustOptions {
 pub struct RustOutcome {
     pub cargo: Option<Tool>,
     pub notes: Vec<String>,
+    pub fresh: bool,
+}
+
+pub const RECORD_FILE: &str = "rust.json";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RustRecord {
+    pub cargo_home: PathBuf,
+    pub rustup_home: PathBuf,
+    pub installed_at: u64,
+}
+
+pub fn record_file() -> Option<PathBuf> {
+    crate::layout::installer_config_dir().map(|folder| folder.join(RECORD_FILE))
+}
+
+pub fn read_record(file: &Path) -> Option<RustRecord> {
+    let record: RustRecord = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+    (fs::symlink_metadata(&record.cargo_home).is_ok() || fs::symlink_metadata(&record.rustup_home).is_ok()).then_some(record)
+}
+
+pub fn installed_by_shade() -> Option<RustRecord> {
+    read_record(&record_file()?)
+}
+
+fn remember_install(options: &RustOptions, outcome: &mut RustOutcome) {
+    let Some(file) = options.record.as_ref().filter(|_| outcome.fresh) else {
+        return;
+    };
+    let record = RustRecord { cargo_home: options.cargo_home.clone(), rustup_home: options.rustup_home.clone(), installed_at: crate::layout::now() };
+    let written = serde_json::to_vec_pretty(&record).map_err(std::io::Error::other).and_then(|bytes| crate::layout::write_atomic(file, &bytes));
+    if let Err(error) = written {
+        outcome.notes.push(format!("Could not note that Shade installed this Rust ({}: {error}), so uninstalling Shade will leave it alone.", file.display()));
+    }
+}
+
+pub fn update_args(platform: Platform) -> Vec<String> {
+    vec![String::from("update"), stable_toolchain(platform).to_string()]
+}
+
+pub fn parse_check(text: &str, platform: Platform) -> Option<bool> {
+    let toolchain = stable_toolchain(platform);
+    text.lines()
+        .map(str::trim)
+        .find(|line| line.starts_with(toolchain) && !line.starts_with("rustup"))
+        .map(|line| line.to_ascii_lowercase().contains("update available"))
+}
+
+pub fn check_update(rustup: &Path, platform: Platform) -> Option<bool> {
+    let (_, text) = toolchain::probe_output(rustup, &["check"])?;
+    parse_check(&text, platform)
+}
+
+pub fn update(rustup: &Path, report: &mut dyn FnMut(Event), cancel: &AtomicBool) -> Result<RustOutcome> {
+    let options = RustOptions::new()?;
+    let args = update_args(options.platform);
+    report(Event::Stage(Stage::Rust, format!("Running rustup {}", args.join(" "))));
+    run_logged(rustup, &args, &options, None, report, cancel)?;
+    let cargo = verify_cargo(&options).ok();
+    if let Some(cargo) = &cargo {
+        report(Event::Note(format!("Rust is ready: {}.", cargo.version)));
+    }
+    Ok(RustOutcome { cargo, notes: Vec::new(), fresh: false })
+}
+
+pub fn remove(report: &mut dyn FnMut(Event), cancel: &AtomicBool) -> Result<Vec<PathBuf>> {
+    let file = record_file().ok_or_else(|| Error::new("Could not work out where the installer keeps its settings."))?;
+    remove_recorded(&file, report, cancel)
+}
+
+pub fn remove_recorded(file: &Path, report: &mut dyn FnMut(Event), cancel: &AtomicBool) -> Result<Vec<PathBuf>> {
+    let Some(record) = read_record(file) else {
+        let _ = fs::remove_file(file);
+        return Err(Error::new("Rust wasn't installed by Shade, so the installer leaves it alone. Remove it yourself with rustup self uninstall."));
+    };
+    let mut options = RustOptions::new().unwrap_or_else(|_| RustOptions {
+        platform: Platform::current(),
+        dist: DIST.to_string(),
+        cargo_home: record.cargo_home.clone(),
+        rustup_home: record.rustup_home.clone(),
+        set_homes: true,
+        modify_path: false,
+        work: std::env::temp_dir(),
+        record: None,
+    });
+    options.cargo_home = record.cargo_home.clone();
+    options.rustup_home = record.rustup_home.clone();
+    options.set_homes = true;
+    let rustup = options.cargo_bin().join(options.platform.executable("rustup"));
+    report(Event::Stage(Stage::Removing, format!("Removing Rust from {} and {}", record.cargo_home.display(), record.rustup_home.display())));
+    if rustup.is_file() {
+        let args = [String::from("self"), String::from("uninstall"), String::from("-y")];
+        run_logged(&rustup, &args, &options, Some(UNINSTALL_TIMEOUT), report, cancel)?;
+    } else {
+        report(Event::Note(format!("{} is gone, so only the leftover folders are removed.", rustup.display())));
+    }
+    let mut removed = Vec::new();
+    for folder in [&record.cargo_home, &record.rustup_home] {
+        if fs::symlink_metadata(folder).is_ok() {
+            crate::replace::remove_tree(folder)?;
+        }
+        removed.push(folder.clone());
+    }
+    let _ = fs::remove_file(file);
+    Ok(removed)
 }
 
 pub fn init_name(platform: Platform) -> String {
@@ -350,6 +460,7 @@ fn install_rustup(options: &RustOptions, report: &mut dyn FnMut(Event), cancel: 
                 outcome.notes.push(format!("rustup added {} to PATH. Open a new terminal (or sign in again) to use cargo there; Studio finds it either way.", options.cargo_bin().display()));
             }
             outcome.cargo = Some(cargo);
+            outcome.fresh = fresh;
             Ok(outcome)
         }
         Err(error) => {
@@ -369,7 +480,7 @@ fn run_rustup(rustup: &Path, commands: &[Vec<String>], snapshots: Vec<Snapshot>,
         }
     }
     let cargo = verify_cargo(options).ok();
-    Ok(RustOutcome { cargo, notes: Vec::new() })
+    Ok(RustOutcome { cargo, notes: Vec::new(), fresh: false })
 }
 
 fn sysroot(options: &RustOptions) -> Option<PathBuf> {
@@ -385,7 +496,7 @@ fn sysroot(options: &RustOptions) -> Option<PathBuf> {
 
 pub fn setup(plan: &RustPlan, options: &RustOptions, report: &mut dyn FnMut(Event), cancel: &AtomicBool) -> Result<RustOutcome> {
     let result = match plan {
-        RustPlan::Ready => Ok(RustOutcome { cargo: None, notes: vec![String::from("Rust is already installed.")] }),
+        RustPlan::Ready => Ok(RustOutcome { cargo: None, notes: vec![String::from("Rust is already installed.")], fresh: false }),
         RustPlan::Manual(message) => Err(Error::new(message.clone())),
         RustPlan::Install => install_rustup(options, report, cancel),
         RustPlan::Toolchain { rustup } => {
@@ -399,10 +510,12 @@ pub fn setup(plan: &RustPlan, options: &RustOptions, report: &mut dyn FnMut(Even
         }
     };
     let _ = crate::replace::remove_tree(&options.work);
-    if let Ok(outcome) = &result
-        && let Some(cargo) = &outcome.cargo
-    {
-        report(Event::Note(format!("Rust is ready: {}.", cargo.version)));
+    let mut result = result;
+    if let Ok(outcome) = &mut result {
+        remember_install(options, outcome);
+        if let Some(cargo) = &outcome.cargo {
+            report(Event::Note(format!("Rust is ready: {}.", cargo.version)));
+        }
     }
     result
 }

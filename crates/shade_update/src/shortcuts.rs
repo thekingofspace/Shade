@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::layout::InstallDir;
+use crate::user_path::UserPath;
 
 pub const APP_ID: &str = "shade-studio";
 pub const DESKTOP_ENTRY: &str = "shade-studio.desktop";
@@ -46,10 +47,18 @@ pub struct ShortcutDirs {
     pub icons: Option<PathBuf>,
     pub command: Option<PathBuf>,
     pub create_desktop: bool,
+    pub user_path: UserPath,
 }
 
 fn env_path(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from)
+}
+
+pub fn command_dir() -> Option<PathBuf> {
+    if cfg!(windows) {
+        return None;
+    }
+    env_path("SHADE_COMMAND_DIR").or_else(|| crate::layout::home().map(|home| home.join(".local").join("bin")))
 }
 
 #[cfg(not(windows))]
@@ -125,6 +134,7 @@ impl ShortcutDirs {
                 icons: None,
                 command: None,
                 create_desktop,
+                user_path: UserPath::detect(),
             }
         }
         #[cfg(not(windows))]
@@ -134,10 +144,19 @@ impl ShortcutDirs {
                 desktop: desktop_override.or_else(xdg_desktop),
                 menu: env_path("SHADE_MENU_DIR").or_else(|| data.as_ref().map(|data| data.join("applications"))),
                 icons: env_path("SHADE_ICONS_DIR").or_else(|| data.as_ref().map(|data| data.join("icons").join("hicolor").join("256x256").join("apps"))),
-                command: env_path("SHADE_COMMAND_DIR").or_else(|| crate::layout::home().map(|home| home.join(".local").join("bin"))),
+                command: command_dir(),
                 create_desktop,
+                user_path: UserPath::detect(),
             }
         }
+    }
+
+    pub fn commands() -> Self {
+        Self { command: command_dir(), user_path: UserPath::detect(), ..Default::default() }
+    }
+
+    pub fn sar_link(&self) -> Option<PathBuf> {
+        self.command.as_ref().map(|folder| folder.join(crate::layout::SAR))
     }
 
     fn link_name() -> &'static str {

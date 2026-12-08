@@ -36,6 +36,7 @@ pub mod cursor;
 pub mod detector;
 pub mod http;
 pub mod render;
+pub mod sar;
 pub mod scene;
 pub mod scripting;
 pub mod shading;

@@ -208,3 +208,42 @@ Returns a rough size estimate, in bytes, of one table, or of all tables when `na
 local MemoryService = game:GetService("MemoryService")
 print(MemoryService:GetMemoryUsage(), "bytes in memory tables")
 ```
+
+### KeepSAR
+
+```lua
+MemoryService:KeepSAR(sar: SarFolder): ()
+```
+
+Keeps a mod loaded with [SarService](SarService.md) for every later scene. When the next scene starts, a fresh copy of the mod is placed in its SarService and the mod's entry point runs again, after the scene's own scripts start. Only the archive is kept: changes to the mod's instances and its scripts' variables are not, so keep state in memory tables. Keeping a mod twice is the same as once. It raises an error for anything that isn't a loaded SarFolder, and on the server, which never switches scenes. See [Mods](../../mods.md#keeping-a-mod-across-scenes).
+
+```lua
+local MemoryService = game:GetService("MemoryService")
+local SarService = game:GetService("SarService")
+
+MemoryService:KeepSAR(SarService:LoadAsync("mods/Lanterns.sar"))
+```
+
+### ReleaseSAR
+
+```lua
+MemoryService:ReleaseSAR(sar: SarFolder): boolean
+```
+
+Stops keeping a mod and returns whether it was kept. The mod stays loaded until the scene ends; use `SarService:Unload` to remove it now.
+
+### IsSARKept
+
+```lua
+MemoryService:IsSARKept(sar: SarFolder): boolean
+```
+
+Returns whether `KeepSAR` keeps this mod.
+
+### GetKeptSARs
+
+```lua
+MemoryService:GetKeptSARs(): { SarFolder }
+```
+
+Returns the kept mods loaded in this scene.

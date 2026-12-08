@@ -38,6 +38,10 @@ impl Repository {
         format!("{}/repos/{}/releases/latest", self.api, self.slug)
     }
 
+    pub fn tag_release_url(&self, tag: &str) -> String {
+        format!("{}/repos/{}/releases/tags/{tag}", self.api, self.slug)
+    }
+
     pub fn git_url(&self) -> String {
         format!("{}/{}.git", self.web, self.slug)
     }
@@ -142,6 +146,10 @@ impl Release {
         self.asset(platform.installer_asset())
     }
 
+    pub fn sar(&self, platform: Platform) -> Option<&Asset> {
+        self.asset(platform.sar_asset())
+    }
+
     pub fn is_stable(&self) -> bool {
         !self.prerelease && crate::version::parse(&self.tag).is_some_and(|version| version.pre.is_empty())
     }
@@ -183,6 +191,19 @@ pub fn fetch_latest_if_changed(repository: &Repository, etag: Option<&str>) -> R
     let etag = crate::http::header(&response, "etag");
     let bytes = response.body_mut().read_to_vec().map_err(|error| Error::new(format!("Could not read the release from GitHub: {error}")))?;
     Ok(Fetched::Release { release: parse_release(&bytes)?, etag })
+}
+
+pub fn fetch_tag(repository: &Repository, tag: &str) -> Result<Release> {
+    let url = repository.tag_release_url(tag);
+    let mut response = crate::http::get(&url, &[ACCEPT, API_VERSION])?;
+    if response.status().as_u16() == 404 {
+        return Err(Error::new(format!("{} has no {tag} release.", repository.slug)));
+    }
+    if !response.status().is_success() {
+        return Err(crate::http::status_error(&url, &mut response));
+    }
+    let bytes = response.body_mut().read_to_vec().map_err(|error| Error::new(format!("Could not read the release from GitHub: {error}")))?;
+    parse_release(&bytes)
 }
 
 pub fn fetch_latest(repository: &Repository) -> Result<Release> {

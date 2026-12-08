@@ -3,7 +3,7 @@ use crate::roblox::NoteKind;
 use crate::state::StudioState;
 use crate::ui::Action;
 
-const KINDS: [NoteKind; 4] = [NoteKind::Script, NoteKind::Emptied, NoteKind::Replaced, NoteKind::Skipped];
+const KINDS: [NoteKind; 5] = [NoteKind::Script, NoteKind::Warning, NoteKind::Emptied, NoteKind::Replaced, NoteKind::Skipped];
 
 pub fn report_window(ctx: &egui::Context, state: &StudioState, actions: &mut Vec<Action>) {
     let Some(report) = &state.roblox_report else {
@@ -22,7 +22,7 @@ pub fn report_window(ctx: &egui::Context, state: &StudioState, actions: &mut Vec
                     continue;
                 }
                 let color = match kind {
-                    NoteKind::Script | NoteKind::Emptied => ui.visuals().warn_fg_color,
+                    NoteKind::Script | NoteKind::Emptied | NoteKind::Warning => ui.visuals().warn_fg_color,
                     NoteKind::Skipped => ui.visuals().error_fg_color,
                     NoteKind::Replaced => ui.visuals().text_color(),
                 };

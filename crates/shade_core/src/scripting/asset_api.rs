@@ -111,6 +111,7 @@ fn bytes_of(value: &Value) -> mlua::Result<Vec<u8>> {
 
 fn get_asset(lua: &Lua, (_, path): (Instance, String)) -> mlua::Result<LuaAssetRef> {
     let normalized = path.trim().replace('\\', "/");
+    let normalized = super::sar_api::scoped_asset(lua, &normalized).unwrap_or(normalized);
     let (file, part) = crate::mesh::split_mesh_id(&normalized);
     let file = safe_relative_path(file).ok_or_else(|| Error::runtime(format!("{path} is not a valid asset path")))?;
     let vfs = asset_root(lua)?;
@@ -125,6 +126,7 @@ fn get_asset(lua: &Lua, (_, path): (Instance, String)) -> mlua::Result<LuaAssetR
 
 pub fn asset_methods(lua: &Lua, wrap_yielding: &Function) -> mlua::Result<Vec<(&'static str, Function)>> {
     let load = lua.create_function(|lua, (thread, _, path): (Thread, Instance, String)| {
+        let path = super::sar_api::scoped_asset(lua, &path).unwrap_or(path);
         if let Some(asset) = store().get(&path) {
             return Ok((true, Some(LuaAsset(asset))));
         }
@@ -172,12 +174,26 @@ pub fn asset_methods(lua: &Lua, wrap_yielding: &Function) -> mlua::Result<Vec<(&
         Ok((false, None::<String>))
     })?;
     let read = lua.create_function(|lua, (thread, _, path): (Thread, Instance, String)| {
+        let path = super::sar_api::scoped_asset(lua, &path).unwrap_or(path);
         let relative = safe_relative_path(path.trim()).ok_or_else(|| Error::runtime(format!("{path} is not a valid asset path")))?;
         let vfs = asset_root(lua)?;
         let remote = runtime_handle(lua)?.scheduler.remote();
         spawn(async move {
-            let args = match vfs.find(&relative) {
-                None => ResumeArgs::Failure(format!("Asset {relative} was not found")),
+            let absolute = vfs.absolute(&relative);
+            let found = vfs.find(&relative).or_else(|| {
+                crate::pack::is_file(&absolute).then(|| crate::vfs::VfsEntry {
+                    path: relative.clone(),
+                    parent: String::new(),
+                    name: String::new(),
+                    extension: String::new(),
+                    is_dir: false,
+                })
+            });
+            let args = match found {
+                None => match crate::pack::missing_pak(&absolute) {
+                    Some(pak) => ResumeArgs::Failure(format!("Asset {relative} is in {pak}, which is not installed")),
+                    None => ResumeArgs::Failure(format!("Asset {relative} was not found")),
+                },
                 Some(entry) if entry.is_dir => ResumeArgs::Failure(format!("{relative} is a folder, not a file")),
                 Some(entry) => match vfs.read(&entry.path).await {
                     Ok(bytes) => ResumeArgs::success(ResumeArgs::Callback(Box::new(move |lua| {
@@ -208,7 +224,32 @@ pub fn asset_methods(lua: &Lua, wrap_yielding: &Function) -> mlua::Result<Vec<(&
         ),
         ("Remove", lua.create_function(|_, (_, id): (Instance, String)| Ok(store().remove(&id)))?),
         ("GetIds", lua.create_function(|_, _: Instance| Ok(store().ids()))?),
+        ("IsAsset", lua.create_function(is_asset)?),
+        ("GetPaks", lua.create_function(get_paks)?),
+        ("IsPakInstalled", lua.create_function(|_, (_, name): (Instance, String)| Ok(crate::pack::is_pak_installed(&name)))?),
     ])
+}
+
+fn is_asset(lua: &Lua, (_, path): (Instance, String)) -> mlua::Result<bool> {
+    let path = path.trim().replace('\\', "/");
+    let path = super::sar_api::scoped_asset(lua, &path).unwrap_or(path);
+    let Some(relative) = safe_relative_path(&path) else {
+        return Ok(false);
+    };
+    Ok(crate::pack::is_file(&asset_root(lua)?.absolute(&relative)))
+}
+
+fn get_paks(lua: &Lua, _: Instance) -> mlua::Result<mlua::Table> {
+    let paks = crate::pack::paks();
+    let list = lua.create_table_with_capacity(paks.len(), 0)?;
+    for pak in paks {
+        let entry = lua.create_table_with_capacity(0, 3)?;
+        entry.set("Name", pak.name)?;
+        entry.set("Required", pak.required)?;
+        entry.set("Installed", pak.installed)?;
+        list.push(entry)?;
+    }
+    Ok(list)
 }
 
 crate::luau_types!(crate::typedefs::TypeSection::Declarations, 29, r#"
@@ -232,6 +273,9 @@ end
 
 crate::luau_types!(crate::typedefs::TypeSection::ClassMembers("AssetService"), 1, r#"
 function GetAsset(self, path: string): AssetRef
+function IsAsset(self, path: string): boolean
+function GetPaks(self): { { Name: string, Required: boolean, Installed: boolean } }
+function IsPakInstalled(self, name: string): boolean
 "#);
 
 crate::luau_types!(crate::typedefs::TypeSection::ClassMembers("AssetService"), 0, r#"

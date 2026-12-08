@@ -12,6 +12,7 @@ naga = { version = "30.0.2", features = ["wgsl-in"] }
 [dependencies]
 shade_class.workspace = true
 shade_net.workspace = true
+shade_sar.workspace = true
 bevy.workspace = true
 mlua.workspace = true
 tokio.workspace = true
@@ -23,8 +24,9 @@ parking_lot.workspace = true
 inventory.workspace = true
 chacha20poly1305.workspace = true
 getrandom.workspace = true
-hex.workspace = true
+hex = { workspace = true, features = ["serde"] }
 lz4_flex.workspace = true
+blake3.workspace = true
 avian3d.workspace = true
 image = { workspace = true, features = ["png", "jpeg", "ico", "hdr", "exr"] }
 winit = { version = "0.30.13", default-features = false }

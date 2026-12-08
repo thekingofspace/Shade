@@ -84,6 +84,10 @@
         "title": "Importing and exporting models"
       },
       {
+        "path": "mods",
+        "title": "Mods (SAR files)"
+      },
+      {
         "path": "performance",
         "title": "Performance"
       },
@@ -282,6 +286,10 @@
       {
         "path": "api/services/MemoryService",
         "title": "MemoryService"
+      },
+      {
+        "path": "api/services/SarService",
+        "title": "SarService"
       },
       {
         "path": "api/services/DataStoreService",
@@ -495,6 +503,10 @@
           {
             "path": "api/classes/RunService",
             "title": "RunService"
+          },
+          {
+            "path": "api/classes/SarService",
+            "title": "SarService"
           },
           {
             "path": "api/classes/SceneService",
@@ -732,6 +744,10 @@
         "title": "Scripting",
         "pages": [
           {
+            "path": "api/classes/AssetReference",
+            "title": "AssetReference"
+          },
+          {
             "path": "api/classes/BaseScript",
             "title": "BaseScript"
           },
@@ -742,6 +758,10 @@
           {
             "path": "api/classes/ModuleScript",
             "title": "ModuleScript"
+          },
+          {
+            "path": "api/classes/SarFolder",
+            "title": "SarFolder"
           },
           {
             "path": "api/classes/Script",

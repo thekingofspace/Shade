@@ -7,7 +7,7 @@ use bevy::prelude::Resource;
 use bevy_egui::egui;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use shade_update::notes::{NoteLine, note_lines};
-use shade_update::{Event, InstallDir, InstallOptions, Release, Repository, format_size};
+use shade_update::{Event, InstallDir, InstallOptions, Release, Repository, SarChange, ShortcutDirs, format_size};
 
 use crate::settings::StudioSettings;
 
@@ -16,11 +16,18 @@ const PERIODIC_MAX_AGE: Duration = Duration::from_secs(3 * 60 * 60);
 const CACHE_FILE: &str = "update-check.json";
 const RUNNING: &str = env!("CARGO_PKG_VERSION");
 
+struct Done {
+    version: String,
+    warnings: Vec<String>,
+    sar: Option<SarChange>,
+}
+
 enum Message {
-    Located(Result<InstallDir, String>, Option<String>),
+    Located(Result<InstallDir, String>, Option<String>, Option<String>),
     Checked(Result<Release, String>, bool),
     Progress(Event),
-    Finished(Result<String, shade_update::Error>),
+    Finished(Result<Done, shade_update::Error>),
+    Sar(Result<Option<String>, String>, String),
 }
 
 #[derive(Clone)]
@@ -52,6 +59,11 @@ pub struct Updates {
     cancel: Arc<AtomicBool>,
     restart: Option<PathBuf>,
     repository: Repository,
+    warnings: Vec<String>,
+    sar: Option<String>,
+    sar_busy: bool,
+    sar_confirm: bool,
+    sar_message: Option<Result<String, String>>,
 }
 
 impl Default for Updates {
@@ -74,6 +86,11 @@ impl Default for Updates {
             cancel: Arc::new(AtomicBool::new(false)),
             restart: None,
             repository: Repository::from_env(),
+            warnings: Vec::new(),
+            sar: None,
+            sar_busy: false,
+            sar_confirm: false,
+            sar_message: None,
         }
     }
 }
@@ -90,10 +107,11 @@ impl Updates {
             shade_core::tasks::spawn_blocking(move || {
                 let location = std::env::current_exe().map_err(|error| error.to_string()).and_then(|executable| InstallDir::from_executable(&executable));
                 let on_disk = location.as_ref().ok().and_then(InstallDir::version);
+                let sar = location.as_ref().ok().and_then(|install| install.components().sar);
                 if let Ok(install) = &location {
                     install.clean_trash();
                 }
-                let _ = tx.send(Message::Located(location, on_disk));
+                let _ = tx.send(Message::Located(location, on_disk, sar));
             });
         }
         while let Ok(message) = self.rx.try_recv() {
@@ -135,10 +153,11 @@ impl Updates {
 
     fn receive(&mut self, message: Message, settings: &mut StudioSettings) {
         match message {
-            Message::Located(location, on_disk) => {
+            Message::Located(location, on_disk, sar) => {
                 let installed = location.is_ok();
                 self.location = Some(location);
                 self.on_disk = on_disk;
+                self.sar = sar;
                 if installed && shade_update::version::is_newer(&self.on_disk(), RUNNING) {
                     self.phase = Phase::Installed(Release { version: self.on_disk(), ..Default::default() });
                 } else if installed && settings.check_updates {
@@ -187,13 +206,29 @@ impl Updates {
                     }
                 }
             }
+            Message::Sar(result, message) => {
+                self.sar_busy = false;
+                match result {
+                    Ok(sar) => {
+                        self.sar = sar;
+                        self.sar_message = Some(Ok(message));
+                    }
+                    Err(error) => self.sar_message = Some(Err(error)),
+                }
+            }
             Message::Finished(result) => {
                 let Phase::Updating { release, .. } = self.phase.clone() else {
                     return;
                 };
                 match result {
-                    Ok(version) => {
-                        self.on_disk = Some(version);
+                    Ok(done) => {
+                        self.on_disk = Some(done.version);
+                        self.warnings = done.warnings;
+                        match done.sar {
+                            Some(SarChange::Installed { version, .. }) => self.sar = Some(version),
+                            Some(SarChange::Removed | SarChange::Unavailable) => self.sar = None,
+                            Some(SarChange::Kept { .. }) | None => {}
+                        }
                         self.later = false;
                         self.phase = Phase::Installed(release);
                     }
@@ -222,9 +257,83 @@ impl Updates {
             let mut report = move |event: Event| {
                 let _ = progress.send(Message::Progress(event));
             };
-            let result = shade_update::install(&options, &release, &mut report, &cancel).map(|outcome| outcome.version);
+            let result = shade_update::install(&options, &release, &mut report, &cancel).map(|outcome| Done { version: outcome.version, warnings: outcome.warnings, sar: outcome.sar });
             let _ = tx.send(Message::Finished(result));
         });
+    }
+
+    fn change_sar(&mut self, install: bool) {
+        let Some(Ok(location)) = self.location.clone() else {
+            return;
+        };
+        self.sar_busy = true;
+        self.sar_confirm = false;
+        self.sar_message = None;
+        let tx = self.tx.clone();
+        let mut options = InstallOptions::new(location.clone());
+        options.repository = self.repository.clone();
+        let release = self.release.clone();
+        shade_core::tasks::spawn_blocking(move || {
+            let message = if install {
+                match shade_update::manage::install_sar(&options, release.as_ref(), &mut |_| {}, &AtomicBool::new(false)) {
+                    Ok(outcome) => Message::Sar(Ok(Some(outcome.version.clone())), format!("shade-sar {} is installed in {}. Open a new terminal to use the shade-sar command.", outcome.version, outcome.path.display())),
+                    Err(error) => Message::Sar(Err(format!("shade-sar was not installed: {error}")), String::new()),
+                }
+            } else {
+                match shade_update::sar::remove(&location, &ShortcutDirs::commands(), &mut |_| {}) {
+                    Ok(_) => Message::Sar(Ok(None), String::from("shade-sar was removed.")),
+                    Err(error) => Message::Sar(Err(format!("shade-sar was not removed: {error}")), String::new()),
+                }
+            };
+            let _ = tx.send(message);
+        });
+    }
+
+    fn sar_row(&mut self, ui: &mut egui::Ui) {
+        ui.label("shade-sar");
+        ui.vertical(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                match &self.sar {
+                    Some(version) => ui.label(format!("{version} (the shade-sar command for building .sar mods)")),
+                    None => ui.weak("Not installed"),
+                };
+                let busy = self.sar_busy || matches!(self.phase, Phase::Updating { .. });
+                if self.sar_busy {
+                    ui.spinner();
+                } else if self.sar.is_some() {
+                    if ui.add_enabled(!busy, egui::Button::new("Remove").small()).clicked() {
+                        self.sar_confirm = true;
+                    }
+                } else if ui
+                    .add_enabled(!busy, egui::Button::new("Install").small())
+                    .on_hover_text("Installs the shade-sar that matches this Studio, so .sar mods can be built from a terminal.")
+                    .clicked()
+                {
+                    self.change_sar(true);
+                }
+            });
+            if self.sar_confirm {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Remove shade-sar and its command?");
+                    if ui.small_button("Remove").clicked() {
+                        self.change_sar(false);
+                    }
+                    if ui.small_button("Keep it").clicked() {
+                        self.sar_confirm = false;
+                    }
+                });
+            }
+            match &self.sar_message {
+                Some(Ok(message)) => {
+                    ui.weak(message);
+                }
+                Some(Err(error)) => {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+                None => {}
+            }
+        });
+        ui.end_row();
     }
 
     fn request_restart(&mut self) {
@@ -360,6 +469,9 @@ impl Updates {
             Phase::Installed(release) => {
                 ui.label(egui::RichText::new(format!("Shade {} is installed. Restart to load it?", release.version)).strong().size(15.0));
                 ui.weak("Studio asks to save unsaved changes first and reopens this project.");
+                for warning in &self.warnings {
+                    ui.colored_label(ui.visuals().warn_fg_color, warning);
+                }
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     if ui.button(egui::RichText::new("Restart now").strong()).clicked() {
@@ -460,6 +572,9 @@ impl Updates {
                 ui.label("Location");
                 ui.add(egui::Label::new(self.location_reason()).wrap());
                 ui.end_row();
+                if self.installed() {
+                    self.sar_row(ui);
+                }
             });
             ui.separator();
             self.phase_body(ui, settings, false);

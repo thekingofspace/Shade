@@ -45,11 +45,13 @@ The **Compile** tab of the Settings window, and two fields on the **Project** ta
 | Icon | `icon` | none | An image under `assets/` shown as the game window's icon (Windows and X11). The game name is also the window title. Scripts can change both with `game.WindowTitle` and `game.WindowIcon`. |
 | Splash screen | `show_splash` | on | Shows the "Made with Shade" splash when a compiled game starts. See [Splash screen](#splash-screen). |
 
+**Settings > Compile > Encryption key** is the one compile setting that is not in `project.shade`, because `project.shade` ships in plain text next to every build. See [Encryption key](#encryption-key).
+
 ### Splash screen
 
 With **Settings > Project > Splash screen** on (the default), a compiled game opens with a short "Made with Shade" splash: a dark background appears, the Shade logo and wordmark fade in, stay for about 1.7 seconds and fade out, and then the background fades away to show the game. The whole splash takes about 3.6 seconds. Its clock starts once the window is actually showing the splash, so a slow first frame doesn't eat the fade-in, and each frame advances it by at most 1/30 of a second.
 
-- It only runs in compiled games, that is when the game data comes from `data.shadepak`. Studio's Play and `shade_player` run on a project folder never show it.
+- It only runs in compiled games, that is when the game data comes from the packed [game data](#game-data). Studio's Play and `shade_player` run on a project folder never show it.
 - It doesn't delay loading. The start scene loads and LoadingService scripts run behind it from the first frame, so the game's own loading screen is already up when the splash fades away.
 - A click, key, touch or gamepad button skips to the fade-out once the logo has been fading in for 0.75 seconds.
 - While it is up, keyboard, mouse and gamepad input don't reach the game (no `InputBegan`, no GUI clicks). Input comes back once the splash is gone and every key and button has been released, or at most one second later.
@@ -58,14 +60,15 @@ With **Settings > Project > Splash screen** on (the default), a compiled game op
 
 Turning the setting off and pressing **Apply** shows a short note asking you to consider supporting Shade on Patreon. It appears once each time you switch the splash off and never blocks the change. **Help > Support Shade on Patreon** opens the same page.
 
-The setting is read from the copy of `project.shade` inside `data.shadepak`, so editing the `project.shade` next to a build doesn't change it. Compile again after changing it.
+The setting is read from the copy of `project.shade` inside the packed game data, so editing the `project.shade` next to a build doesn't change it. Compile again after changing it.
 
 ## What Compile does
 
-1. Reads `.shade/pack.key`, or creates it with 32 random bytes. Every build of the project uses this key.
-2. Writes a Rust crate to `.shade/build/` that links `shade_player`, `shade_server` and every crate in `extensions/`.
-3. Runs `cargo build --bins --target <triple>` on that crate for each platform, with `--release` when the release setting is on.
-4. Packages a game folder, and a server folder if enabled, for each platform.
+1. Checks every `.meta` file (see [Pak groups and DLC](#pak-groups-and-dlc)) and stops with their errors before building anything.
+2. Picks the pack key: from `SHADE_PACK_KEY` or the encryption key setting when one is set (see [Encryption key](#encryption-key)), otherwise from `.shade/pack.key`, which it creates with 32 random bytes the first time. The Output says which one it used.
+3. Writes a Rust crate to `.shade/build/` that links `shade_player`, `shade_server` and every crate in `extensions/`.
+4. Runs `cargo build --bins --target <triple>` on that crate for each platform, with `--release` when the release setting is on.
+5. Packages a game folder, and a server folder if enabled, for each platform. For each one the Output reports the game data, for example `Linux game data: 412 file(s) in 14 pak(s), 220.4 MB (2 written, 9.8 MB; 12 reused)`.
 
 The generated crate looks like this:
 
@@ -129,7 +132,12 @@ MyGame/build/
       MyGame                    the game (MyGame.exe on Windows)
       game/
         project.shade
-        data.shadepak
+        data.shadepak           the encrypted index of the game data
+        paks/
+          0001.shadepak         the game data itself, split over pak files
+          0002.shadepak
+          forest_dlc.shadepak   a named pak group, see Pak groups and DLC
+          ...
         environment.shadeenv    only if there are Client or Both values
         .shade/environment.key  only if there are Client or Both values
     MyGameServer/
@@ -137,17 +145,18 @@ MyGame/build/
       server/
         project.shade
         data.shadepak
+        paks/
         environment.shadeenv    only if there are Server or Both values
         .shade/environment.key  only with "Ship environment key with server"
   Windows/
     ...
 ```
 
-Each compile deletes and rewrites the game and server folders for the platforms it builds. A running build reads everything from `data.shadepak` and does not create project folders such as `scripts/` or `assets/` next to it.
+Each compile replaces the game and server folders for the platforms it builds. Paks whose content did not change are carried over from the previous build (see [Small updates](#small-updates)). A running build reads everything from the game data and does not create project folders such as `scripts/` or `assets/` next to it.
 
-### data.shadepak
+### Game data
 
-`data.shadepak` holds the project's data, encrypted:
+The game data holds the project's data, encrypted:
 
 | Game pack | Server pack |
 | --- | --- |
@@ -160,12 +169,128 @@ Each compile deletes and rewrites the game and server folders for the platforms 
 
 - `.luau` files are compiled to Luau bytecode. A script with a syntax error stops the compile.
 - Scenes, `shared.shadeshared` and `server.shadeserver` are converted to the [binary format](project-files.md#json-and-the-binary-format).
-- Files and folders whose names start with `.` are skipped.
+- Files and folders whose names start with `.` are skipped, so `.meta` files are never packed.
 - A `DefaultPath` folder (or SyncFolder) that belongs to the other build is left out, even when it sits inside `scripts/` or inside another `DefaultPath` folder.
-- `project.shade` is packed as it is. A running build reads its settings from the packed copy; the copy next to `data.shadepak` only marks the folder as a game.
+- `project.shade` is packed as it is. A running build reads its settings from the packed copy; the plain copy next to `data.shadepak` only marks the folder as a game.
 - Nothing else from the project folder is packed.
 
-Each file is LZ4 compressed and encrypted with ChaCha20-Poly1305 under the pack key. The list of files is encrypted too. The file starts with the magic bytes `SHPK`. A build only opens a pack made with its own key; any other key fails with `the pack key does not match this build`. When a pack is mounted, every engine read of project data goes through it.
+#### Index and paks
+
+The data is split over several files:
+
+- `data.shadepak` is only the index: the list of paks and, for each packed file, which pak holds it and where. It starts with the magic bytes `SHPK` (format version 2) and is encrypted as a whole.
+- `paks/*.shadepak` hold the files themselves. Numbered paks (`0001.shadepak`, …) come from the size tiers below; named ones come from [pak groups](#pak-groups-and-dlc). Each pak starts with the magic bytes `SHPA`, a format version and a 32-byte content id, followed by its files in path order.
+
+Each file is LZ4 compressed and encrypted with ChaCha20-Poly1305 under the pack key, with the file's path as associated data. A build only opens game data made with its own key; any other key fails with `the pack key does not match this build`. When the game data is mounted, every engine read of project data goes through it.
+
+A running game reads only the index when it starts, and checks that every required pak file exists (a file-system lookup, nothing is read). It opens a pak only when something needs a file in it, reads just that file, and never scans, checks or loads the other paks. Nothing is kept in memory beyond the index. If a required pak is missing, the game doesn't start: `Game data is incomplete: paks/0003.shadepak is missing. Verify the game files.` Older builds with all data inside one `data.shadepak` (format version 1) still open.
+
+#### Paks and sizes
+
+Files outside pak groups are grouped by size:
+
+| Tier | File size | Pak size |
+| --- | --- | --- |
+| Small | under 256 KB | many files per pak, up to 8 MB |
+| Medium | 256 KB to 16 MB | several files per pak, up to 32 MB |
+| Large | 16 MB or more | one file per pak |
+
+Files under `assets/` and everything else (scripts, scenes, settings, classes) never share a pak, so a release that only changes scripts or the version in `project.shade` doesn't touch the asset paks. Within a tier, new paks are filled in path order, so files from the same folder end up together.
+
+#### Small updates
+
+Encryption is deterministic: a file's nonce comes from the key, its path and its compressed bytes. The same content therefore produces the same bytes on every compile, and an unchanged project produces byte-identical paks and index. Updating a game only has to ship the files that differ:
+
+- A file whose content didn't change stays where it is.
+- A changed file keeps its place in its pak when it stays in the same tier and the pak stays under 1.25 times its size limit. Only that pak is rewritten.
+- New files, and changed files that no longer fit, go into new paks. Pak numbers are never reused.
+- A deleted file leaves its pak, which is rewritten. A pak left empty disappears.
+- The index changes whenever anything changes.
+
+So changing one texture rewrites one pak and the index, and adding a model adds one small pak. There is no automatic compaction: over many releases, small new paks accumulate. Deleting the layout cache (below) lays everything out from scratch, which compacts the paks but makes the next update one large download.
+
+Compile doesn't encrypt paks again when their content didn't change. It hard-links (or copies) them from the previous build of the same platform, or from another platform's build, after checking each candidate's length and content id; only the header is read. If no earlier pak matches, it is written again, with the same bytes.
+
+#### Layout cache
+
+Compile remembers where every file went in `.shade/pak-layout/game.shadecache` and `.shade/pak-layout/server.shadecache` (JSON, one per build role, shared by all platforms). They record:
+
+- the next pak number;
+- each pak's tier, group name, whether it is required, its files, content id and length;
+- each file's pak, size, content hash, offset, length and nonce, and for files read from disk their size and modification time, so files that didn't change are not read and hashed again;
+- a fingerprint of the key (not the key), so a key change rewrites every pak.
+
+The cache is written only after the game data was written successfully. Keep it with the project's other local files, on the machine that makes releases. If it is missing or unreadable, Compile plans a fresh layout: the game still works, but the next update replaces every numbered pak. To make two machines produce the same paks, give them the same encryption key and the same cache file.
+
+### Pak groups and DLC
+
+A file named `.meta` in any folder under `assets/` makes that folder a pak group: every asset in it and its subfolders goes into one pak, whatever the sizes. The size tiers only apply to assets outside groups. Use groups for DLC, or to keep a level's assets together.
+
+```json
+{ "name": "forest_dlc", "required": false }
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `name` | from the folder path | The pak file is `paks/<name>.shadepak`. Letters, digits, `_` and `-`, at most 64 characters, not only digits (numbered paks use those), not a Windows device name such as `CON` or `COM1`, and unique in the build (ignoring case). Without a name, the folder path is used: `assets/levels/forest` becomes `assets-levels-forest`. |
+| `required` | `true`, or the enclosing group's value | Whether the game needs the pak to start. A game without a required pak doesn't start; an optional pak may be missing. |
+
+- An empty `.meta` file is a group with the defaults.
+- A `.meta` file in a subfolder of a group starts its own group. It takes the enclosing group's `required` unless it sets its own, so the folders inside an optional DLC stay optional.
+- `.meta` files are never packed. They also work in an extension crate's `assets/` folder.
+- Other keys, invalid JSON and clashing names stop the compile. The errors name the `.meta` file and line, for example `assets/dlc/forest/.meta:3: not a valid .meta file: unknown field ...`.
+- A group pak is rewritten only when one of its files changes. Changing only `required` changes only the index. Moving an asset into or out of a group moves it between paks; renaming a group makes a new pak.
+
+#### Optional content
+
+When an optional pak is missing, the game runs without it: its assets don't exist (`AssetService:IsAsset` is `false`, folder listings leave them out), and reading one fails with `Asset dlc/forest/forest.json is in paks/forest_dlc.shadepak, which is not installed`. A pak installed while the game runs (Steam can do this for DLC) is noticed within a second.
+
+Put a small marker file in the DLC folder and check it before showing the content:
+
+```text
+assets/
+  dlc/
+    forest/
+      .meta            { "name": "forest_dlc", "required": false }
+      forest.json      { "levels": ["Clearing", "Canopy"] }
+      trees/...
+  levels/
+    castle/
+      .meta            { "name": "castle" }
+      ...
+```
+
+```lua
+local AssetService = game:GetService("AssetService")
+local HttpService = game:GetService("HttpService")
+
+if AssetService:IsAsset("dlc/forest/forest.json") then
+	local forest = HttpService:JSONDecode(AssetService:ReadAsync("dlc/forest/forest.json"))
+	print("Forest DLC levels:", #forest.levels)
+end
+
+for _, pak in AssetService:GetPaks() do
+	if not pak.Required then
+		print(pak.Name, if pak.Installed then "installed" else "not installed")
+	end
+end
+```
+
+Ship optional paks separately, for example as Steam DLC depots that each hold one `paks/<name>.shadepak`. The index (`data.shadepak`) always lists every pak, so a game build knows about all of its DLC. In Studio and other unpacked projects there are no paks: `IsAsset` checks the file under `assets/`, `GetPaks` returns an empty list and `IsPakInstalled` returns `false`.
+
+### Encryption key
+
+**Settings > Compile > Encryption key** sets a string that the pack key is derived from, so the game data of every build is encrypted with a key you choose instead of the project's random `.shade/pack.key`.
+
+- The field is masked; tick **Show** to see it. **Apply** saves it in `.shade/pack-key.txt`, never in `project.shade`, which ships in plain text next to every build. Saving it adds `.shade/` to `.gitignore`. Leading and trailing spaces are ignored.
+- Empty means the random per-project key in `.shade/pack.key`.
+- The environment variable `SHADE_PACK_KEY` overrides both, for build servers and CI.
+- Studio turns the string into the 32-byte key with Argon2id (64 MB, 3 passes, fixed salt). The game never runs this step: Compile embeds the derived key in the executable, as described in [What Compile does](#what-compile-does).
+- Changing the key changes every byte of the game data, so players download all of it again with the next update.
+- Teammates who compile must enter the same key to produce identical game data. With the random key, every machine has its own key.
+- Don't use a password you use anywhere else.
+
+The key has to live inside the game executable, because the game must decrypt its own data. Encryption stops generic unpacking tools and casual copying of models, textures and scripts, but not a determined reverse engineer who extracts the key from the executable.
 
 ### Environment values
 
@@ -210,7 +335,7 @@ cargo run -p shade_server -- MyGame --bind 0.0.0.0:7777
 | Stops | When the window closes or a script calls `RunService:Shutdown()` | On Ctrl+C or when a script calls `RunService:Shutdown()` |
 | Data stores | `datastore/` in the project folder | `datastore/` in the project folder |
 
-Both write `types.d.luau` into the project when they start. The plain `shade_player` and `shade_server` binaries have no pack key, so they cannot open a compiled `data.shadepak`. Only the executables Compile produces can.
+Both write `types.d.luau` into the project when they start. The plain `shade_player` and `shade_server` binaries have no pack key, so they cannot open compiled game data. Only the executables Compile produces can.
 
 The player applies RunService window settings such as `WindowMode` and `RenderScale`. Studio does not.
 

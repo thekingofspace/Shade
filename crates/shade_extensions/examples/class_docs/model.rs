@@ -289,7 +289,7 @@ fn category_group(category: &str) -> Option<&'static str> {
         "Sound" => "Sound",
         "GUI" => "UI",
         "Voxels" => "Voxels",
-        "Scripting" => "Scripting",
+        "Scripting" | "Modding" => "Scripting",
         "Containers" | "Organization" => "Utility",
         _ => return None,
     })

@@ -106,6 +106,58 @@ pub fn world_to_viewport(cframe: crate::datatypes::CFrame, field_of_view: f32, v
     (screen, visible)
 }
 
+const SCREEN_NEAR: f32 = 0.05;
+
+pub fn screen_bounds(cframe: crate::datatypes::CFrame, field_of_view: f32, viewport: Vec2, boxes: &[(crate::datatypes::CFrame, Vec3)]) -> Option<(Vec2, Vec2, bool)> {
+    let size = viewport.max(Vec2::ONE);
+    let tan_half = (field_of_view.to_radians() * 0.5).tan();
+    let inverse = cframe.rotation.transpose();
+    let mut min = Vec2::splat(f32::INFINITY);
+    let mut max = Vec2::splat(f32::NEG_INFINITY);
+    let mut add = |local: Vec3| {
+        let depth = -local.z;
+        let x = local.x / (depth * tan_half * size.x / size.y);
+        let y = local.y / (depth * tan_half);
+        let point = Vec2::new((x + 1.0) * 0.5 * size.x, (1.0 - y) * 0.5 * size.y);
+        min = min.min(point);
+        max = max.max(point);
+    };
+    for (box_cframe, box_size) in boxes {
+        let half = *box_size * 0.5;
+        let corners: [Vec3; 8] = std::array::from_fn(|index| {
+            let corner = Vec3::new(
+                if index & 1 == 0 { -half.x } else { half.x },
+                if index & 2 == 0 { -half.y } else { half.y },
+                if index & 4 == 0 { -half.z } else { half.z },
+            );
+            inverse * (box_cframe.position + box_cframe.rotation * corner - cframe.position)
+        });
+        for corner in corners {
+            if -corner.z >= SCREEN_NEAR {
+                add(corner);
+            }
+        }
+        for from in 0..8usize {
+            for bit in [1usize, 2, 4] {
+                if from & bit != 0 {
+                    continue;
+                }
+                let (start, end) = (corners[from], corners[from | bit]);
+                let (near, far) = (-start.z, -end.z);
+                if (near >= SCREEN_NEAR) != (far >= SCREEN_NEAR) {
+                    let t = (SCREEN_NEAR - near) / (far - near);
+                    add(start + (end - start) * t);
+                }
+            }
+        }
+    }
+    if !(min.x.is_finite() && min.y.is_finite() && max.x.is_finite() && max.y.is_finite()) {
+        return None;
+    }
+    let visible = max.x >= 0.0 && min.x <= size.x && max.y >= 0.0 && min.y <= size.y;
+    Some((min, max, visible))
+}
+
 pub fn snapshot() -> RwLockReadGuard<'static, InputSnapshot> {
     SNAPSHOT.read()
 }
@@ -600,6 +652,34 @@ pub fn input_kind_from_item(item: crate::enums::EnumItem) -> Option<UserInputTyp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn view(boxes: &[(crate::datatypes::CFrame, Vec3)]) -> Option<(Vec2, Vec2, bool)> {
+        screen_bounds(crate::datatypes::CFrame::IDENTITY, 90.0, Vec2::new(200.0, 100.0), boxes)
+    }
+
+    #[test]
+    fn screen_bounds_cover_a_box_in_front() {
+        let (min, max, visible) = view(&[(crate::datatypes::CFrame::new(Vector3::new(0.0, 0.0, -10.0)), Vec3::splat(2.0))]).unwrap();
+        assert!(visible);
+        assert!(min.x < 100.0 && max.x > 100.0 && min.y < 50.0 && max.y > 50.0, "{min} {max}");
+        assert!(max.x - min.x < 20.0, "a small box far away stays small: {min} {max}");
+    }
+
+    #[test]
+    fn screen_bounds_skip_boxes_behind_and_flag_boxes_off_to_the_side() {
+        assert!(view(&[(crate::datatypes::CFrame::new(Vector3::new(0.0, 0.0, 10.0)), Vec3::splat(2.0))]).is_none());
+        let (min, _, visible) = view(&[(crate::datatypes::CFrame::new(Vector3::new(500.0, 0.0, -10.0)), Vec3::splat(2.0))]).unwrap();
+        assert!(!visible);
+        assert!(min.x > 200.0);
+    }
+
+    #[test]
+    fn screen_bounds_clip_a_box_that_reaches_behind_the_camera() {
+        let (min, max, visible) = view(&[(crate::datatypes::CFrame::new(Vector3::new(0.0, 0.0, -2.0)), Vec3::new(2.0, 2.0, 10.0))]).unwrap();
+        assert!(visible);
+        assert!(min.x.is_finite() && max.x.is_finite());
+        assert!(min.x < 0.0 && max.x > 200.0, "the near end fills the view: {min} {max}");
+    }
 
     #[test]
     fn injected_input_reaches_the_queue_and_snapshot() {

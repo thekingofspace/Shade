@@ -181,6 +181,7 @@ During Play, the scene is the running client game and `Server` is the running lo
 | [`open_window`](#open-window) | `name`, `tab` | Opens a Studio window |
 | [`import_model`](#import-model) | `file` | Imports a `.ssmf`, `.rbxm`, `.rbxmx`, `.rbxl` or `.rbxlx` file |
 | [`export_model`](#export-model) | `paths`, `file` | Exports instances to `.ssmf`, `.rbxm` or `.rbxmx` |
+| [`export_sar`](#export-sar) | `path`, `file` | Exports a SarFolder as a `.sar` mod archive |
 | [`reload_extensions`](#reload-extensions) | `force?` | Rebuilds Studio with `extensions/` and restarts into it |
 | [`compile`](#compile) | none | Starts a compile in the background |
 | [`compile_cancel`](#compile-cancel) | none | Cancels the running compile |
@@ -595,6 +596,19 @@ Exports instances like the Export button. The extension picks the format: `.ssmf
 
 ```bash
 shade_studio ipc MyGame export_model '{"paths": ["Workspace.Car"], "file": "/tmp/Car.ssmf"}'
+```
+
+### export_sar
+
+Exports a [SarFolder](api/classes/SarFolder.md) as a SAR mod archive, like **Export as SAR…** in the Explorer: the folder, its scripts' sources and every asset file it uses (see [Mods](mods.md#exporting)). The file is written in the background. When it is done, the Output gets an `Exported <Name> as a SAR: ...` line with the counts and size, or `Export failed: ...` (for example when `EntryPoint` is empty). Warnings, such as properties that point outside the folder, go to the report window.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `path` | string | Instance path of the SarFolder |
+| `file` | string | The `.sar` file to write |
+
+```bash
+shade_studio ipc MyGame export_sar '{"path": "Workspace.Lanterns", "file": "/tmp/Lanterns.sar"}'
 ```
 
 ### open_window

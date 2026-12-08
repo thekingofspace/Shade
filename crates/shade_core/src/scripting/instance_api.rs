@@ -739,7 +739,12 @@ pub fn build_method_table(lua: &Lua, wrap_yielding: &Function, memory: &Table) -
             "ConnectionService" => super::connection_api::service_methods(lua, wrap_yielding)?,
             "EnvironmentService" => super::environment_api::environment_methods(lua, wrap_yielding)?,
             "BasePart" => super::world_api::base_part_methods(lua)?,
-            "MemoryService" => memory_methods(memory)?,
+            "MemoryService" => {
+                let mut methods = memory_methods(memory)?;
+                methods.extend(super::sar_api::memory_methods(lua)?);
+                methods
+            }
+            "SarService" => super::sar_api::service_methods(lua, wrap_yielding)?,
             "Workspace" => super::world_api::workspace_methods(lua)?,
             "UserInputService" => super::input_api::input_methods(lua)?,
             "Camera" => super::input_api::camera_methods(lua)?,

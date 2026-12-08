@@ -239,6 +239,21 @@ impl Plugin for EnvironmentPlugin {
     }
 }
 
+
+pub fn sun_cascades(distance: f32) -> bevy::light::CascadeShadowConfig {
+    let distance = if distance.is_finite() {
+        distance.clamp(crate::instance::lighting::MIN_SHADOW_DRAW_DISTANCE, crate::instance::lighting::MAX_SHADOW_DRAW_DISTANCE)
+    } else {
+        crate::instance::lighting::DEFAULT_SHADOW_DRAW_DISTANCE
+    };
+    bevy::light::CascadeShadowConfigBuilder {
+        maximum_distance: distance,
+        first_cascade_far_bound: (distance / 15.0).max(10.0).min(distance * 0.5),
+        ..default()
+    }
+    .build()
+}
+
 fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
     let t = ((value - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -392,7 +407,7 @@ pub fn apply_atmosphere(
 
 pub fn apply_sun(
     environment: Res<Environment>,
-    mut suns: Query<(Entity, &mut DirectionalLight, &mut Transform), With<SunLight>>,
+    mut suns: Query<(Entity, &mut DirectionalLight, &mut Transform, Option<&mut bevy::light::CascadeShadowConfig>), With<SunLight>>,
     mut cameras: Query<(&mut Tonemapping, &mut AmbientLight, &mut bevy::camera::Exposure), super::hooks::GameViews>,
     mut commands: Commands,
 ) {
@@ -416,7 +431,18 @@ pub fn apply_sun(
         let cool = Color3::new(time.moon_color.r * 0.85, time.moon_color.g * 0.9, time.moon_color.b);
         (environment.moon, MOONLIGHT_LUX * time.moon_brightness * strength, cool)
     };
-    for (entity, mut light, mut transform) in &mut suns {
+    let cascades = sun_cascades(environment.manager.shadow_draw_distance);
+    for (entity, mut light, mut transform, config) in &mut suns {
+        match config {
+            Some(mut config) => {
+                if config.bounds != cascades.bounds || config.minimum_distance != cascades.minimum_distance {
+                    *config = cascades.clone();
+                }
+            }
+            None => {
+                commands.entity(entity).insert(cascades.clone());
+            }
+        }
         let target = looking_from(direction).with_scale(transform.scale);
         if *transform != target {
             *transform = target;
@@ -745,4 +771,27 @@ pub fn apply_camera_effects(
         }
     }
 
+}
+
+#[cfg(test)]
+mod shadow_distance_tests {
+    use super::sun_cascades;
+
+    #[test]
+    fn default_shadow_distance_matches_the_old_cascades() {
+        let config = sun_cascades(crate::instance::lighting::DEFAULT_SHADOW_DRAW_DISTANCE);
+        let old = bevy::light::CascadeShadowConfigBuilder::default().build();
+        assert_eq!(config.bounds, old.bounds);
+        assert_eq!(config.minimum_distance, old.minimum_distance);
+    }
+
+    #[test]
+    fn far_shadow_distance_stretches_every_cascade() {
+        let config = sun_cascades(1200.0);
+        assert!((config.bounds.last().copied().unwrap() - 1200.0).abs() < 1.0, "{:?}", config.bounds);
+        assert!((config.bounds[0] - 80.0).abs() < 0.01, "{:?}", config.bounds);
+        let clamped = sun_cascades(f32::NAN);
+        assert_eq!(clamped.bounds, sun_cascades(150.0).bounds);
+        assert!(sun_cascades(1.0e9).bounds.last().copied().unwrap() <= crate::instance::lighting::MAX_SHADOW_DRAW_DISTANCE + 1.0);
+    }
 }

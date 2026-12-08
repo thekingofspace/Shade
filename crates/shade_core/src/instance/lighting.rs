@@ -408,12 +408,17 @@ pub static POST_PROCESSING: ClassDescriptor = ClassDescriptor {
     new_state: || Box::new(PostProcessingState::default()),
 };
 
+pub const DEFAULT_SHADOW_DRAW_DISTANCE: f32 = 150.0;
+pub const MIN_SHADOW_DRAW_DISTANCE: f32 = 10.0;
+pub const MAX_SHADOW_DRAW_DISTANCE: f32 = 20000.0;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct LightManagerState {
     pub enabled: bool,
     pub brightness: f32,
     pub range_scale: f32,
     pub shadows_enabled: bool,
+    pub shadow_draw_distance: f32,
     pub ambient_color: Color3,
     pub ambient_brightness: f32,
     pub volumetrics_enabled: bool,
@@ -440,6 +445,7 @@ impl Default for LightManagerState {
             brightness: 1.0,
             range_scale: 1.0,
             shadows_enabled: true,
+            shadow_draw_distance: DEFAULT_SHADOW_DRAW_DISTANCE,
             ambient_color: Color3::WHITE,
             ambient_brightness: 1.0,
             volumetrics_enabled: true,
@@ -466,6 +472,7 @@ tracked_fields!(LightManagerState {
     brightness => "Brightness",
     range_scale => "RangeScale",
     shadows_enabled => "ShadowsEnabled",
+    shadow_draw_distance => "ShadowDrawDistance",
     ambient_color => "AmbientColor",
     ambient_brightness => "AmbientBrightness",
     volumetrics_enabled => "VolumetricsEnabled",
@@ -497,6 +504,7 @@ pub static LIGHT_MANAGER: ClassDescriptor = ClassDescriptor {
         number_property!(LightManagerState, "Brightness", "Lights", brightness, 0.0, 10.0),
         number_property!(LightManagerState, "RangeScale", "Lights", range_scale, 0.0, 10.0),
         bool_property!(LightManagerState, "ShadowsEnabled", "Lights", shadows_enabled),
+        number_property!(LightManagerState, "ShadowDrawDistance", "Lights", shadow_draw_distance, MIN_SHADOW_DRAW_DISTANCE, MAX_SHADOW_DRAW_DISTANCE),
         color_property!(LightManagerState, "AmbientColor", "Ambient", ambient_color),
         number_property!(LightManagerState, "AmbientBrightness", "Ambient", ambient_brightness, 0.0, 10.0),
         bool_property!(LightManagerState, "VolumetricsEnabled", "Volumetrics", volumetrics_enabled),

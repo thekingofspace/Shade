@@ -97,10 +97,15 @@ pub fn stop(context: &mut StudioContext) {
     if let Some(game) = context.active.0.clone() {
         let scene = context.director.current_scene().unwrap_or_else(|| context.state.scene.clone());
         shade_core::extension::notify_scene_ended(&scene, &game);
+        shade_core::sar::scene_ended(&game);
     }
+    context.director.persistent_globals().kept_sars().clear();
     let client = context.runtime.0.take();
     let boot = context.boot.0.take();
     let server = session.server.take();
+    if let Some(runtime) = &server {
+        shade_core::sar::scene_ended(runtime.game());
+    }
     shade_core::popup::close_all();
     shade_core::scripting::messaging_api::clear();
     shade_core::host::clear_topics();

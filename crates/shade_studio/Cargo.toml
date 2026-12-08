@@ -31,6 +31,7 @@ serde_json.workspace = true
 uuid.workspace = true
 egui-snarl = "0.12.0"
 hex.workspace = true
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
 tokio.workspace = true
 image = { workspace = true, features = ["png"] }
 winit = { version = "0.30.13", default-features = false }

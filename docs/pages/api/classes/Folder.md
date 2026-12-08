@@ -3,7 +3,7 @@
 A plain container for organizing instances.
 
 - **Inherits:** [BaseInstance](BaseInstance.md) › **Folder**
-- **Inherited by:** [SyncFolder](SyncFolder.md)
+- **Inherited by:** [SarFolder](SarFolder.md), [SyncFolder](SyncFolder.md)
 - **Creatable:** `Instance.new("Folder")`. Studio's Insert menu lists it under Organization.
 
 It has no behaviour of its own.
