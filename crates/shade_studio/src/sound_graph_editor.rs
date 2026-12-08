@@ -3,12 +3,13 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use bevy_egui::egui;
-use egui_snarl::ui::{AnyPins, NodeLayout, PinInfo, SnarlPin, SnarlStyle, SnarlViewer, SnarlWidget};
+use egui_snarl::ui::{AnyPins, BackgroundPattern, NodeLayout, PinInfo, PinPlacement, SnarlPin, SnarlStyle, SnarlViewer, SnarlWidget};
 use egui_snarl::{InPin, InPinId, NodeId, OutPin, OutPinId, Snarl};
 use shade_core::sound::graph::{Endpoint, GraphNode, Link, NodeValue, SOUND_GRAPH_FORMAT, SoundGraph, compile, input_count, output_count};
 use shade_core::sound::nodes::{FieldKind, FieldSpec, InputSpec, NODES, PortKind, spec};
 use shade_core::sound::wired::Preview;
 
+use crate::graph_comments::{self, Comments};
 use crate::node_palette::{NodePalette, PaletteEntry, PaletteResult, WireSource};
 
 #[derive(Clone, Debug)]
@@ -33,12 +34,13 @@ pub struct SoundGraphEditor {
     restart_at: Option<Instant>,
     preview_error: Option<String>,
     validate_due: Option<Instant>,
+    comments: Comments,
 }
 
 const VALIDATE_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
 
 const INITIAL_ZOOM: f32 = 0.85;
-const PIN_GAP: f32 = 18.0;
+const PIN_GAP: f32 = 6.0;
 const SIDE_WIDTH: f32 = 240.0;
 const SCOPE_HEIGHT: f32 = 90.0;
 const RESTART_DELAY: Duration = Duration::from_millis(300);
@@ -47,6 +49,7 @@ const NODE_CHAR_WIDTH: f32 = 7.5;
 fn style() -> SnarlStyle {
     SnarlStyle {
         node_layout: Some(NodeLayout::sandwich()),
+        pin_placement: Some(PinPlacement::Edge),
         header_drag_space: Some(egui::vec2(6.0, 0.0)),
         min_scale: Some(0.2),
         max_scale: Some(2.0),
@@ -93,7 +96,9 @@ impl SoundGraphEditor {
             }
         }
         let title = path.file_stem().map(|stem| stem.to_string_lossy().to_string()).unwrap_or_default();
+        let comments = Comments::new(egui::Id::new(("sound_graph_canvas", &path)), graph.comments.clone());
         let mut editor = Self {
+            comments,
             path,
             title,
             root,
@@ -129,6 +134,7 @@ impl SoundGraphEditor {
                 graph.links.push(Link { from: Endpoint { node: *from_id, port: output.to_string() }, to: Endpoint { node: *to_id, port: input.to_string() } });
             }
         }
+        graph.comments = self.comments.items().to_vec();
         graph
     }
 
@@ -224,13 +230,21 @@ impl SoundGraphEditor {
                     .resizable(false)
                     .exact_size(SIDE_WIDTH)
                     .show(ui, |ui| self.side_panel(ui));
-                let origin = ui.available_rect_before_wrap().min;
-                let shift = self.origin.map(|previous| origin - previous).unwrap_or(egui::Vec2::ZERO);
-                self.origin = Some(origin);
-                let mut viewer = Viewer { changed: false, palette: &mut self.palette, framed: &mut self.framed, shift, audio_files };
-                SnarlWidget::new().id_salt(&self.path).style(style()).show(&mut self.snarl, &mut viewer, ui);
+                let canvas = ui.available_rect_before_wrap();
+                let hovered = ui.rect_contains_pointer(canvas);
+                let shift = self.origin.map(|previous| canvas.min - previous).unwrap_or(egui::Vec2::ZERO);
+                self.origin = Some(canvas.min);
+                let canvas_id = self.comments.canvas();
+                let before = self.comments.arrangement(&self.snarl);
+                let mut viewer = Viewer { changed: false, palette: &mut self.palette, framed: &mut self.framed, shift, audio_files, comments: &mut self.comments, ctx: ui.ctx().clone() };
+                SnarlWidget::new().id(canvas_id).style(style()).show(&mut self.snarl, &mut viewer, ui);
                 let mut changed = viewer.changed;
                 changed |= self.show_palette(ui.ctx());
+                let arranged = self.comments.finish(ui.ctx(), hovered, &self.snarl, before);
+                crate::graph_text::sharpen(ui.ctx(), graph_comments::layer(ui, canvas_id));
+                if arranged {
+                    self.dirty = true;
+                }
                 if changed {
                     self.dirty = true;
                     self.validate_due = Some(Instant::now() + VALIDATE_DELAY);
@@ -258,6 +272,12 @@ impl SoundGraphEditor {
             PaletteResult::Open => false,
             PaletteResult::Closed => {
                 self.palette = None;
+                false
+            }
+            PaletteResult::Comment => {
+                if let Some(palette) = self.palette.take() {
+                    self.comments.add(ctx, palette.graph_pos, &self.snarl);
+                }
                 false
             }
             PaletteResult::Chosen(kind) => {
@@ -345,6 +365,8 @@ struct Viewer<'a> {
     framed: &'a mut bool,
     shift: egui::Vec2,
     audio_files: &'a [String],
+    comments: &'a mut Comments,
+    ctx: egui::Context,
 }
 
 fn input_editor(ui: &mut egui::Ui, port: &InputSpec, values: &mut BTreeMap<String, NodeValue>) -> bool {
@@ -467,20 +489,30 @@ impl SnarlViewer<EditorNode> for Viewer<'_> {
 
     fn current_transform(&mut self, to_global: &mut egui::emath::TSTransform, snarl: &mut Snarl<EditorNode>) {
         to_global.translation += self.shift;
-        if std::mem::replace(self.framed, true) {
-            return;
+        if !std::mem::replace(self.framed, true) {
+            let mut bounds = egui::Rect::NOTHING;
+            for (_, position, _) in snarl.nodes_pos_ids() {
+                bounds.extend_with(position);
+            }
+            if bounds.is_finite() && to_global.scaling > INITIAL_ZOOM {
+                let center = bounds.center().to_vec2();
+                let screen = to_global.translation + center * to_global.scaling;
+                to_global.scaling = INITIAL_ZOOM;
+                to_global.translation = screen - center * INITIAL_ZOOM;
+            }
         }
-        let mut bounds = egui::Rect::NOTHING;
-        for (_, position, _) in snarl.nodes_pos_ids() {
-            bounds.extend_with(position);
+        self.comments.begin(&self.ctx, *to_global, snarl);
+    }
+
+    fn draw_background(&mut self, background: Option<&BackgroundPattern>, viewport: &egui::Rect, snarl_style: &SnarlStyle, style: &egui::Style, painter: &egui::Painter, snarl: &Snarl<EditorNode>) {
+        if let Some(background) = background {
+            background.draw(viewport, snarl_style, style, painter);
         }
-        if !bounds.is_finite() || to_global.scaling <= INITIAL_ZOOM {
-            return;
-        }
-        let center = bounds.center().to_vec2();
-        let screen = to_global.translation + center * to_global.scaling;
-        to_global.scaling = INITIAL_ZOOM;
-        to_global.translation = screen - center * INITIAL_ZOOM;
+        self.comments.show(painter, viewport, snarl);
+    }
+
+    fn final_node_rect(&mut self, node: NodeId, rect: egui::Rect, _ui: &mut egui::Ui, _snarl: &mut Snarl<EditorNode>) {
+        self.comments.note_node(node, rect);
     }
 
     fn inputs(&mut self, node: &EditorNode) -> usize {
@@ -495,6 +527,7 @@ impl SnarlViewer<EditorNode> for Viewer<'_> {
         let Some(port) = snarl.get_node(pin.id.node).and_then(|node| spec(&node.kind)).and_then(|spec| spec.inputs.get(pin.id.input)).copied() else {
             return PinInfo::circle();
         };
+        ui.add_space(PIN_GAP);
         ui.add(egui::Label::new(port.name).wrap_mode(egui::TextWrapMode::Extend));
         if pin.remotes.is_empty()
             && let Some(node) = snarl.get_node_mut(pin.id.node)
@@ -616,6 +649,10 @@ impl SnarlViewer<EditorNode> for Viewer<'_> {
     }
 
     fn show_node_menu(&mut self, node: NodeId, _inputs: &[InPin], _outputs: &[OutPin], ui: &mut egui::Ui, snarl: &mut Snarl<EditorNode>) {
+        if ui.button("Add Comment").on_hover_text("Wrap this node, or the selection it belongs to, in a comment box (C)").clicked() {
+            self.comments.wrap_node(node);
+            ui.close();
+        }
         if ui.button("Duplicate").clicked() {
             if let Some(info) = snarl.get_node_info(node).cloned() {
                 snarl.insert_node(info.pos + egui::vec2(30.0, 30.0), info.value);

@@ -14,7 +14,7 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 pub use compile::{CODE_TEMPLATE, CompiledShader, MAX_TEXTURES, MEDIUM_TEMPLATE, TEXTURE_NAME, compile, compile_code};
 
 pub const CODE_EXTENSION: &str = "shadcode";
-pub use graph::{Endpoint, GRAPH_EXTENSION, GraphNode, Link, NODE_EXTENSION, NodeValue, ShaderGraph};
+pub use graph::{Endpoint, GRAPH_EXTENSION, GraphComment, GraphNode, Link, NODE_EXTENSION, NodeValue, ShaderGraph};
 pub use nodes::{NodeDef, NodeLibrary, PortDef, ValueType};
 
 pub const NODE_FOLDER: &str = "shaders/nodes";

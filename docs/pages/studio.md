@@ -324,9 +324,27 @@ Each change is one undo step. See [World](api/world.md).
 
 The timeline snaps to 30 frames per second. While the editor is open, the Move and Rotate tools pose the selected Bone instead of moving its offset, and the change is keyed at the playhead. The inspector on the right edits the selected key's easing, direction and overshoot, or the selected event's name and variables. Undo and redo include animation changes. The editor closes when you press Play. See [Animation](api/animation.md).
 
+## Graph editors
+
+The shader, sound and [terrain](terrain-graphs.md) graph editors share the same canvas.
+
+- Drag empty canvas (any mouse button) or scroll to pan. Ctrl + mouse wheel (or pinch) zooms. Double-click empty canvas to fit every node in view. Text is drawn at the current zoom, so it stays sharp when you zoom in.
+- Shift-click a node to add it to the selection and Shift-drag to box-select. Ctrl-click a node to drop it from the selection and Ctrl-click empty canvas to clear it. Dragging a selected node moves the whole selection.
+- Moving nodes or comments marks the graph unsaved (`*` in the title) without recompiling it.
+
+### Comment boxes
+
+A comment box is a coloured frame with a title that groups nodes. It is drawn behind the nodes and wires.
+
+- To add one, press **C** over the canvas, click **Comment** at the top of the right-click palette, or right-click a node and pick **Add Comment**. If nodes are selected, the comment wraps them. Otherwise it appears at the pointer (or where you right-clicked). Type its title straight away and press Enter.
+- Drag the title bar to move the comment together with every node whose centre is inside it, and any smaller comment inside it. Esc cancels the drag.
+- Drag an edge or corner to resize it.
+- Double-click the title to rename the comment. Right-click the title bar to change the title or colour (8 presets or a custom colour) or to **Delete Comment**. Del or Backspace deletes the selected comment. Deleting a comment keeps its nodes.
+- Comments are saved in the graph file as an optional `comments` list (`id`, `title`, `color`, `position`, `size`). Files without comments are saved exactly as before. Comments never change the compiled shader, sound or terrain.
+
 ## Shader editors
 
-**New Shader Graph** (right-click the Assets header or a folder) creates `NewShader.shad` in `assets/shaders/`, or in the folder you right-clicked, and opens it in the shader graph editor.
+**New Shader Graph** (right-click the Assets header or a folder) creates `NewShader.shad` in `assets/shaders/`, or in the folder you right-clicked, and opens it in the shader graph editor. See [Graph editors](#graph-editors) for navigation and comment boxes.
 
 - Right-click the canvas to add a node. Type to search and press Enter.
 - Drag from a pin into empty space to add a node that is already wired to it.
@@ -361,7 +379,7 @@ When the selected instance has a shader, the Properties panel shows a **Shader P
 
 ## Sound graph editor
 
-**New Sound Graph** creates `NewSound.shadsg` in `assets/sounds/`, or in the folder you right-clicked, and opens it.
+**New Sound Graph** creates `NewSound.shadsg` in `assets/sounds/`, or in the folder you right-clicked, and opens it. See [Graph editors](#graph-editors) for navigation and comment boxes.
 
 - Right-click the canvas to add nodes, or drag a wire into empty space. Right-click a node to duplicate or delete it.
 - The side panel shows a scope of the preview output, a value for each Parameter node that the preview uses (the reset button next to it restores the default), and a log of the events that Event and Marker nodes fire during a preview.
@@ -449,5 +467,7 @@ Press **Stop**, F5 or Shift+F5 to end the session. Play also stops when a client
 | F11 | Toggle fullscreen |
 | Esc | Cancel a pick, or release game input |
 | Space | Play or pause in the animation editor |
+| C | Add a comment box in a graph editor (with the pointer over the canvas) |
+| Del or Backspace | Delete the selected comment box in a graph editor |
 
 Except for Ctrl+S and F11, shortcuts are ignored while you type in a text field.

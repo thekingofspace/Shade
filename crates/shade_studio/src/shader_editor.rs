@@ -2,10 +2,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use bevy_egui::egui;
-use egui_snarl::ui::{AnyPins, NodeLayout, PinInfo, SnarlPin, SnarlStyle, SnarlViewer, SnarlWidget};
+use egui_snarl::ui::{AnyPins, BackgroundPattern, NodeLayout, PinInfo, PinPlacement, SnarlPin, SnarlStyle, SnarlViewer, SnarlWidget};
 use egui_snarl::{InPin, InPinId, NodeId, OutPin, OutPinId, Snarl};
 use shade_core::shading::{Endpoint, NodeDef, NodeLibrary, NodeValue, PortDef, ShaderGraph, ValueType, compile, library_for};
 
+use crate::graph_comments::{self, Comments};
 use crate::node_palette::{NodePalette, PaletteEntry, PaletteResult, WireSource};
 
 #[derive(Clone, Debug)]
@@ -26,15 +27,17 @@ pub struct ShaderEditor {
     framed: bool,
     origin: Option<egui::Pos2>,
     compile_due: Option<std::time::Instant>,
+    comments: Comments,
 }
 
 const COMPILE_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
 const INITIAL_ZOOM: f32 = 0.85;
-const PIN_GAP: f32 = 18.0;
+const PIN_GAP: f32 = 6.0;
 
 fn style() -> SnarlStyle {
     SnarlStyle {
         node_layout: Some(NodeLayout::sandwich()),
+        pin_placement: Some(PinPlacement::Edge),
         header_drag_space: Some(egui::vec2(6.0, 0.0)),
         min_scale: Some(0.2),
         max_scale: Some(2.0),
@@ -77,7 +80,8 @@ impl ShaderEditor {
             }
         }
         let title = path.file_stem().map(|stem| stem.to_string_lossy().to_string()).unwrap_or_default();
-        let mut editor = Self { path, title, snarl, library, dirty: false, status: Ok(String::new()), open: true, palette: None, framed: false, origin: None, compile_due: None };
+        let comments = Comments::new(egui::Id::new(("shader_graph_canvas", &path)), graph.comments.clone());
+        let mut editor = Self { path, title, snarl, library, dirty: false, status: Ok(String::new()), open: true, palette: None, framed: false, origin: None, compile_due: None, comments };
         editor.recompile();
         editor
     }
@@ -107,6 +111,7 @@ impl ShaderEditor {
                 });
             }
         }
+        graph.comments = self.comments.items().to_vec();
         graph
     }
 
@@ -141,16 +146,23 @@ impl ShaderEditor {
                     });
                 });
                 ui.separator();
-                let origin = ui.available_rect_before_wrap().min;
-                let shift = self.origin.map(|previous| origin - previous).unwrap_or(egui::Vec2::ZERO);
-                self.origin = Some(origin);
-                let mut viewer = Viewer { library: &self.library, changed: false, palette: &mut self.palette, framed: &mut self.framed, shift };
-                SnarlWidget::new().id_salt(&self.path).style(style()).show(&mut self.snarl, &mut viewer, ui);
+                let canvas = ui.available_rect_before_wrap();
+                let hovered = ui.rect_contains_pointer(canvas);
+                let shift = self.origin.map(|previous| canvas.min - previous).unwrap_or(egui::Vec2::ZERO);
+                self.origin = Some(canvas.min);
+                let canvas_id = self.comments.canvas();
+                let before = self.comments.arrangement(&self.snarl);
+                let mut viewer = Viewer { library: &self.library, changed: false, palette: &mut self.palette, framed: &mut self.framed, shift, comments: &mut self.comments, ctx: ui.ctx().clone() };
+                SnarlWidget::new().id(canvas_id).style(style()).show(&mut self.snarl, &mut viewer, ui);
                 let mut changed = viewer.changed;
                 changed |= self.show_palette(ui.ctx());
+                let arranged = self.comments.finish(ui.ctx(), hovered, &self.snarl, before);
+                crate::graph_text::sharpen(ui.ctx(), graph_comments::layer(ui, canvas_id));
                 if changed {
-                    self.dirty = true;
                     self.compile_due = Some(std::time::Instant::now() + COMPILE_DELAY);
+                }
+                if changed || arranged {
+                    self.dirty = true;
                 }
             });
         if let Some(due) = self.compile_due {
@@ -181,6 +193,12 @@ impl ShaderEditor {
             PaletteResult::Open => false,
             PaletteResult::Closed => {
                 self.palette = None;
+                false
+            }
+            PaletteResult::Comment => {
+                if let Some(palette) = self.palette.take() {
+                    self.comments.add(ctx, palette.graph_pos, &self.snarl);
+                }
                 false
             }
             PaletteResult::Chosen(kind) => {
@@ -217,6 +235,8 @@ struct Viewer<'a> {
     palette: &'a mut Option<NodePalette>,
     framed: &'a mut bool,
     shift: egui::Vec2,
+    comments: &'a mut Comments,
+    ctx: egui::Context,
 }
 
 impl Viewer<'_> {
@@ -279,20 +299,30 @@ impl SnarlViewer<EditorNode> for Viewer<'_> {
 
     fn current_transform(&mut self, to_global: &mut egui::emath::TSTransform, snarl: &mut Snarl<EditorNode>) {
         to_global.translation += self.shift;
-        if std::mem::replace(self.framed, true) {
-            return;
+        if !std::mem::replace(self.framed, true) {
+            let mut bounds = egui::Rect::NOTHING;
+            for (_, position, _) in snarl.nodes_pos_ids() {
+                bounds.extend_with(position);
+            }
+            if bounds.is_finite() && to_global.scaling > INITIAL_ZOOM {
+                let center = bounds.center().to_vec2();
+                let screen = to_global.translation + center * to_global.scaling;
+                to_global.scaling = INITIAL_ZOOM;
+                to_global.translation = screen - center * INITIAL_ZOOM;
+            }
         }
-        let mut bounds = egui::Rect::NOTHING;
-        for (_, position, _) in snarl.nodes_pos_ids() {
-            bounds.extend_with(position);
+        self.comments.begin(&self.ctx, *to_global, snarl);
+    }
+
+    fn draw_background(&mut self, background: Option<&BackgroundPattern>, viewport: &egui::Rect, snarl_style: &SnarlStyle, style: &egui::Style, painter: &egui::Painter, snarl: &Snarl<EditorNode>) {
+        if let Some(background) = background {
+            background.draw(viewport, snarl_style, style, painter);
         }
-        if !bounds.is_finite() || to_global.scaling <= INITIAL_ZOOM {
-            return;
-        }
-        let center = bounds.center().to_vec2();
-        let screen = to_global.translation + center * to_global.scaling;
-        to_global.scaling = INITIAL_ZOOM;
-        to_global.translation = screen - center * INITIAL_ZOOM;
+        self.comments.show(painter, viewport, snarl);
+    }
+
+    fn final_node_rect(&mut self, node: NodeId, rect: egui::Rect, _ui: &mut egui::Ui, _snarl: &mut Snarl<EditorNode>) {
+        self.comments.note_node(node, rect);
     }
 
     fn inputs(&mut self, node: &EditorNode) -> usize {
@@ -310,6 +340,7 @@ impl SnarlViewer<EditorNode> for Viewer<'_> {
         let Some(port) = self.definition(&node).and_then(|def| def.inputs.get(pin.id.input)).cloned() else {
             return PinInfo::circle();
         };
+        ui.add_space(PIN_GAP);
         ui.add(egui::Label::new(&port.name).wrap_mode(egui::TextWrapMode::Extend));
         if pin.remotes.is_empty()
             && let Some(node) = snarl.get_node_mut(pin.id.node)
@@ -476,6 +507,10 @@ impl SnarlViewer<EditorNode> for Viewer<'_> {
     }
 
     fn show_node_menu(&mut self, node: NodeId, _inputs: &[InPin], _outputs: &[OutPin], ui: &mut egui::Ui, snarl: &mut Snarl<EditorNode>) {
+        if ui.button("Add Comment").on_hover_text("Wrap this node, or the selection it belongs to, in a comment box (C)").clicked() {
+            self.comments.wrap_node(node);
+            ui.close();
+        }
         if ui.button("Duplicate").clicked() {
             if let Some(info) = snarl.get_node_info(node).cloned() {
                 snarl.insert_node(info.pos + egui::vec2(30.0, 30.0), info.value);

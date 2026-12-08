@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-pub use crate::shading::{Endpoint, GraphNode, Link, NodeValue};
+pub use crate::shading::{Endpoint, GraphComment, GraphNode, Link, NodeValue};
 
 pub const TERRAIN_GRAPH_FORMAT: u32 = 1;
 pub const TERRAIN_GRAPH_EXTENSION: &str = "shadterrain";
@@ -14,6 +14,8 @@ pub struct TerrainGraph {
     pub nodes: Vec<GraphNode>,
     #[serde(default)]
     pub links: Vec<Link>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<GraphComment>,
 }
 
 impl TerrainGraph {

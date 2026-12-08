@@ -5,6 +5,8 @@ mod compile;
 mod expose_panel;
 mod extension_reload;
 mod file_sync;
+mod graph_comments;
+mod graph_text;
 mod gui_editor;
 mod history;
 mod host_templates;

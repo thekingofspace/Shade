@@ -53,6 +53,32 @@ pub struct Link {
     pub to: Endpoint,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct GraphComment {
+    pub id: u32,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default = "GraphComment::default_color")]
+    pub color: [f32; 3],
+    #[serde(default)]
+    pub position: [f32; 2],
+    #[serde(default = "GraphComment::default_size")]
+    pub size: [f32; 2],
+}
+
+impl GraphComment {
+    pub const DEFAULT_COLOR: [f32; 3] = [0.42, 0.52, 0.66];
+    pub const DEFAULT_SIZE: [f32; 2] = [320.0, 200.0];
+
+    fn default_color() -> [f32; 3] {
+        Self::DEFAULT_COLOR
+    }
+
+    fn default_size() -> [f32; 2] {
+        Self::DEFAULT_SIZE
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ShaderTarget {
     #[default]
@@ -68,6 +94,8 @@ pub struct ShaderGraph {
     pub nodes: Vec<GraphNode>,
     #[serde(default)]
     pub links: Vec<Link>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<GraphComment>,
 }
 
 impl ShaderGraph {
@@ -125,5 +153,40 @@ impl ShaderGraph {
         if let Some(node) = self.node_mut(node) {
             node.values.insert(port.to_string(), value);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shading::{NodeLibrary, compile};
+
+    fn commented(mut graph: ShaderGraph) -> ShaderGraph {
+        graph.comments.push(GraphComment { id: 1, title: String::from("Surface"), color: [0.9, 0.5, 0.2], position: [380.0, 60.0], size: [300.0, 240.0] });
+        graph.comments.push(GraphComment { id: 2, title: String::new(), color: GraphComment::DEFAULT_COLOR, position: [-40.0, -20.0], size: GraphComment::DEFAULT_SIZE });
+        graph
+    }
+
+    #[test]
+    fn comments_round_trip_and_never_reach_the_compiler() {
+        let plain = ShaderGraph::new();
+        let json = plain.to_json();
+        assert!(!json.contains("comments"), "graphs without comments save exactly as before");
+        assert_eq!(ShaderGraph::parse(json.as_bytes()).unwrap().to_json(), json);
+        let graph = commented(plain.clone());
+        let saved = graph.to_json();
+        assert!(saved.contains("\"comments\""));
+        assert_eq!(ShaderGraph::parse(saved.as_bytes()).unwrap(), graph);
+        let library = NodeLibrary::builtin();
+        assert_eq!(compile(&graph, &library).unwrap(), compile(&plain, &library).unwrap());
+    }
+
+    #[test]
+    fn comment_fields_have_defaults() {
+        let graph = ShaderGraph::parse(br#"{"format":1,"nodes":[],"links":[],"comments":[{"id":3}]}"#).unwrap();
+        let expected = GraphComment { id: 3, title: String::new(), color: GraphComment::DEFAULT_COLOR, position: [0.0, 0.0], size: GraphComment::DEFAULT_SIZE };
+        assert_eq!(graph.comments, vec![expected]);
+        let old = ShaderGraph::parse(br#"{"format":1,"nodes":[{"id":1,"kind":"SurfaceOutput","position":[0.0,0.0]}],"links":[]}"#).unwrap();
+        assert!(old.comments.is_empty());
     }
 }

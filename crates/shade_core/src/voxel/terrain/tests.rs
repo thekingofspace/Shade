@@ -536,3 +536,21 @@ fn heightmaps_sample_images_from_assets() {
     let heights: Vec<f32> = (0..3).map(|index| -results.get(&instance, plan.density.unwrap(), index)).collect();
     assert!(heights[0] < 2.0 && heights[1] > 38.0 && (heights[2] - 20.0).abs() < 4.0, "{heights:?}");
 }
+
+#[test]
+fn comments_round_trip_and_never_change_the_plan() {
+    let plain = templates::hills();
+    let json = plain.to_json();
+    assert!(!json.contains("comments"), "graphs without comments save exactly as before");
+    assert_eq!(TerrainGraph::parse(json.as_bytes()).unwrap().to_json(), json);
+    let mut graph = plain.clone();
+    graph.comments.push(super::graph::GraphComment { id: 1, title: String::from("Ground"), color: [0.8, 0.6, 0.3], position: [0.0, 0.0], size: [700.0, 380.0] });
+    assert_eq!(TerrainGraph::parse(graph.to_json().as_bytes()).unwrap(), graph);
+    let mut with_comments = compile(&graph).unwrap_or_else(|error| panic!("compiles: {}", error.message));
+    let mut without = compile(&plain).unwrap_or_else(|error| panic!("compiles: {}", error.message));
+    with_comments.id = 0;
+    without.id = 0;
+    assert_eq!(format!("{with_comments:?}"), format!("{without:?}"));
+    let points = [Vec3::new(3.0, 10.0, -7.0), Vec3::new(120.0, 2.0, 40.0)];
+    assert_eq!(density_at(&graph, &points), density_at(&plain, &points));
+}

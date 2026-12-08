@@ -14,7 +14,7 @@ The code-driven voxel API (`VoxelService:NewChunk`, `NewGraph`, `Draw`, `VoxelGr
 
 ## The editor
 
-The editor is a node canvas like the shader and sound graph editors.
+The editor is a node canvas like the shader and sound graph editors. See [Graph editors](studio.md#graph-editors) for navigation, selection and comment boxes.
 
 - Right-click the canvas, or drop a wire on empty space, to open the node palette. Nodes are grouped (Inputs, Noise, Math, Vector, Shapes, Transform, Landforms, Erosion, Masks, Materials, Water, Grass, Output) and searchable; hover a node for its help.
 - Pin colours show types: blue numbers, yellow vectors, pink colours, grey "number or vector", brown materials, cyan water, teal waves, violet water looks, green grass. A white ring marks inputs that must be the same everywhere (a value, Constant or Parameter).

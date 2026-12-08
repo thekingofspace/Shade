@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::Pcm;
 use super::nodes::{FieldKind, NodeSpec, PortKind, spec};
 use super::processors::{Context, NodeSetup, Processor, build};
-pub use crate::shading::{Endpoint, GraphNode, Link, NodeValue};
+pub use crate::shading::{Endpoint, GraphComment, GraphNode, Link, NodeValue};
 
 pub const SOUND_GRAPH_FORMAT: u32 = 1;
 pub const SOUND_GRAPH_EXTENSION: &str = "shadsg";
@@ -20,6 +20,8 @@ pub struct SoundGraph {
     pub nodes: Vec<GraphNode>,
     #[serde(default)]
     pub links: Vec<Link>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<GraphComment>,
 }
 
 impl SoundGraph {
@@ -376,6 +378,23 @@ mod tests {
 
     fn energy(frames: &[[f32; 2]]) -> f32 {
         frames.iter().map(|frame| frame[0] * frame[0] + frame[1] * frame[1]).sum::<f32>() / frames.len().max(1) as f32
+    }
+
+    #[test]
+    fn comments_round_trip_and_never_change_the_sound() {
+        let plain = SoundGraph::new();
+        let json = plain.to_json();
+        assert!(!json.contains("comments"), "graphs without comments save exactly as before");
+        assert_eq!(SoundGraph::parse(json.as_bytes()).unwrap().to_json(), json);
+        let mut graph = plain.clone();
+        graph.comments.push(GraphComment { id: 4, title: String::from("Voice"), color: [0.3, 0.7, 0.4], position: [20.0, 40.0], size: [520.0, 420.0] });
+        assert_eq!(SoundGraph::parse(graph.to_json().as_bytes()).unwrap(), graph);
+        let (with_comments, _, _) = render(&graph, 4800);
+        let (without, _, _) = render(&plain, 4800);
+        assert_eq!(with_comments, without);
+        assert_eq!(compile(&graph).unwrap().node_count(), compile(&plain).unwrap().node_count());
+        let old = SoundGraph::parse(br#"{"format":1,"nodes":[],"links":[]}"#).unwrap();
+        assert!(old.comments.is_empty());
     }
 
     #[test]

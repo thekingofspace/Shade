@@ -20,6 +20,7 @@ pub enum PaletteResult {
     Open,
     Closed,
     Chosen(String),
+    Comment,
 }
 
 pub struct NodePalette {
@@ -45,7 +46,16 @@ impl NodePalette {
         let area = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(self.screen_pos).constrain(true).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_width(WIDTH);
-                ui.label(egui::RichText::new("Add Node").strong());
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Add Node").strong());
+                    if self.source.is_none() {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Comment").on_hover_text("Add a comment box here, or around the selected nodes (C)").clicked() {
+                                result = PaletteResult::Comment;
+                            }
+                        });
+                    }
+                });
                 let field = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search nodes").desired_width(f32::INFINITY));
                 if self.fresh {
                     field.request_focus();
