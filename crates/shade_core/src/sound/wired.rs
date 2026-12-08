@@ -9,6 +9,7 @@ use parking_lot::Mutex;
 
 use super::dsp::{Effect, EffectKind, Occluder, Occlusion};
 use super::graph::{CompiledGraph, GraphPlayer, SoundGraph, compile};
+use super::hooks::{AudioStream, InputSlot};
 use super::{ENGINE, Engine, Pcm, audio_failure, child_chain, occlusion, occlusion_targets, request_pcm, spatial_gains_of, with_runtime};
 use crate::datatypes::CFrame;
 use crate::instance::Instance;
@@ -256,17 +257,61 @@ pub(super) struct WiredRuntime {
     graph: Option<Arc<CompiledGraph>>,
     loaded: Option<Arc<CompiledGraph>>,
     pub parameters: HashMap<String, f32>,
+    inputs: HashMap<String, Arc<InputSlot>>,
     pub sound_event: GameBindableInput,
     named: HashMap<String, GameBindableInput>,
 }
 
 impl Default for WiredRuntime {
     fn default() -> Self {
-        Self { voice: None, graph: None, loaded: None, parameters: HashMap::new(), sound_event: GameBindableInput::new("SoundEvent"), named: HashMap::new() }
+        Self {
+            voice: None,
+            graph: None,
+            loaded: None,
+            parameters: HashMap::new(),
+            inputs: HashMap::new(),
+            sound_event: GameBindableInput::new("SoundEvent"),
+            named: HashMap::new(),
+        }
+    }
+}
+
+impl Drop for WiredRuntime {
+    fn drop(&mut self) {
+        for slot in self.inputs.values() {
+            if let Some(stream) = slot.take() {
+                stream.set_bound(false);
+            }
+        }
     }
 }
 
 impl WiredRuntime {
+    pub(super) fn input_slot(&mut self, name: &str) -> Arc<InputSlot> {
+        self.inputs.entry(name.to_string()).or_default().clone()
+    }
+
+    pub(super) fn bound_input(&self, name: &str) -> Option<AudioStream> {
+        self.inputs.get(name).and_then(|slot| slot.stream())
+    }
+
+    pub(super) fn bound_inputs(&self) -> Vec<String> {
+        self.inputs.iter().filter(|(_, slot)| slot.stream().is_some()).map(|(name, _)| name.clone()).collect()
+    }
+
+    pub(super) fn input_names(&self) -> Vec<String> {
+        self.graph.as_ref().or(self.loaded.as_ref()).map(|graph| graph.inputs.clone()).unwrap_or_default()
+    }
+
+    fn drop_stale_input_audio(&self, consuming: bool) {
+        for (name, slot) in &self.inputs {
+            let read = consuming && self.graph.as_ref().is_some_and(|graph| graph.input_index(name).is_some());
+            if !read {
+                slot.clear_queue();
+            }
+        }
+    }
+
     pub(super) fn kill(&mut self) {
         if let Some(voice) = self.voice.take() {
             voice.kill();
@@ -380,6 +425,7 @@ pub(super) fn step_wired(source: &Instance, root: Option<&Path>, listener: CFram
             parameters: parameters(graph, wired),
             occlusion: occluded,
         };
+        wired.drop_stale_input_audio(state.playing && wired.voice.is_some());
         if let (Some(voice), Some(current)) = (wired.voice.clone(), wired.graph.clone()) {
             voice.set(params(&current, wired));
         } else if state.playing
@@ -387,7 +433,8 @@ pub(super) fn step_wired(source: &Instance, root: Option<&Path>, listener: CFram
             && let (Some(engine), Some(graph), Some(samples)) = (engine, &graph, &samples)
         {
             let initial = params(graph, wired);
-            let player = GraphPlayer::new(graph.clone(), engine.sample_rate as f32, samples);
+            let mut player = GraphPlayer::new(graph.clone(), engine.sample_rate as f32, samples);
+            player.connect_inputs(graph.inputs.iter().map(|name| wired.input_slot(name)).collect());
             let control = Arc::new(GraphControl::new(initial.clone(), false));
             engine.mixer.add(GraphVoice::new(player, control.clone(), initial));
             wired.voice = Some(control);
@@ -559,5 +606,124 @@ impl Default for Preview {
 impl Drop for Preview {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sound::graph::{NodeValue, SOUND_GRAPH_FORMAT};
+    use crate::sound::{bind_graph_input, bound_graph_inputs, graph_input_stream, release};
+
+    const RATE: f32 = 48_000.0;
+
+    fn input_graph(name: &str, copies: usize) -> Arc<CompiledGraph> {
+        let mut graph = SoundGraph { format: SOUND_GRAPH_FORMAT, ..SoundGraph::default() };
+        let join = graph.add_node("Join", [0.0, 0.0]);
+        graph.set_value(join, "Streams", NodeValue::Text(copies.max(2).to_string()));
+        for copy in 0..copies {
+            let input = graph.add_node("StreamInput", [0.0, 0.0]);
+            graph.set_value(input, "Name", NodeValue::Text(name.to_string()));
+            graph.connect(input, "Audio", join, &format!("In{}", copy + 1));
+        }
+        let output = graph.add_node("Output", [0.0, 0.0]);
+        graph.connect(join, "Audio", output, "Audio");
+        Arc::new(compile(&graph).expect("graph compiles"))
+    }
+
+    fn player_for(wired: &Instance, graph: &Arc<CompiledGraph>) -> GraphPlayer {
+        let mut player = GraphPlayer::new(graph.clone(), RATE, &HashMap::new());
+        player.connect_inputs_of(wired);
+        player
+    }
+
+    fn sine(seconds: f32, frequency: f32, rate: u32) -> Vec<f32> {
+        (0..(seconds * rate as f32) as usize).map(|index| (index as f32 / rate as f32 * frequency * std::f32::consts::TAU).sin() * 0.5).collect()
+    }
+
+    fn render(player: &mut GraphPlayer, frames: usize) -> Vec<f32> {
+        (0..frames).map(|_| player.next_frame()[0]).collect()
+    }
+
+    fn crossings(samples: &[f32]) -> usize {
+        samples.windows(2).filter(|pair| (pair[0] < 0.0) != (pair[1] < 0.0)).count()
+    }
+
+    fn largest_step(samples: &[f32], previous: f32) -> f32 {
+        let mut last = previous;
+        let mut largest = 0.0f32;
+        for sample in samples {
+            largest = largest.max((sample - last).abs());
+            last = *sample;
+        }
+        largest
+    }
+
+    fn peak(samples: &[f32]) -> f32 {
+        samples.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()))
+    }
+
+    #[test]
+    fn stream_inputs_play_bound_audio_and_never_click() {
+        let graph = input_graph("Voice", 1);
+        assert_eq!(graph.inputs, vec![String::from("Voice")]);
+        let wired = Instance::new("WiredSound").unwrap();
+        let mut player = player_for(&wired, &graph);
+        assert!(render(&mut player, 4_800).iter().all(|sample| *sample == 0.0), "an unbound input is silent");
+
+        let stream = AudioStream::new(24_000);
+        stream.set_volume(0.0);
+        bind_graph_input(&wired, "Voice", Some(&stream)).unwrap();
+        bind_graph_input(&wired, " Voice ", Some(&stream)).unwrap();
+        assert!(stream.is_bound());
+        assert_eq!(graph_input_stream(&wired, "Voice"), Some(stream.clone()));
+        assert_eq!(bound_graph_inputs(&wired), vec![String::from("Voice")]);
+        stream.push(&sine(0.5, 440.0, 24_000), 1);
+        let played = render(&mut player, 36_000);
+        let body = &played[2_000..22_000];
+        assert!((peak(body) - 0.5).abs() < 0.02, "the bound sine arrives at its level: {}", peak(body));
+        let expected = 2.0 * 440.0 * body.len() as f32 / RATE;
+        assert!((crossings(body) as f32 - expected).abs() <= 3.0, "{} crossings, expected {expected}", crossings(body));
+        assert!(peak(&played[26_000..]) < 1e-3, "silence once the stream runs dry");
+        assert!(largest_step(&played, 0.0) < 0.05, "fades in and out of the underrun: {}", largest_step(&played, 0.0));
+        assert!(stream.consumed_frames() >= 11_500, "{}", stream.consumed_frames());
+
+        stream.push(&sine(0.2, 440.0, 24_000), 1);
+        let first = render(&mut player, 6_000);
+        let replacement = AudioStream::new(48_000);
+        replacement.set_volume(0.0);
+        bind_graph_input(&wired, "Voice", Some(&replacement)).unwrap();
+        assert!(!stream.is_bound() && replacement.is_bound());
+        replacement.push(&sine(0.2, 220.0, 48_000), 1);
+        let switched = render(&mut player, 6_000);
+        let last = *first.last().unwrap();
+        assert!(largest_step(&switched, last) < 0.05, "rebinding crossfades: {}", largest_step(&switched, last));
+        assert!(peak(&switched[1_000..]) > 0.45, "the new stream plays");
+        bind_graph_input(&wired, "Voice", None).unwrap();
+        assert!(!replacement.is_bound());
+        assert_eq!(graph_input_stream(&wired, "Voice"), None);
+        let after = render(&mut player, 4_800);
+        assert!(largest_step(&after, *switched.last().unwrap()) < 0.05, "unbinding fades out");
+        assert!(peak(&after[2_000..]) < 1e-3, "silent once unbound");
+        assert!(bind_graph_input(&Instance::new("Sound").unwrap(), "Voice", Some(&stream)).is_err());
+        assert!(bind_graph_input(&wired, "  ", Some(&stream)).is_err());
+    }
+
+    #[test]
+    fn inputs_with_one_name_read_the_stream_once() {
+        let graph = input_graph("Radio", 2);
+        assert_eq!(graph.inputs.len(), 1, "nodes with the same Name share one input");
+        let wired = Instance::new("WiredSound").unwrap();
+        let mut player = player_for(&wired, &graph);
+        let stream = AudioStream::new(48_000);
+        stream.set_volume(0.0);
+        stream.bind_input(&wired, "Radio").unwrap();
+        stream.push(&[0.25; 9_600], 1);
+        let played = render(&mut player, 4_800);
+        assert!((played[3_000] - 0.5).abs() < 1e-3, "both nodes hear the same frame: {}", played[3_000]);
+        let consumed = stream.consumed_frames();
+        assert!((4_700..=4_900).contains(&consumed), "one read per frame, not one per node: {consumed}");
+        release(&wired);
+        assert!(!stream.is_bound(), "releasing the WiredSound unbinds its inputs");
     }
 }

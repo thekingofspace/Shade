@@ -1,6 +1,6 @@
 # Voice Chat
 
-Voice chat for Shade games. The package adds one service, `VoiceChatService`, that opens **voice channels** on the [ConnectionService](../../docs/pages/connections.md) connection your game already has. Voice goes from each client to the server and from the server to the clients who may hear it; the server decides who hears whom. Every speaker can play through ordinary `Sound` and `SoundEmitter` instances, so 3D roll-off, effect modifiers, wires to `SoundOutput`s, `SoundService.SoundDampeningMode` and occlusion all apply. Speech can be recorded, saved under an Id, loaded again later and sent from the server to clients.
+Voice chat for Shade games. The package adds one service, `VoiceChatService`, that opens **voice channels** on the [ConnectionService](../../docs/pages/connections.md) connection your game already has. Voice goes from each client to the server and from the server to the clients who may hear it; the server decides who hears whom. Every speaker can play through ordinary `Sound` and `SoundEmitter` instances, so 3D roll-off, effect modifiers, wires to `SoundOutput`s, `SoundService.SoundDampeningMode` and occlusion all apply, or be fed into a `WiredSound`'s sound graph and processed by its nodes. Speech can be recorded, saved under an Id, loaded again later and sent from the server to clients.
 
 The server is optional: with no channel at all, the microphone can still play through a Sound and be recorded on the player's machine.
 
@@ -23,6 +23,8 @@ Audio is Opus (48 kHz mono, 20 ms frames, in-band FEC and packet-loss concealmen
 3. Connect with ConnectionService, open the voice channel on the server, join it on clients, and start the microphone when the player agrees to it (examples below).
 
 Compiled games need nothing else: Compile links the package into the game and the server.
+
+Version 0.2.0 needs Shade 0.2.4 or newer (for the sound graph `StreamInput` node). On Shade 0.2.3, install 0.1.0, which has everything except graph inputs: `shade_studio ipc MyGame packages_install '{"name": "voice-chat", "version": "0.1.0"}'`.
 
 ## Example
 
@@ -149,7 +151,18 @@ Each voice frame carries its speaker's ConnectionService client id; clients can'
 
 ## Sound graphs
 
-A voice can't be wired into a sound graph's nodes, but a graph can follow it: `speaker:BindParameter(wiredSound, "Voice", "Level")` sets the graph's `Parameter` node named `Voice` to the speaker's level (0 to 1) about 30 times a second, and `"Speaking"` sets it to 1 while they talk and 0 otherwise. Use it to duck music under voice, drive a radio crackle, pulse a light hum, and so on. To put effects on the voice itself, give the bound `Sound` modifier children (`SoundLowPass`, `SoundEcho`, …) or bind a `SoundEmitter` and wire it through modifiers to a `SoundOutput`.
+A voice can go through a sound graph. In Studio's sound graph editor add a `StreamInput` node (under Sources), set its `Name` (say `Voice`), wire it through whatever nodes you like (a band-pass `Filter` and `Distortion` for a radio, `PitchShift`, `Delay`, a `Mixer` with static from a `Noise` node, …) to an `Output`, then bind the speaker:
+
+```lua
+local radio = Instance.new("WiredSound")
+radio.Graph = game:GetService("AssetService"):GetAsset("sounds/radio.shadsg")
+radio.Parent = workspace.Walkie.Handle
+speaker:BindGraphInput(radio, "Voice") -- starts the WiredSound if it isn't playing
+```
+
+The input is silent while the speaker is quiet and fades in and out, so talk spurts and packet gaps don't click. Its `Active` output is 1 while voice arrives (wire it to an `ADSR` gate to add a squelch, for example). `speaker:UnbindGraphInput(radio, "Voice")` stops feeding it. A speaker can feed several graph inputs and Sounds at once; binding an input that another speaker feeds takes it over. `radio:GetInputNames()` lists a loaded graph's `StreamInput` names. Recordings go into graphs too: `recording:PlayInto(radio, "Voice")`.
+
+A graph can also follow a voice without hearing it: `speaker:BindParameter(wiredSound, "Voice", "Level")` sets the graph's `Parameter` node named `Voice` to the speaker's level (0 to 1) about 30 times a second, and `"Speaking"` sets it to 1 while they talk and 0 otherwise. Use it to duck music under voice, drive a radio crackle, pulse a light hum, and so on. For simple effects without a graph, give the bound `Sound` modifier children (`SoundLowPass`, `SoundEcho`, …) or bind a `SoundEmitter` and wire it through modifiers to a `SoundOutput`.
 
 ## Recordings
 
@@ -159,7 +172,7 @@ A voice can't be wired into a sound graph's nodes, but a graph can follow it: `s
 - `VoiceChatService:LoadRecording(id)` reads one back (also after a restart), `ListRecordings()` lists the saved Ids, `DeleteRecording(id)` removes one.
 - `recording:ToBuffer()` / `VoiceChatService:LoadRecordingFromBuffer(buffer)` turn a recording into the `.opus` file bytes and back, for DataStores, ConnectionService messages or your own storage.
 - `voice:SendRecording(recordingOrId, target?)` on the server sends a recording (or loads a saved one by Id) to one client, a list, or every member, over the channel's reliable side channel. Clients get it from `RecordingReceived`.
-- `recording:Play(sound?, volume?)` plays it on a client through a `Sound`/`SoundEmitter` (started for you), or flat when no Sound is given. It returns a `VoicePlayback` with `Ended`, `TimePosition` and `Stop()`.
+- `recording:Play(sound?, volume?)` plays it on a client through a `Sound`/`SoundEmitter` (started for you), or flat when no Sound is given; `volume` (0 to 10, default 1) scales it either way. `recording:PlayInto(wiredSound, input, volume?)` plays it into a sound graph's `StreamInput` node instead. Both return a `VoicePlayback` with `Ended`, `TimePosition` and `Stop()`.
 
 ## API reference
 
@@ -223,6 +236,7 @@ A voice can't be wired into a sound graph's nodes, but a graph can follow it: `s
 | `Muted` | Writable. Remote speakers: don't play them here. `LocalSpeaker`: stop sending. |
 | `MutedByServer`, `MutedChanged(muted)` | The server muted the speaker. |
 | `BindSound(sound)`, `UnbindSound(sound)`, `GetSounds()` | Play the speaker through a `Sound` or `SoundEmitter` (it starts playing). A speaker can feed several. |
+| `BindGraphInput(wiredSound, input)`, `UnbindGraphInput(wiredSound, input)` | Feed the speaker's voice into the graph's `StreamInput` nodes named `input` (the WiredSound starts playing). See Sound graphs. |
 | `BindParameter(wiredSound, parameter, "Level" \| "Speaking")`, `UnbindParameter(wiredSound, parameter)` | Drive a sound graph `Parameter` node. |
 | `StartRecording(options?)` | Records the speaker on this client. |
 
@@ -231,7 +245,7 @@ A voice can't be wired into a sound graph's nodes, but a graph can follow it: `s
 | Member | Description |
 | --- | --- |
 | `VoiceRecording.Id`, `SpeakerId`, `Duration`, `CreatedAt`, `Size` | Id, client id of the speaker, seconds, Unix time, encoded bytes. |
-| `VoiceRecording:Save(id?)`, `Play(sound?, volume?)`, `ToBuffer()` | See Recordings. |
+| `VoiceRecording:Save(id?)`, `Play(sound?, volume?)`, `PlayInto(wiredSound, input, volume?)`, `ToBuffer()` | See Recordings. |
 | `VoiceRecorder.IsRecording`, `Duration`, `SpeakerId`, `Stopped(recording)`, `Stop()` | A recording in progress. |
 | `VoicePlayback.IsPlaying`, `TimePosition`, `Recording`, `Ended()`, `Stop()` | A recording playing. |
 
@@ -249,6 +263,6 @@ Each voice frame is about 80 to 100 bytes plus headers at 32 kb/s, 50 per second
 
 ## Limits
 
-- Sound graphs follow a voice through `Parameter` nodes; voice audio itself can't be fed into graph nodes.
+- Graph inputs need Shade 0.2.4 or newer; scripts can't produce audio for a `StreamInput` themselves, only bind a speaker or a recording to it.
 - The server has no audio device: recordings play on clients.
 - A recording transfer is at most 16 MB (more than an hour at 32 kb/s).

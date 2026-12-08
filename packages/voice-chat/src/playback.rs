@@ -13,6 +13,49 @@ use crate::recording::Recording;
 const AHEAD: Duration = Duration::from_millis(200);
 const LEAD: Duration = Duration::from_millis(40);
 
+pub enum Target<'a> {
+    Flat,
+    Sound(&'a Instance),
+    Input(&'a Instance, &'a str),
+}
+
+enum Bound {
+    Sound(WeakInstance),
+    Input(WeakInstance, String),
+}
+
+impl Bound {
+    fn alive(&self, stream: &AudioStream) -> bool {
+        match self {
+            Bound::Sound(sound) => {
+                let bound = sound.upgrade().is_some_and(|instance| !instance.is_destroyed() && sound::bound_stream(&instance).is_some());
+                bound && stream.consumed_frames() == 0
+            }
+            Bound::Input(wired, name) => wired.upgrade().is_some_and(|instance| !instance.is_destroyed() && sound::graph_input_stream(&instance, name).as_ref() == Some(stream)),
+        }
+    }
+
+    fn release(&self, stream: &AudioStream) {
+        match self {
+            Bound::Sound(sound) => {
+                if let Some(instance) = sound.upgrade()
+                    && stream.consumed_frames() == 0
+                    && sound::bound_stream(&instance).is_some()
+                {
+                    sound::bind_stream(&instance, None);
+                }
+            }
+            Bound::Input(wired, name) => {
+                if let Some(instance) = wired.upgrade()
+                    && sound::graph_input_stream(&instance, name).as_ref() == Some(stream)
+                {
+                    let _ = sound::bind_graph_input(&instance, name, None);
+                }
+            }
+        }
+    }
+}
+
 struct PlaybackState {
     decoder: Option<Decoder>,
     index: usize,
@@ -20,7 +63,7 @@ struct PlaybackState {
     pushed: u64,
     started: Option<Instant>,
     stream: Option<AudioStream>,
-    target: Option<WeakInstance>,
+    target: Option<Bound>,
     volume: f32,
 }
 
@@ -33,23 +76,38 @@ pub struct Playback {
 }
 
 impl Playback {
-    pub fn start(recording: Arc<Recording>, target: Option<&Instance>, volume: f32) -> Result<Arc<Self>, String> {
-        if let Some(target) = target
-            && !crate::speaker::plays_streams(target)
-        {
-            return Err(format!("{} is a {}; Play takes a Sound or SoundEmitter", target.name(), target.class_name()));
-        }
+    pub fn start(recording: Arc<Recording>, target: Target, volume: f32) -> Result<Arc<Self>, String> {
+        let volume = if volume.is_finite() { volume.clamp(0.0, 10.0) } else { 1.0 };
         let stream = AudioStream::new(RATE);
-        match target {
-            Some(target) => {
-                stream.set_volume(0.0);
-                stream.bind(target);
-                if !sound_playing(target) {
-                    sound::play(target);
-                }
+        let bound = match target {
+            Target::Flat => {
+                stream.set_volume(volume);
+                None
             }
-            None => stream.set_volume(if volume.is_finite() { volume.clamp(0.0, 10.0) } else { 1.0 }),
-        }
+            Target::Sound(sound) => {
+                if !crate::speaker::plays_streams(sound) {
+                    return Err(format!("{} is a {}; Play takes a Sound or SoundEmitter (use PlayInto for a WiredSound)", sound.name(), sound.class_name()));
+                }
+                stream.set_volume(0.0);
+                stream.bind(sound);
+                if !sound_playing(sound) {
+                    sound::play(sound);
+                }
+                Some(Bound::Sound(sound.downgrade()))
+            }
+            Target::Input(wired, name) => {
+                if !wired.is_a("WiredSound") {
+                    return Err(format!("{} is a {}; PlayInto takes a WiredSound", wired.name(), wired.class_name()));
+                }
+                stream.set_volume(0.0);
+                sound::bind_graph_input(wired, name, Some(&stream))?;
+                if !sound_playing(wired) {
+                    sound::play(wired);
+                }
+                Some(Bound::Input(wired.downgrade(), name.trim().to_string()))
+            }
+        };
+        let scaled = bound.is_some();
         let playback = Arc::new(Self {
             state: Mutex::new(PlaybackState {
                 decoder: Decoder::new().ok(),
@@ -58,8 +116,8 @@ impl Playback {
                 pushed: 0,
                 started: None,
                 stream: Some(stream),
-                target: target.map(Instance::downgrade),
-                volume: if target.is_some() { 1.0 } else { volume },
+                target: bound,
+                volume: if scaled { volume } else { 1.0 },
             }),
             recording,
             playing: AtomicBool::new(true),
@@ -86,13 +144,11 @@ impl Playback {
         let total = self.recording.samples;
         let finished = {
             let mut state = self.state.lock();
-            if let Some(target) = &state.target {
-                let alive = target.upgrade().is_some_and(|instance| !instance.is_destroyed() && sound::bound_stream(&instance).is_some());
-                let stolen = state.stream.as_ref().is_some_and(|stream| stream.consumed_frames() > 0);
-                if !alive || stolen {
-                    drop(state);
-                    return self.finish(false);
-                }
+            if let (Some(target), Some(stream)) = (&state.target, &state.stream)
+                && !target.alive(stream)
+            {
+                drop(state);
+                return self.finish(false);
             }
             let started = *state.started.get_or_insert(now);
             let elapsed = now.saturating_duration_since(started).saturating_sub(LEAD);
@@ -136,11 +192,8 @@ impl Playback {
             let mut state = self.state.lock();
             (state.stream.take(), state.target.take())
         };
-        if let (Some(stream), Some(target)) = (&stream, target.and_then(|target| target.upgrade()))
-            && stream.consumed_frames() == 0
-            && sound::bound_stream(&target).is_some()
-        {
-            sound::bind_stream(&target, None);
+        if let (Some(stream), Some(target)) = (&stream, &target) {
+            target.release(stream);
         }
         drop(stream);
         if completed {

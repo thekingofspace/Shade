@@ -27,6 +27,7 @@ pub struct SoundGraphEditor {
     pub open: bool,
     status: Result<String, String>,
     parameters: Vec<(String, f32)>,
+    inputs: Vec<String>,
     palette: Option<NodePalette>,
     framed: bool,
     origin: Option<egui::Pos2>,
@@ -107,6 +108,7 @@ impl SoundGraphEditor {
             open: true,
             status: Ok(String::new()),
             parameters: Vec::new(),
+            inputs: Vec::new(),
             palette: None,
             framed: false,
             origin: None,
@@ -142,6 +144,7 @@ impl SoundGraphEditor {
         match compile(&self.graph()) {
             Ok(compiled) => {
                 self.parameters = compiled.parameters.clone();
+                self.inputs = compiled.inputs.clone();
                 let mut message = format!("{} active node{}", compiled.node_count(), if compiled.node_count() == 1 { "" } else { "s" });
                 if let Some(warning) = compiled.warnings.first() {
                     message = format!("{message} · {warning}");
@@ -341,6 +344,14 @@ impl SoundGraphEditor {
                         *value = default;
                     }
                 });
+            }
+            if !self.inputs.is_empty() {
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("Stream inputs").strong());
+                ui.weak("Extensions feed these at runtime (for example voice chat). They are silent in the preview.");
+                for name in &self.inputs {
+                    ui.monospace(name);
+                }
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {

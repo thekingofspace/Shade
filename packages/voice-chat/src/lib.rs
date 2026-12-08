@@ -188,6 +188,7 @@ declare extern type VoiceRecording with
 	Size: number
 	function Save(self, id: string?): ()
 	function Play(self, target: Instance?, volume: number?): VoicePlayback
+	function PlayInto(self, wiredSound: Instance, input: string, volume: number?): VoicePlayback
 	function ToBuffer(self): buffer
 end
 
@@ -221,6 +222,8 @@ declare extern type VoiceSpeaker with
 	function BindSound(self, sound: Instance): ()
 	function UnbindSound(self, sound: Instance): boolean
 	function GetSounds(self): { Instance }
+	function BindGraphInput(self, wiredSound: Instance, input: string): ()
+	function UnbindGraphInput(self, wiredSound: Instance, input: string): boolean
 	function BindParameter(self, wiredSound: Instance, parameter: string, source: ("Level" | "Speaking")?): ()
 	function UnbindParameter(self, wiredSound: Instance, parameter: string): boolean
 	function StartRecording(self, options: VoiceRecordingOptions?): VoiceRecorder

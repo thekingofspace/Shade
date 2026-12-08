@@ -67,6 +67,13 @@ pub fn wired_sound_methods(lua: &Lua) -> mlua::Result<Vec<(&'static str, Functio
         })?,
     ));
     methods.push((
+        "GetInputNames",
+        lua.create_function(|_, this: Instance| {
+            wired(&this)?;
+            Ok(crate::sound::graph_input_names(&this))
+        })?,
+    ));
+    methods.push((
         "GetEventSignal",
         lua.create_function(|_, (this, name): (Instance, String)| {
             wired(&this)?;
@@ -171,6 +178,7 @@ function Resume(self): ()
 function OnTick(self, seconds: number): GameBindableInput<()>
 function SetParameter(self, name: string, value: number): ()
 function GetParameter(self, name: string): number?
+function GetInputNames(self): { string }
 function GetEventSignal(self, name: string): GameBindableInput<(number)>
 "#
 );

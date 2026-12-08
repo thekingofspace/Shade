@@ -289,6 +289,31 @@ pub static MICROPHONE: ClassDescriptor = ClassDescriptor {
 
 It inherits every Sound property and method (`Play`, `Stop`, `Volume`, …). In a Bevy system or a Luau method, open a `Microphone` device, create an `AudioStream` at its sample rate, `bind` the stream to the instance, and keep pushing the microphone's blocks into it.
 
+### Feeding a sound graph
+
+A sound graph's `StreamInput` node plays live audio from Rust. Give the node a `Name` in Studio's sound graph editor, wire it through any nodes (filters, delays, distortion, mixers, envelope followers) to an `Output`, and bind a stream to that name on a `WiredSound`:
+
+```rust
+use shade_core::sound::{self, AudioStream};
+
+let stream = AudioStream::new(48_000);
+stream.set_volume(0.0);
+stream.bind_input(&wired_sound, "Voice")?;
+stream.push(&samples, 1);
+```
+
+| Function | Description |
+| --- | --- |
+| `stream.bind_input(&wired, name)` / `sound::bind_graph_input(&wired, name, Some(&stream))` | Feeds the stream into every `StreamInput` node named `name` in that WiredSound's graph. Errors when the instance isn't a WiredSound or the name is empty. Binding another stream to the same name replaces it (with a short crossfade). |
+| `sound::bind_graph_input(&wired, name, None)` | Unbinds. The input fades to silence. |
+| `sound::graph_input_stream(&wired, name)` | The stream bound to that name, if any. Compare with `==` to check a binding is still yours. |
+| `sound::bound_graph_inputs(&wired)` | The names that have a stream bound. |
+| `sound::graph_input_names(&wired)` | The `StreamInput` names of the WiredSound's loaded graph (empty until it has loaded); `CompiledGraph::inputs` gives them for a graph you compiled yourself. |
+
+The graph reads the stream on the audio thread straight from its buffer (no frame-rate hop, never waiting on a lock the game holds) and resamples it to the device rate. The input is silent while nothing is bound or the buffer is empty, and fades in and out over a few milliseconds, so binding, unbinding and gaps in the audio don't click. The stream's own `set_volume`, `set_emitter` and `set_range` don't apply while it is bound; the WiredSound's `Volume`, 3D position, modifiers and `SoundService.SoundDampeningMode` do. `set_paused(true)` fades the input out and keeps the buffer, and `consumed_frames()` counts the frames the graph has read. While the WiredSound isn't playing, or its graph has no `StreamInput` with that name, the stream's audio is dropped rather than queued. Bindings are kept across `Play`, `Stop` and graph changes; destroying the WiredSound unbinds them.
+
+Bind each stream to one place: make one `AudioStream` per Sound or graph input and push the same samples into each. An unbound stream plays flat again, which is why the example sets its volume to 0 first. To render a graph offline (in a test, say), create a `sound::graph::GraphPlayer` from a compiled graph, call `connect_inputs_of(&wired)` and pull frames with `next_frame()`.
+
 ### Microphone
 
 `Microphone::open(None)` opens the default input device; `Microphone::open(Some(name))` opens one from `input_devices()`. It returns interleaved `f32` blocks at the device's `sample_rate()` and `channels()`. `read()` drains everything captured so far, and `receiver()` gives the channel. Opening waits up to 5 seconds for the device, so use `Microphone::open_async(None).await` from async code (it opens on a background thread), or call `open` from `shade_core::tasks::spawn_blocking`. Dropping the `Microphone` closes the device.
@@ -305,7 +330,7 @@ It inherits every Sound property and method (`Play`, `Stop`, `Volume`, …). In 
 
 Expose the controls to Luau with a service class and `lua_methods`, for example `VoiceService:SetMuted(player, true)`.
 
-The [`voice-chat` package](https://github.com/thekingofspace/Shade/tree/master/packages/voice-chat) is a complete version of this sketch over ConnectionService channels: Opus with FEC, server-side routing, speakers bound to Sound instances with `bind_stream`, and saved recordings. Install it from **Project > Packages…** or read its source as an example.
+The [`voice-chat` package](https://github.com/thekingofspace/Shade/tree/master/packages/voice-chat) is a complete version of this sketch over ConnectionService channels: Opus with FEC, server-side routing, speakers bound to Sound instances with `bind_stream` or fed into sound graphs with `bind_graph_input`, and saved recordings. Install it from **Project > Packages…** or read its source as an example.
 
 ## Rendering
 

@@ -5,7 +5,7 @@ Plays a sound graph.
 - **Inherits:** [BaseInstance](BaseInstance.md) › **WiredSound**
 - **Creatable:** `Instance.new("WiredSound")`. Studio's Insert menu lists it under Sound.
 
-`Graph` links to a `.shadsg` file; see [Sound graphs](../sound.md#sound-graphs). Scripts can't build or change a graph. They can play it, set its `Parameter` nodes and listen to its events.
+`Graph` links to a `.shadsg` file; see [Sound graphs](../sound.md#sound-graphs). Scripts can't build or change a graph. They can play it, set its `Parameter` nodes and listen to its events. Rust extensions can also feed live audio into its `StreamInput` nodes (see [Extensions](../../extensions.md#feeding-a-sound-graph)).
 
 The graph and any audio files it uses load in the background. Playback starts once everything is loaded. Changing `Graph` while playing restarts with the new graph. [Modifiers](SoundModifier.md) that are children of the WiredSound are applied to its output in child order; [SoundPitch](SoundPitch.md) has no effect on it. Like a Sound, it is 3D when it is inside a BasePart.
 
@@ -33,6 +33,7 @@ Also has everything from [BaseInstance](BaseInstance.md): the properties, method
 | [OnTick](#ontick)`(seconds: number): GameBindableInput<()>` | Returns a new signal that fires every `seconds` of graph time while playing. |
 | [SetParameter](#setparameter)`(name: string, value: number): ()` | Sets the value of every `Parameter` node with that name. |
 | [GetParameter](#getparameter)`(name: string): number?` | Returns the value set with `SetParameter`. |
+| [GetInputNames](#getinputnames)`(): { string }` | Returns the `Name` of every `StreamInput` node in the graph, each name once: the inputs a Rust extension can feed with live audio. |
 | [GetEventSignal](#geteventsignal)`(name: string): GameBindableInput<(number)>` | Returns the signal for the graph's `Event` or `Marker` nodes with that name. |
 
 ### Play
@@ -90,6 +91,14 @@ WiredSound:GetParameter(name: string): number?
 ```
 
 Returns the value set with `SetParameter`. If none was set, returns the node's `Default`. Returns nil when the name was never set and the graph has no such parameter (or has not loaded yet).
+
+### GetInputNames
+
+```lua
+WiredSound:GetInputNames(): { string }
+```
+
+Returns the `Name` of every `StreamInput` node in the graph, each name once: the inputs a Rust extension can feed with live audio. Empty until the graph has loaded (the WiredSound must be in the game).
 
 ### GetEventSignal
 

@@ -8,7 +8,7 @@ pub mod occlusion;
 pub mod processors;
 pub mod wired;
 
-pub use hooks::{AudioBlock, AudioStream, Microphone, OutputTap, input_devices, output_sample_rate, tap_output};
+pub use hooks::{AudioBlock, AudioStream, Microphone, OutputTap, bind_graph_input, bound_graph_inputs, graph_input_names, graph_input_stream, input_devices, output_sample_rate, tap_output};
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZero;
@@ -591,15 +591,15 @@ pub fn resume(instance: &Instance) {
 }
 
 pub fn bind_stream(instance: &Instance, stream: Option<&AudioStream>) {
+    if let Some(stream) = stream {
+        stream.set_bound(true);
+    }
     let previous = with_runtime(instance, |runtime| {
         runtime.kill_voices();
         std::mem::replace(&mut runtime.stream, stream.cloned())
     });
     if let Some(previous) = previous {
         previous.set_bound(false);
-    }
-    if let Some(stream) = stream {
-        stream.set_bound(true);
     }
 }
 

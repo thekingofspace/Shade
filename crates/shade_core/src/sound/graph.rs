@@ -4,8 +4,9 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::Pcm;
-use super::nodes::{FieldKind, NodeSpec, PortKind, spec};
-use super::processors::{Context, NodeSetup, Processor, build};
+use super::hooks::{InputReader, InputSlot};
+use super::nodes::{FieldKind, NodeSpec, PortKind, STREAM_INPUT, spec};
+use super::processors::{Context, InputFrame, NodeSetup, Processor, build};
 pub use crate::shading::{Endpoint, GraphComment, GraphNode, Link, NodeValue};
 
 pub const SOUND_GRAPH_FORMAT: u32 = 1;
@@ -92,11 +93,16 @@ pub struct CompiledGraph {
     slots: usize,
     pub events: Vec<String>,
     pub parameters: Vec<(String, f32)>,
+    pub inputs: Vec<String>,
     pub samples: Vec<String>,
     pub warnings: Vec<String>,
 }
 
 impl CompiledGraph {
+    pub fn input_index(&self, name: &str) -> Option<usize> {
+        self.inputs.iter().position(|input| input == name)
+    }
+
     pub fn node_count(&self) -> usize {
         self.nodes.len()
     }
@@ -190,6 +196,7 @@ pub fn compile(graph: &SoundGraph) -> Result<CompiledGraph, String> {
     }
     let mut events = Vec::new();
     let mut parameters: Vec<(String, f32)> = Vec::new();
+    let mut stream_inputs = Vec::new();
     let mut samples = Vec::new();
     let mut nodes = Vec::with_capacity(order.len());
     for &position in &order {
@@ -244,6 +251,8 @@ pub fn compile(graph: &SoundGraph) -> Result<CompiledGraph, String> {
                                 parameters.len() - 1
                             }
                         }
+                    } else if spec.name == STREAM_INPUT {
+                        intern(&mut stream_inputs, name)
                     } else {
                         intern(&mut events, name)
                     };
@@ -252,7 +261,7 @@ pub fn compile(graph: &SoundGraph) -> Result<CompiledGraph, String> {
         }
         nodes.push(compiled);
     }
-    Ok(CompiledGraph { nodes, slots, events, parameters, samples, warnings })
+    Ok(CompiledGraph { nodes, slots, events, parameters, inputs: stream_inputs, samples, warnings })
 }
 
 fn streams(values: &BTreeMap<String, NodeValue>, limit: usize) -> usize {
@@ -286,6 +295,8 @@ pub struct GraphPlayer {
     slots: Vec<[f32; 2]>,
     scratch: Vec<[f32; 2]>,
     parameters: Vec<f32>,
+    readers: Vec<InputReader>,
+    inputs: Vec<InputFrame>,
     pub events: Vec<(usize, f32)>,
     pub rate: f32,
     pub time: f64,
@@ -312,6 +323,8 @@ impl GraphPlayer {
             slots: vec![[0.0; 2]; graph.slots.max(1)],
             scratch: Vec::with_capacity(MAX_INPUTS),
             parameters: vec![f32::NAN; graph.parameters.len()],
+            readers: Vec::new(),
+            inputs: vec![InputFrame::default(); graph.inputs.len()],
             processors,
             graph,
             events: Vec::new(),
@@ -325,6 +338,18 @@ impl GraphPlayer {
         &self.graph
     }
 
+    pub(crate) fn connect_inputs(&mut self, slots: Vec<Arc<InputSlot>>) {
+        self.readers = slots.into_iter().take(self.graph.inputs.len()).map(InputReader::new).collect();
+    }
+
+    pub fn connect_inputs_of(&mut self, wired: &crate::instance::Instance) {
+        if !super::is_wired(wired) {
+            return;
+        }
+        let slots = self.graph.inputs.iter().map(|name| super::with_runtime(wired, |runtime| runtime.wired.input_slot(name))).collect();
+        self.connect_inputs(slots);
+    }
+
     pub fn set_parameters(&mut self, values: &[f32]) {
         for (slot, value) in self.parameters.iter_mut().zip(values) {
             *slot = *value;
@@ -333,8 +358,11 @@ impl GraphPlayer {
 
     pub fn next_frame(&mut self) -> [f32; 2] {
         let dt = 1.0 / self.rate;
-        let Self { graph, processors, slots, scratch, parameters, events, rate, time, finished } = self;
-        let mut context = Context { rate: *rate, dt, time: *time, parameters, events, output: [0.0; 2], finished: false };
+        let Self { graph, processors, slots, scratch, parameters, readers, inputs, events, rate, time, finished } = self;
+        for (input, reader) in inputs.iter_mut().zip(readers.iter_mut()) {
+            *input = InputFrame { frame: reader.next_frame(*rate), active: reader.active() };
+        }
+        let mut context = Context { rate: *rate, dt, time: *time, parameters, inputs, events, output: [0.0; 2], finished: false };
         for (node, processor) in graph.nodes.iter().zip(processors.iter_mut()) {
             scratch.clear();
             for source in &node.inputs {

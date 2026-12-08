@@ -15,7 +15,7 @@ use shade_core::scripting::{async_function, runtime_handle};
 
 use crate::capture::{Source, hub};
 use crate::client::VoiceClient;
-use crate::playback::Playback;
+use crate::playback::{Playback, Target};
 use crate::recording::{DEFAULT_MAX_DURATION, Recorder, Recording, check_id};
 use crate::server::VoiceServer;
 use crate::speaker::{ParameterSource, Speaker};
@@ -634,6 +634,18 @@ impl UserData for LuaVoiceSpeaker {
             Ok(this.0.unbind_sound(&sound))
         });
         methods.add_method("GetSounds", |_, this, ()| Ok(this.0.sounds()));
+        methods.add_method("BindGraphInput", |lua, this, (sound, name): (Value, String)| {
+            let sound = instance_of(lua, sound, "BindGraphInput")?;
+            this.0.bind_graph_input(&sound, &name).map_err(runtime_error)?;
+            if !matches!(sound.get_property("Playing"), Ok(shade_core::Variant::Bool(true))) {
+                shade_core::sound::play(&sound);
+            }
+            Ok(())
+        });
+        methods.add_method("UnbindGraphInput", |lua, this, (sound, name): (Value, String)| {
+            let sound = instance_of(lua, sound, "UnbindGraphInput")?;
+            Ok(this.0.unbind_graph_input(&sound, &name))
+        });
         methods.add_method("BindParameter", |lua, this, (sound, name, source): (Value, String, Option<String>)| {
             let sound = instance_of(lua, sound, "BindParameter")?;
             let source = ParameterSource::parse(source.as_deref()).map_err(runtime_error)?;
@@ -814,7 +826,16 @@ impl UserData for LuaVoiceRecording {
                 Value::Nil => None,
                 other => Some(instance_of(lua, other, "Play")?),
             };
-            let playback = Playback::start(this.0.clone(), target.as_ref(), volume.unwrap_or(1.0) as f32).map_err(runtime_error)?;
+            let target = target.as_ref().map(Target::Sound).unwrap_or(Target::Flat);
+            let playback = Playback::start(this.0.clone(), target, volume.unwrap_or(1.0) as f32).map_err(runtime_error)?;
+            playback_value(lua, &playback)
+        });
+        methods.add_method("PlayInto", |lua, this, (target, input, volume): (Value, String, Option<f64>)| {
+            if is_server(lua) {
+                return Err(runtime_error("recordings play on clients; send one with VoiceServerChannel:SendRecording"));
+            }
+            let target = instance_of(lua, target, "PlayInto")?;
+            let playback = Playback::start(this.0.clone(), Target::Input(&target, &input), volume.unwrap_or(1.0) as f32).map_err(runtime_error)?;
             playback_value(lua, &playback)
         });
         methods.add_method("ToBuffer", |lua, this, ()| {

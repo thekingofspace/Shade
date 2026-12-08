@@ -16,11 +16,18 @@ pub struct NodeSetup {
     pub slot: usize,
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct InputFrame {
+    pub frame: [f32; 2],
+    pub active: bool,
+}
+
 pub struct Context<'a> {
     pub rate: f32,
     pub dt: f32,
     pub time: f64,
     pub parameters: &'a [f32],
+    pub inputs: &'a [InputFrame],
     pub events: &'a mut Vec<(usize, f32)>,
     pub output: [f32; 2],
     pub finished: bool,
@@ -80,6 +87,7 @@ pub enum Processor {
     Pluck { buffer: Vec<f32>, length: usize, index: usize, trigger: Edge, rng: Rng },
     Drum { kind: DrumKind, age: f32, phase: f32, active: bool, trigger: Edge, rng: Rng, filter: StereoBiquad },
     Parameter { slot: usize, value: f32, ready: bool },
+    StreamInput { slot: usize },
     Random { trigger: Edge, rng: Rng, unit: f32 },
     Lfo { waveform: usize, phase: f32, held: f32, rng: Rng },
     Adsr { stage: Stage, level: f32, from: f32, gate: bool },
@@ -266,6 +274,7 @@ pub fn build(name: &str, setup: &NodeSetup, rate: f32) -> Processor {
         "HiHat" => drum(DrumKind::HiHat),
         "Constant" => Processor::Pure(Pure::Constant),
         "Parameter" => Processor::Parameter { slot: setup.slot, value: 0.0, ready: false },
+        super::nodes::STREAM_INPUT => Processor::StreamInput { slot: setup.slot },
         "Time" => Processor::Pure(Pure::Time),
         "Random" => Processor::Random { trigger: Edge::default(), rng: Rng::new(seed()), unit: 0.0 },
         "LFO" => {
@@ -617,6 +626,11 @@ impl Processor {
                     *ready = true;
                 }
                 o[0] = mono(*value);
+            }
+            Processor::StreamInput { slot } => {
+                let input = ctx.inputs.get(*slot).copied().unwrap_or_default();
+                o[0] = [input.frame[0] * v(0), input.frame[1] * v(0)];
+                o[1] = mono(if input.active { 1.0 } else { 0.0 });
             }
             Processor::Random { trigger, rng, unit } => {
                 if trigger.rising(v(0)) {

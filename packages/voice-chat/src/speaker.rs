@@ -57,6 +57,26 @@ struct Output {
     stream: AudioStream,
 }
 
+struct GraphInput {
+    instance: WeakInstance,
+    name: String,
+    stream: AudioStream,
+}
+
+impl GraphInput {
+    fn is(&self, instance: &Instance, name: &str) -> bool {
+        self.name == name && self.instance.upgrade().as_ref() == Some(instance)
+    }
+
+    fn release(&self) {
+        if let Some(instance) = self.instance.upgrade()
+            && sound::graph_input_stream(&instance, &self.name).as_ref() == Some(&self.stream)
+        {
+            let _ = sound::bind_graph_input(&instance, &self.name, None);
+        }
+    }
+}
+
 struct ParameterBinding {
     instance: WeakInstance,
     name: String,
@@ -112,6 +132,7 @@ struct SpeakerState {
     muted: bool,
     muted_by_server: bool,
     outputs: Vec<Output>,
+    inputs: Vec<GraphInput>,
     default_stream: Option<AudioStream>,
     default_playback: bool,
     parameters: Vec<ParameterBinding>,
@@ -149,6 +170,7 @@ impl Speaker {
                 muted: false,
                 muted_by_server: false,
                 outputs: Vec::new(),
+                inputs: Vec::new(),
                 default_stream: None,
                 default_playback: default_playback && !local,
                 parameters: Vec::new(),
@@ -223,7 +245,7 @@ impl Speaker {
     }
 
     fn wants_audio(state: &SpeakerState) -> bool {
-        !state.closed && !state.muted && (!state.outputs.is_empty() || state.default_playback)
+        !state.closed && !state.muted && (!state.outputs.is_empty() || !state.inputs.is_empty() || state.default_playback)
     }
 
     fn push(state: &mut SpeakerState, samples: &[f32], now: Instant) {
@@ -236,7 +258,7 @@ impl Speaker {
         let volume = state.volume;
         let scaled: Vec<f32> = if (volume - 1.0).abs() < f32::EPSILON { samples.to_vec() } else { samples.iter().map(|sample| sample * volume).collect() };
         let silence = vec![0.0f32; prefill];
-        if state.outputs.is_empty() {
+        if state.outputs.is_empty() && state.inputs.is_empty() {
             let stream = state.default_stream.get_or_insert_with(|| AudioStream::new(RATE));
             if prefill > 0 {
                 stream.push(&silence, 1);
@@ -245,11 +267,11 @@ impl Speaker {
             return;
         }
         state.default_stream = None;
-        for output in &state.outputs {
+        for stream in state.outputs.iter().map(|output| &output.stream).chain(state.inputs.iter().map(|input| &input.stream)) {
             if prefill > 0 {
-                output.stream.push(&silence, 1);
+                stream.push(&silence, 1);
             }
-            output.stream.push(&scaled, 1);
+            stream.push(&scaled, 1);
         }
     }
 
@@ -370,6 +392,7 @@ impl Speaker {
                 self.stop_speaking(&mut state, &mut events);
             }
             state.outputs.retain(|output| output_alive(output));
+            state.inputs.retain(input_alive);
             state.parameters.retain(|binding| binding.instance.upgrade().is_some_and(|instance| !instance.is_destroyed()));
             let due = state.parameters_at.is_none_or(|at| now.saturating_duration_since(at) >= PARAMETER_PERIOD);
             if due && !state.parameters.is_empty() {
@@ -443,6 +466,48 @@ impl Speaker {
         self.state.lock().outputs.iter().filter_map(|output| output.instance.upgrade()).collect()
     }
 
+    pub fn bind_graph_input(&self, instance: &Instance, name: &str) -> Result<(), String> {
+        if !instance.is_a("WiredSound") {
+            return Err(format!("{} is a {}; BindGraphInput takes a WiredSound (play a Sound or SoundEmitter with BindSound)", instance.name(), instance.class_name()));
+        }
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(String::from("BindGraphInput needs the Name of a StreamInput node"));
+        }
+        let mut state = self.state.lock();
+        if state.closed {
+            return Err(String::from("this speaker has left the channel"));
+        }
+        if state.inputs.iter().any(|input| input.is(instance, name) && input_alive(input)) {
+            return Ok(());
+        }
+        state.inputs.retain(|input| !input.is(instance, name));
+        let stream = AudioStream::new(RATE);
+        stream.set_volume(0.0);
+        sound::bind_graph_input(instance, name, Some(&stream))?;
+        state.inputs.push(GraphInput { instance: instance.downgrade(), name: name.to_string(), stream });
+        state.default_stream = None;
+        Ok(())
+    }
+
+    pub fn unbind_graph_input(&self, instance: &Instance, name: &str) -> bool {
+        let name = name.trim();
+        let removed: Vec<GraphInput> = {
+            let mut state = self.state.lock();
+            let (removed, kept) = std::mem::take(&mut state.inputs).into_iter().partition(|input| input.is(instance, name));
+            state.inputs = kept;
+            removed
+        };
+        for input in &removed {
+            input.release();
+        }
+        !removed.is_empty()
+    }
+
+    pub fn graph_inputs(&self) -> Vec<(Instance, String)> {
+        self.state.lock().inputs.iter().filter_map(|input| input.instance.upgrade().map(|instance| (instance, input.name.clone()))).collect()
+    }
+
     pub fn bind_parameter(&self, instance: &Instance, name: &str, source: ParameterSource) -> Result<(), String> {
         if !instance.is_a("WiredSound") {
             return Err(format!("{} is a {}; BindParameter takes a WiredSound", instance.name(), instance.class_name()));
@@ -475,7 +540,7 @@ impl Speaker {
 
     pub fn close(self: &Arc<Self>) -> Vec<Event> {
         let mut events = Vec::new();
-        let (outputs, recorders) = {
+        let (outputs, inputs, recorders) = {
             let mut state = self.state.lock();
             if state.closed {
                 return events;
@@ -489,12 +554,15 @@ impl Speaker {
             }
             state.level = 0.0;
             self.publish(&state);
-            (std::mem::take(&mut state.outputs), std::mem::take(&mut state.recorders))
+            (std::mem::take(&mut state.outputs), std::mem::take(&mut state.inputs), std::mem::take(&mut state.recorders))
         };
         for output in outputs {
             if let Some(instance) = output.instance.upgrade() {
                 sound::bind_stream(&instance, None);
             }
+        }
+        for input in inputs {
+            input.release();
         }
         for recorder in recorders {
             let (recording, stopped) = recorder.stop();
@@ -518,6 +586,10 @@ fn output_alive(output: &Output) -> bool {
         return false;
     }
     sound::bound_stream(&instance).is_some()
+}
+
+fn input_alive(input: &GraphInput) -> bool {
+    input.instance.upgrade().is_some_and(|instance| !instance.is_destroyed() && sound::graph_input_stream(&instance, &input.name).as_ref() == Some(&input.stream))
 }
 
 pub fn plays_streams(instance: &Instance) -> bool {

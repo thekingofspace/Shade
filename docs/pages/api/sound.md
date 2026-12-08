@@ -233,7 +233,7 @@ emitter:Play()
 
 Plays a sound graph. Inherits from [BaseInstance](instance.md#baseinstance).
 
-`Graph` links to a `.shadsg` file; see [Sound graphs](#sound-graphs). Scripts can't build or change a graph. They can play it, set its `Parameter` nodes and listen to its events.
+`Graph` links to a `.shadsg` file; see [Sound graphs](#sound-graphs). Scripts can't build or change a graph. They can play it, set its `Parameter` nodes and listen to its events. Rust extensions can also feed live audio into its `StreamInput` nodes (see [Extensions](../extensions.md#feeding-a-sound-graph)); the [voice-chat package](../packages.md) uses this to put voices through graphs.
 
 The graph and any audio files it uses load in the background. Playback starts once everything is loaded. Changing `Graph` while playing restarts with the new graph. [Modifiers](#soundmodifier) that are children of the WiredSound are applied to its output in child order; [SoundPitch](#soundpitch) has no effect on it. Like a Sound, it is 3D when it is inside a BasePart.
 
@@ -275,6 +275,10 @@ Sets the value of every `Parameter` node with that name. The value glides over t
 `GetParameter(name: string): number?`
 
 Returns the value set with `SetParameter`. If none was set, returns the node's `Default`. Returns nil when the name was never set and the graph has no such parameter (or has not loaded yet).
+
+`GetInputNames(): { string }`
+
+Returns the `Name` of every `StreamInput` node in the graph, each name once: the inputs a Rust extension can feed with live audio. Empty until the graph has loaded (the WiredSound must be in the game).
 
 `GetEventSignal(name: string): GameBindableInput<(number)>`
 
@@ -480,7 +484,7 @@ room.Parent = music
 
 A sound graph is a `.shadsg` file in the assets folder: a JSON node graph that makes sound sample by sample. Build one in Studio's sound graph editor (see [Studio](../studio.md)) and play it with a [WiredSound](#wiredsound).
 
-Nodes come in these groups: Sources (oscillators, noise, samples, pluck), Drums, Values, Modulation (LFO, envelopes, clock, sequencer), Triggers, Filters, Effects, Dynamics, Math, Mixing and Output. A few rules:
+Nodes come in these groups: Sources (oscillators, noise, samples, stream inputs, pluck), Drums, Values, Modulation (LFO, envelopes, clock, sequencer), Triggers, Filters, Effects, Dynamics, Math, Mixing and Output. A few rules:
 
 - Every output port takes one wire. To send a signal to several places, put it through a `Splitter`. `Join` layers several streams into one.
 - A graph can't feed back into itself.
@@ -494,6 +498,7 @@ These nodes connect a graph to scripts:
 | Node | What scripts see |
 | --- | --- |
 | `Parameter` | A value named by its `Name` field. It uses `Default` until a script calls `SetParameter(Name, value)`. Changes glide over `Smoothing` seconds. |
+| `StreamInput` | Live audio that a Rust extension binds to this WiredSound under the node's `Name`, for example a voice chat speaker (`VoiceSpeaker:BindGraphInput`). It is silent while nothing is bound or no audio is arriving, and fades in and out (a few milliseconds) so binds, unbinds and gaps never click. `Volume` scales it; the `Active` output is 1 while audio arrives. Nodes with the same `Name` hear the same audio. `GetInputNames` lists the names. Studio's preview plays it as silence. |
 | `Event` | When its `Trigger` input rises, fires `SoundEvent(Name, Value)` and the `GetEventSignal(Name)` signal with its `Value` input. |
 | `Marker` | When the sound reaches `Time` seconds (every `Time` seconds with `Repeat`), fires an event named `Name`. The value is the time in seconds. |
 | `End` | When its `Trigger` input rises, stops the WiredSound and fires `Ended`. |

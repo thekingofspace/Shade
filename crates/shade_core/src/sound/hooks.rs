@@ -14,6 +14,10 @@ const STREAM_CHUNK: usize = 256;
 const STREAM_BUFFER_SECONDS: u32 = 2;
 const TAP_BLOCK_FRAMES: usize = 480;
 const GAIN_SMOOTHING: f32 = 0.002;
+const INPUT_SYNC: u32 = 32;
+const INPUT_BUFFER: usize = 512;
+const INPUT_FADE_SECONDS: f32 = 0.004;
+const INPUT_TAIL_SECONDS: f32 = 0.003;
 
 struct StreamShared {
     queue: Mutex<VecDeque<[f32; 2]>>,
@@ -25,9 +29,15 @@ struct StreamShared {
     range: Mutex<(f32, f32)>,
     alive: AtomicBool,
     attached: AtomicBool,
-    bound: AtomicBool,
+    bound: AtomicUsize,
     paused: AtomicBool,
     consumed: AtomicU64,
+}
+
+impl StreamShared {
+    fn is_bound(&self) -> bool {
+        self.bound.load(Ordering::Acquire) > 0
+    }
 }
 
 struct StreamHandle(Arc<StreamShared>);
@@ -40,6 +50,20 @@ impl Drop for StreamHandle {
 
 #[derive(Clone)]
 pub struct AudioStream(Arc<StreamHandle>);
+
+impl PartialEq for AudioStream {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for AudioStream {}
+
+impl std::fmt::Debug for AudioStream {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("AudioStream").field("sample_rate", &self.shared().rate).field("bound", &self.is_bound()).finish()
+    }
+}
 
 static STREAMS: Mutex<Vec<Weak<StreamShared>>> = Mutex::new(Vec::new());
 
@@ -56,7 +80,7 @@ impl AudioStream {
             range: Mutex::new((10.0, 100.0)),
             alive: AtomicBool::new(true),
             attached: AtomicBool::new(false),
-            bound: AtomicBool::new(false),
+            bound: AtomicUsize::new(0),
             paused: AtomicBool::new(false),
             consumed: AtomicU64::new(0),
         });
@@ -123,15 +147,34 @@ impl AudioStream {
     }
 
     pub fn is_playing(&self) -> bool {
-        self.shared().attached.load(Ordering::Acquire) || self.shared().bound.load(Ordering::Acquire)
+        self.shared().attached.load(Ordering::Acquire) || self.shared().is_bound()
+    }
+
+    pub fn is_bound(&self) -> bool {
+        self.shared().is_bound()
     }
 
     pub fn bind(&self, instance: &Instance) {
         super::bind_stream(instance, Some(self));
     }
 
+    pub fn bind_input(&self, wired: &Instance, input: &str) -> Result<(), String> {
+        bind_graph_input(wired, input, Some(self))
+    }
+
     pub(crate) fn set_bound(&self, bound: bool) {
-        self.shared().bound.store(bound, Ordering::Release);
+        if bound {
+            self.shared().bound.fetch_add(1, Ordering::AcqRel);
+        } else {
+            let bound = &self.shared().bound;
+            let mut count = bound.load(Ordering::Acquire);
+            while count > 0 {
+                match bound.compare_exchange_weak(count, count - 1, Ordering::AcqRel, Ordering::Acquire) {
+                    Ok(_) => break,
+                    Err(actual) => count = actual,
+                }
+            }
+        }
     }
 
     pub(crate) fn take_frames(&self) -> Vec<[f32; 2]> {
@@ -201,8 +244,223 @@ impl LiveReader {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct InputSlot {
+    stream: Mutex<Option<AudioStream>>,
+    serial: AtomicU64,
+}
+
+impl InputSlot {
+    pub(crate) fn stream(&self) -> Option<AudioStream> {
+        self.stream.lock().clone()
+    }
+
+    pub(crate) fn replace(&self, stream: Option<&AudioStream>) -> Option<Option<AudioStream>> {
+        let mut slot = self.stream.lock();
+        if slot.as_ref() == stream {
+            return None;
+        }
+        let previous = std::mem::replace(&mut *slot, stream.cloned());
+        self.serial.fetch_add(1, Ordering::AcqRel);
+        Some(previous)
+    }
+
+    pub(crate) fn take(&self) -> Option<AudioStream> {
+        let previous = self.stream.lock().take();
+        if previous.is_some() {
+            self.serial.fetch_add(1, Ordering::AcqRel);
+        }
+        previous
+    }
+
+    pub(crate) fn clear_queue(&self) {
+        if let Some(stream) = self.stream.lock().as_ref() {
+            stream.clear();
+        }
+    }
+}
+
+pub(crate) struct InputReader {
+    slot: Arc<InputSlot>,
+    serial: u64,
+    rate: u32,
+    paused: bool,
+    local: VecDeque<[f32; 2]>,
+    taken: u64,
+    fraction: f64,
+    current: [f32; 2],
+    next: [f32; 2],
+    flowing: bool,
+    level: f32,
+    tail: [f32; 2],
+    last: [f32; 2],
+    counter: u32,
+    coefficients: (f32, f32, f32),
+}
+
+impl InputReader {
+    pub(crate) fn new(slot: Arc<InputSlot>) -> Self {
+        Self {
+            slot,
+            serial: u64::MAX,
+            rate: 48_000,
+            paused: false,
+            local: VecDeque::with_capacity(INPUT_BUFFER),
+            taken: 0,
+            fraction: 0.0,
+            current: [0.0; 2],
+            next: [0.0; 2],
+            flowing: false,
+            level: 0.0,
+            tail: [0.0; 2],
+            last: [0.0; 2],
+            counter: 0,
+            coefficients: (0.0, 0.0, 0.0),
+        }
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        self.flowing
+    }
+
+    fn sync(&mut self) {
+        let Some(slot) = self.slot.stream.try_lock() else {
+            return;
+        };
+        let serial = self.slot.serial.load(Ordering::Acquire);
+        if serial != self.serial {
+            self.serial = serial;
+            self.local.clear();
+            self.taken = 0;
+            if self.flowing {
+                self.flowing = false;
+                self.level = 0.0;
+                self.tail = self.last;
+            }
+        }
+        let Some(shared) = slot.as_ref().map(AudioStream::shared).filter(|shared| shared.alive.load(Ordering::Acquire)) else {
+            self.paused = false;
+            self.local.clear();
+            return;
+        };
+        if self.taken > 0 {
+            shared.consumed.fetch_add(std::mem::take(&mut self.taken), Ordering::AcqRel);
+        }
+        self.rate = shared.rate;
+        self.paused = shared.paused.load(Ordering::Acquire);
+        if self.paused || self.local.len() >= INPUT_BUFFER / 2 {
+            return;
+        }
+        if let Some(mut queue) = shared.queue.try_lock() {
+            let count = queue.len().min(INPUT_BUFFER - self.local.len());
+            self.local.extend(queue.drain(..count));
+        }
+    }
+
+    fn take(&mut self) -> Option<[f32; 2]> {
+        if self.local.is_empty() {
+            self.sync();
+        }
+        if self.paused {
+            return None;
+        }
+        let frame = self.local.pop_front()?;
+        self.taken += 1;
+        Some(frame)
+    }
+
+    fn halt(&mut self, last: [f32; 2]) {
+        self.flowing = false;
+        self.level = 0.0;
+        self.tail = last;
+    }
+
+    pub(crate) fn next_frame(&mut self, output_rate: f32) -> [f32; 2] {
+        if self.counter % INPUT_SYNC == 0 {
+            self.sync();
+        }
+        self.counter = self.counter.wrapping_add(1);
+        if self.coefficients.0 != output_rate {
+            self.coefficients = (output_rate, super::kit::smoothing(INPUT_FADE_SECONDS, output_rate), (-1.0 / (INPUT_TAIL_SECONDS * output_rate.max(1.0))).exp());
+        }
+        let (_, fade, decay) = self.coefficients;
+        if !self.flowing && !self.paused && self.local.len() >= 2 {
+            self.current = self.take().unwrap_or_default();
+            self.next = self.take().unwrap_or(self.current);
+            self.fraction = 0.0;
+            self.flowing = true;
+        }
+        let mut output = self.tail;
+        if self.flowing {
+            let t = self.fraction as f32;
+            self.level += (1.0 - self.level) * fade;
+            for (channel, sample) in output.iter_mut().enumerate() {
+                *sample += (self.current[channel] + (self.next[channel] - self.current[channel]) * t) * self.level;
+            }
+            self.fraction += self.rate as f64 / output_rate.max(1.0) as f64;
+            while self.fraction >= 1.0 {
+                self.fraction -= 1.0;
+                self.current = self.next;
+                match self.take() {
+                    Some(frame) => self.next = frame,
+                    None => {
+                        self.halt(output);
+                        break;
+                    }
+                }
+            }
+        }
+        self.tail = self.tail.map(|sample| super::kit::flush(sample * decay));
+        self.last = output;
+        output
+    }
+}
+
+fn wired_target(wired: &Instance, input: &str) -> Result<String, String> {
+    if !super::is_wired(wired) {
+        return Err(format!("{} is a {}; graph inputs belong to a WiredSound", wired.name(), wired.class_name()));
+    }
+    let input = input.trim();
+    if input.is_empty() {
+        return Err(String::from("a graph input needs the Name of a StreamInput node"));
+    }
+    Ok(input.to_string())
+}
+
+pub fn bind_graph_input(wired: &Instance, input: &str, stream: Option<&AudioStream>) -> Result<(), String> {
+    let input = wired_target(wired, input)?;
+    if let Some(stream) = stream {
+        stream.set_bound(true);
+    }
+    match super::with_runtime(wired, |runtime| runtime.wired.input_slot(&input).replace(stream)) {
+        Some(Some(previous)) => previous.set_bound(false),
+        Some(None) => {}
+        None => {
+            if let Some(stream) = stream {
+                stream.set_bound(false);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn graph_input_stream(wired: &Instance, input: &str) -> Option<AudioStream> {
+    let input = input.trim();
+    super::existing_runtime(wired, |runtime| runtime.wired.bound_input(input)).flatten()
+}
+
+pub fn bound_graph_inputs(wired: &Instance) -> Vec<String> {
+    let mut names = super::existing_runtime(wired, |runtime| runtime.wired.bound_inputs()).unwrap_or_default();
+    names.sort();
+    names
+}
+
+pub fn graph_input_names(wired: &Instance) -> Vec<String> {
+    super::existing_runtime(wired, |runtime| runtime.wired.input_names()).unwrap_or_default()
+}
+
 fn attach(shared: &Arc<StreamShared>) {
-    if shared.attached.load(Ordering::Acquire) || shared.bound.load(Ordering::Acquire) {
+    if shared.attached.load(Ordering::Acquire) || shared.is_bound() {
         return;
     }
     if let Some(engine) = super::ENGINE.get()
@@ -336,7 +594,7 @@ impl Iterator for StreamVoice {
         if !self.shared.alive.load(Ordering::Acquire) {
             return None;
         }
-        if self.channel == 0 && self.shared.bound.load(Ordering::Acquire) {
+        if self.channel == 0 && self.shared.is_bound() {
             self.shared.attached.store(false, Ordering::Release);
             return None;
         }
@@ -568,7 +826,7 @@ mod tests {
             range: Mutex::new((10.0, 100.0)),
             alive: AtomicBool::new(true),
             attached: AtomicBool::new(true),
-            bound: AtomicBool::new(false),
+            bound: AtomicUsize::new(0),
             paused: AtomicBool::new(false),
             consumed: AtomicU64::new(0),
         })

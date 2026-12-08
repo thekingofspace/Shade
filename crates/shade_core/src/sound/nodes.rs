@@ -125,6 +125,7 @@ pub const FUNCTIONS: &[&str] = &["Abs", "Negate", "Sine", "Cosine", "Tanh", "Flo
 pub const COMPARISONS: &[&str] = &["Greater", "Less", "GreaterOrEqual", "LessOrEqual", "Equal", "NotEqual"];
 pub const STREAMS: &[&str] = &["2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16"];
 pub const STREAMS_FIELD: &str = "Streams";
+pub const STREAM_INPUT: &str = "StreamInput";
 
 const FREQUENCY: f32 = 20000.0;
 const WIDE: f32 = 100000.0;
@@ -159,6 +160,14 @@ pub static NODES: &[NodeSpec] = &[
         ],
         &[out_audio("Audio"), out_trigger("Ended"), out_control("Position"), out_trigger("Started")],
         &[FieldSpec { name: "File", kind: FieldKind::Audio }, toggle("Loop", false)],
+    ),
+    node(
+        STREAM_INPUT,
+        "Sources",
+        "Live audio that an extension binds to this WiredSound under Name, for example a voice chat speaker. Silent while nothing is bound or no audio is arriving; it fades in and out, so binds, unbinds and gaps never click. Active is 1 while audio arrives. Silent in the preview.",
+        &[control("Volume", 1.0, 0.0, 4.0)],
+        &[out_audio("Audio"), out_trigger("Active")],
+        &[text("Name", "Voice")],
     ),
     node(
         "FMOscillator",

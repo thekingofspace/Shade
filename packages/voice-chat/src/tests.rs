@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -35,6 +35,24 @@ fn tone(frames: usize, frequency: f32, amplitude: f32, offset: usize) -> Vec<f32
     (0..frames * FRAME)
         .map(|index| ((offset + index) as f32 / RATE as f32 * frequency * std::f32::consts::TAU).sin() * amplitude)
         .collect()
+}
+
+fn radio_graph() -> Arc<sound::graph::CompiledGraph> {
+    use sound::graph::{NodeValue, SOUND_GRAPH_FORMAT, SoundGraph, compile};
+    let mut graph = SoundGraph { format: SOUND_GRAPH_FORMAT, ..SoundGraph::default() };
+    let voice = graph.add_node("StreamInput", [0.0, 0.0]);
+    graph.set_value(voice, "Name", NodeValue::Text(String::from("Voice")));
+    let band = graph.add_node("Filter", [0.0, 0.0]);
+    graph.set_value(band, "Type", NodeValue::Text(String::from("BandPass")));
+    graph.set_value(band, "Cutoff", NodeValue::Number(330.0));
+    graph.connect(voice, "Audio", band, "Audio");
+    let output = graph.add_node("Output", [0.0, 0.0]);
+    graph.connect(band, "Audio", output, "Audio");
+    Arc::new(compile(&graph).expect("the radio graph compiles"))
+}
+
+fn rms(samples: &[f32]) -> f32 {
+    (samples.iter().map(|sample| sample * sample).sum::<f32>() / samples.len().max(1) as f32).sqrt()
 }
 
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
@@ -284,6 +302,16 @@ fn loopback_server_relays_routes_records_and_sends_recordings() {
     let speaker_sound = Instance::new_of(&shade_core::instance::sound::SOUND);
     heard.bind_sound(&speaker_sound).unwrap();
     assert!(sound::bound_stream(&speaker_sound).is_some());
+    let radio = Instance::new_of(&shade_core::instance::sound::WIRED_SOUND);
+    heard.bind_graph_input(&radio, "Voice").unwrap();
+    heard.bind_graph_input(&radio, "Voice").unwrap();
+    assert!(heard.bind_graph_input(&speaker_sound, "Voice").is_err(), "graph inputs belong to WiredSounds");
+    assert!(heard.bind_graph_input(&radio, " ").is_err());
+    assert_eq!(sound::bound_graph_inputs(&radio), vec![String::from("Voice")]);
+    let graph = radio_graph();
+    assert_eq!(graph.inputs, vec![String::from("Voice")]);
+    let mut radio_player = sound::graph::GraphPlayer::new(graph, RATE as f32, &HashMap::new());
+    radio_player.connect_inputs_of(&radio);
     let capture = CaptureHub::new();
     capture.set_settings(Settings { mode: VoiceTransmitMode::Open, threshold: 0.3, bitrate: 32_000 });
     capture.attach(&ann_voice);
@@ -297,6 +325,12 @@ fn loopback_server_relays_routes_records_and_sends_recordings() {
     let bound = sound::bound_stream(&speaker_sound).unwrap();
     wait_for("decoded audio in the bound Sound's stream", || bound.buffered_frames() > RATE as usize / 4);
     assert!(!server.is_speaking(bob_id));
+    let fed = sound::graph_input_stream(&radio, "Voice").expect("the speaker feeds the radio's StreamInput");
+    wait_for("decoded audio at the graph input", || fed.buffered_frames() > RATE as usize / 4);
+    let rendered: Vec<f32> = (0..RATE as usize / 4).map(|_| radio_player.next_frame()[0]).collect();
+    assert!(rms(&rendered[RATE as usize / 10..]) > 0.05, "Ann's voice comes out of the graph's band-pass: rms {}", rms(&rendered[RATE as usize / 10..]));
+    assert!(fed.consumed_frames() >= RATE as u64 / 5, "the graph read the voice: {}", fed.consumed_frames());
+    assert_eq!(heard.graph_inputs().len(), 1);
 
     capture.stop();
     wait_for("the end of Ann's talk spurt", || !heard.is_speaking() && !server.is_speaking(ann_id));
@@ -336,6 +370,17 @@ fn loopback_server_relays_routes_records_and_sends_recordings() {
     server.set_listeners(ann_id, Some(vec![ann_id]));
     feed_live(&capture, 0.3, &mut offset);
     wait_for("Ann to hear her own echo", || ann_voice.speaker(ann_id).is_some_and(|echo| echo.level() > 0.3));
+
+    let replacement = sound::AudioStream::new(RATE);
+    replacement.set_volume(0.0);
+    sound::bind_graph_input(&radio, "Voice", Some(&replacement)).unwrap();
+    wait_for("the speaker to let go of an input someone else took", || heard.graph_inputs().is_empty());
+    assert_eq!(sound::graph_input_stream(&radio, "Voice"), Some(replacement.clone()), "the speaker never unbinds a stream it doesn't own");
+    assert!(!heard.unbind_graph_input(&radio, "Voice"));
+    heard.bind_graph_input(&radio, "Voice").unwrap();
+    assert!(!replacement.is_bound());
+    assert!(heard.unbind_graph_input(&radio, "Voice"));
+    assert!(sound::graph_input_stream(&radio, "Voice").is_none());
 
     capture.stop();
     let _ = speaker_sound.destroy();
@@ -470,11 +515,15 @@ fn luau_voice_channels_bind_sounds_and_share_recordings() {
         local connection = ConnectionService:Connect("{address}", {{ Data = {{ Name = "Bob" }} }})
         local voice = VoiceChatService:OpenChannel(connection, {{ Name = "Voice", Transmit = false, DefaultPlayback = false }})
         local sound = Instance.new("Sound")
+        local radio = Instance.new("WiredSound")
         local reported = false
         voice.SpeakerAdded:BindAction("added", function(speaker)
             print("bob hears", speaker.Id, typeof(speaker), voice:GetSpeaker(speaker.Id) == speaker)
             speaker:BindSound(sound)
             print("bound", #speaker:GetSounds(), sound.Playing)
+            speaker:BindGraphInput(radio, "Voice")
+            print("graph bound", radio.Playing, pcall(function() speaker:BindGraphInput(sound, "Voice") end) == false)
+            print("graph unbound", speaker:UnbindGraphInput(radio, "Voice"), speaker:UnbindGraphInput(radio, "Voice"))
             speaker.SpeakingChanged:BindAction("talk", function(speaking)
                 if speaking and not reported then
                     reported = true
@@ -490,6 +539,10 @@ fn luau_voice_channels_bind_sounds_and_share_recordings() {
             print("bob loaded", loaded ~= nil and loaded.Id, loaded ~= nil and math.abs(loaded.Duration - recording.Duration) < 1e-6)
             local copy = VoiceChatService:LoadRecordingFromBuffer(loaded:ToBuffer())
             print("buffer copy", copy.Id, copy.SpeakerId == recording.SpeakerId)
+            local into = loaded:PlayInto(radio, "Voice")
+            print("into", into.IsPlaying, radio:GetInputNames()[1] == nil)
+            into:Stop()
+            print("into stopped", into.IsPlaying)
             local playback = loaded:Play(sound)
             print("playing", playback.IsPlaying, playback.Recording == loaded)
             print("deleted", VoiceChatService:DeleteRecording("bob-copy"), VoiceChatService:LoadRecording("bob-copy") == nil)
@@ -518,6 +571,10 @@ fn luau_voice_channels_bind_sounds_and_share_recordings() {
     for expected in [
         format!("bob hears {ann_id} VoiceSpeaker true"),
         String::from("bound 1 true"),
+        String::from("graph bound true true"),
+        String::from("graph unbound true false"),
+        String::from("into true true"),
+        String::from("into stopped false"),
         String::from("bob speaking true true"),
         String::from("bob got ann-take true"),
         String::from("bob loaded bob-copy true"),
@@ -547,6 +604,9 @@ fn luau_types_cover_the_service_and_its_objects() {
         "declare extern type VoiceRecording with",
         "function OpenChannel(self, connection: ClientConnection, options: VoiceChannelOptions?): VoiceClientChannel",
         "function StartMicrophone(self, options: VoiceMicrophoneOptions?): string",
+        "function BindGraphInput(self, wiredSound: Instance, input: string): ()",
+        "function PlayInto(self, wiredSound: Instance, input: string, volume: number?): VoicePlayback",
+        "function GetInputNames(self): { string }",
         "declare extern type EnumVoiceRouting extends EnumItem with end",
         "declare extern type EnumVoiceTransmitMode extends EnumItem with end",
     ] {

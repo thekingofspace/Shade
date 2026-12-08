@@ -382,7 +382,7 @@ When the selected instance has a shader, the Properties panel shows a **Shader P
 **New Sound Graph** creates `NewSound.shadsg` in `assets/sounds/`, or in the folder you right-clicked, and opens it. See [Graph editors](#graph-editors) for navigation and comment boxes.
 
 - Right-click the canvas to add nodes, or drag a wire into empty space. Right-click a node to duplicate or delete it.
-- The side panel shows a scope of the preview output, a value for each Parameter node that the preview uses (the reset button next to it restores the default), and a log of the events that Event and Marker nodes fire during a preview.
+- The side panel shows a scope of the preview output, a value for each Parameter node that the preview uses (the reset button next to it restores the default), the names of the graph's StreamInput nodes (live audio that extensions such as voice chat feed in; silent in the preview), and a log of the events that Event and Marker nodes fire during a preview.
 - Every output takes one wire. Use a Splitter node to send a signal to several places and a Join node to layer streams.
 - A constant 1 on a trigger input fires once when the sound starts.
 - **Preview** plays the graph through your speakers, without the game's effects. **Stop** stops it. The slider sets the preview volume.

@@ -1,8 +1,8 @@
 [package]
 name = "shade_voice_chat"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-description = "Voice chat for Shade games: VoiceChatService opens voice channels on ConnectionService connections, plays every speaker through Sound, SoundEmitter or WiredSound instances and saves recordings for later."
+description = "Voice chat for Shade games: VoiceChatService opens voice channels on ConnectionService connections, plays every speaker through Sound and SoundEmitter instances or into WiredSound graphs, and saves recordings for later."
 license = "MIT"
 publish = false
 
