@@ -305,6 +305,8 @@ It inherits every Sound property and method (`Play`, `Stop`, `Volume`, …). In 
 
 Expose the controls to Luau with a service class and `lua_methods`, for example `VoiceService:SetMuted(player, true)`.
 
+The [`voice-chat` package](https://github.com/thekingofspace/Shade/tree/master/packages/voice-chat) is a complete version of this sketch over ConnectionService channels: Opus with FEC, server-side routing, speakers bound to Sound instances with `bind_stream`, and saved recordings. Install it from **Project > Packages…** or read its source as an example.
+
 ## Rendering
 
 These live in `shade_core::render::hooks`, and the camera markers in `shade_core::render`.

@@ -1,0 +1,11 @@
+{
+  "name": "voice-chat",
+  "display_name": "Voice Chat",
+  "description": "Proximity, team or global voice chat over ConnectionService. Adds VoiceChatService: voice channels with server-side routing and mutes, every speaker playable through Sound and SoundEmitter instances (3D, effects, wires), level-driven sound graph parameters, and recordings you can save, load and send by Id. Opus, pure Rust.",
+  "author": "Shade",
+  "license": "MIT",
+  "tags": ["voice", "audio", "networking", "multiplayer"],
+  "homepage": "https://github.com/thekingofspace/Shade/tree/master/packages/voice-chat",
+  "min_shade": "0.2.3",
+  "platforms": ["linux", "windows"]
+}

@@ -5,6 +5,7 @@ Each folder here is a Shade extension crate that Studio can install into a proje
 | Package | What it does |
 | --- | --- |
 | [`discord-presence`](discord-presence/) | `DiscordService:SetActivity` shows what the player is doing on their Discord profile. |
+| [`voice-chat`](voice-chat/) | `VoiceChatService` adds voice channels to ConnectionService connections: server-side routing and mutes, speakers played through `Sound`/`SoundEmitter` instances, sound graph parameters driven by voice, and recordings saved, loaded and sent by Id. |
 
 ## Adding a package
 

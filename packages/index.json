@@ -73,6 +73,130 @@
           ]
         }
       ]
+    },
+    {
+      "name": "voice-chat",
+      "display_name": "Voice Chat",
+      "description": "Proximity, team or global voice chat over ConnectionService. Adds VoiceChatService: voice channels with server-side routing and mutes, every speaker playable through Sound and SoundEmitter instances (3D, effects, wires), level-driven sound graph parameters, and recordings you can save, load and send by Id. Opus, pure Rust.",
+      "author": "Shade",
+      "license": "MIT",
+      "tags": [
+        "voice",
+        "audio",
+        "networking",
+        "multiplayer"
+      ],
+      "homepage": "https://github.com/thekingofspace/Shade/tree/master/packages/voice-chat",
+      "path": "voice-chat",
+      "crate": "shade_voice_chat",
+      "latest": "0.1.0",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "min_shade": "0.2.3",
+          "platforms": [
+            "linux",
+            "windows"
+          ],
+          "files": [
+            {
+              "path": "Cargo.toml",
+              "size": 430,
+              "sha256": "4f71da0262b9aa4f76e0f4f4b486a21b583fb93dcf0f2498abc48005855872fa"
+            },
+            {
+              "path": "README.md",
+              "size": 16695,
+              "sha256": "281c7ae686e402f6cb31070f44c36f38eefe511ee6e475ea95dc2df7b18777cd"
+            },
+            {
+              "path": "icons/VoiceChatService.svg",
+              "size": 467,
+              "sha256": "a3e13348efc0b8978c2434aec0c3fe837e21324ff791aa1dd282dbfd2e520c7f"
+            },
+            {
+              "path": "shade-package.json",
+              "size": 654,
+              "sha256": "9edea8c47fd50b8118603a731aa2bef7433450768f267dbb2d50b01381c991c7"
+            },
+            {
+              "path": "src/announce.rs",
+              "size": 1617,
+              "sha256": "41062a336307c08f926fa0f77cd0babf4551ee3f38c0bd4a488f433219ff1c61"
+            },
+            {
+              "path": "src/capture.rs",
+              "size": 15488,
+              "sha256": "f930ca3b2594c61b373e89ce408dde0a6217912e2a27b5ce4826e9961d0ad7b8"
+            },
+            {
+              "path": "src/client.rs",
+              "size": 12041,
+              "sha256": "71d5e817131b3586048bec529b376c1e04ae92365eb5d78040a161b4270cf35e"
+            },
+            {
+              "path": "src/codec.rs",
+              "size": 5673,
+              "sha256": "8523233920a0ec5f0346b158908d6aadd850bf27f0f8a1900129c86080b3741c"
+            },
+            {
+              "path": "src/lib.rs",
+              "size": 9672,
+              "sha256": "d09bad0341640377b700a72384b4d61be47af605837623e29d376b785ab8276a"
+            },
+            {
+              "path": "src/lua.rs",
+              "size": 40982,
+              "sha256": "d82f374ea888b85711d889a7f96ed4b09d62c34b8ddce9075e4fd5874fc8cbc4"
+            },
+            {
+              "path": "src/playback.rs",
+              "size": 5824,
+              "sha256": "5b739da0138403060279526395782b7823ee9621ab863cef4cd2eabe1cb97e81"
+            },
+            {
+              "path": "src/protocol.rs",
+              "size": 5678,
+              "sha256": "d0adbdd0fc3791862fc783c2e7f33d407e980981c8fe832f8a430e1dbdf879bf"
+            },
+            {
+              "path": "src/recording.rs",
+              "size": 8134,
+              "sha256": "ffa4627bc30cf3abff0ac1606df296f05a63e9916ea0758d9c896f3be72c2900"
+            },
+            {
+              "path": "src/routing.rs",
+              "size": 5298,
+              "sha256": "b032369b4c83603a0731e0cf64a4a985b1938f8c5cb5ff0787c8f84cb3104c29"
+            },
+            {
+              "path": "src/server.rs",
+              "size": 19949,
+              "sha256": "058f9729946053fb568c54e2c04f25fb97db5f2df546a4b385d0a195213284b2"
+            },
+            {
+              "path": "src/speaker.rs",
+              "size": 18275,
+              "sha256": "d79146369950122ad972c9099226489cdedfe65564bc4e121b536d345633cdb2"
+            },
+            {
+              "path": "src/storage.rs",
+              "size": 3011,
+              "sha256": "cedb737614471be77b9ba8bab64abc963fc7357a14af0ad8ad314be120e1a5f2"
+            },
+            {
+              "path": "src/tests.rs",
+              "size": 27190,
+              "sha256": "36b9dcc709a61c4ebce2c00c2acec1fa06a9a6480ad43b275521c97af4ab8e82"
+            },
+            {
+              "path": "src/ticker.rs",
+              "size": 6755,
+              "sha256": "7d6b538bd5668cf4dbca8b301cec358d9688a829b4f88151a49a94842e88aa77"
+            }
+          ]
+        }
+      ]
     }
   ]
 }
