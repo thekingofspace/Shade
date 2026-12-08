@@ -1,4 +1,5 @@
 mod animation_editor;
+mod appearance;
 mod class_sync;
 mod command_bar;
 mod compile;
@@ -311,6 +312,7 @@ pub fn run_with_extensions(linked: &[&str]) {
     app.insert_resource(ClientNetwork::new(false))
         .insert_resource(settings)
         .init_resource::<HomeState>()
+        .init_resource::<appearance::Appearance>()
         .init_resource::<updates::Updates>()
         .add_systems(Startup, setup_ui_camera)
         .add_systems(

@@ -1,6 +1,6 @@
 # Trail
 
-A ribbon left behind a moving part, like Roblox's Trail.
+A ribbon left behind a moving part.
 
 - **Inherits:** [BaseInstance](BaseInstance.md) › **Trail**
 - **Creatable:** `Instance.new("Trail")`. Studio's Insert menu lists it under Rendering.
@@ -16,9 +16,9 @@ The ribbon is drawn only on the client. It has no collisions and is never hit by
 
 A trail keeps at most 1024 points. Points are only added when the part has moved `MinLength`, and at most one per frame, so this is reached only with long lifetimes at high frame rates. Past it, the oldest points are dropped and the tail gets shorter.
 
-Teleporting a part draws a long streak from the old position to the new one, as in Roblox. Disable the trail before moving the part, or call `Clear` after it.
+Teleporting a part draws a long streak from the old position to the new one. Disable the trail before moving the part, or call `Clear` after it.
 
-When a Roblox model is imported, a Trail whose `Attachment0` and `Attachment1` sit on the same part moves into that part and takes the attachments' positions as `Point0` and `Point1`. The attachments themselves are left out. Exporting a trail to Roblox makes two Attachments in its part.
+When an `.rbxm`, `.rbxmx`, `.rbxl` or `.rbxlx` file is imported, a Trail whose `Attachment0` and `Attachment1` sit on the same part moves into that part and takes the attachments' positions as `Point0` and `Point1`. The attachments themselves are left out. Exporting a trail to `.rbxm` or `.rbxmx` makes two Attachments in its part.
 
 Also has everything from [BaseInstance](BaseInstance.md): the properties, methods and events of BaseInstance and the classes above it work on Trail too. They are listed on those pages and not repeated here. Trail adds no events of its own.
 

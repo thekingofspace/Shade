@@ -232,7 +232,7 @@ Double-clicking a file in Assets does this:
 | `.fbx` | Inserts the file as a Model of MeshParts in front of the camera. See [FBX models](models.md#inserting-a-model-in-studio). |
 | Anything else | Opens it in your system's default program. |
 
-The right-click menu on a file has **Open** (or **Edit Graph**, **Edit Animation**), **Show in Folder** and **Delete**. Shader graphs also have **Open as Text**. FBX files have **Insert LoadModel** and an **Insert Part** submenu that inserts a single mesh. Right-click the Assets header or a folder for **New Shader Graph**, **New Code Shader**, **New Medium Shader** and **New Sound Graph**, plus:
+The right-click menu on a file has **Open** (or **Edit Graph**, **Edit Animation**), **Show in Folder** and **Delete**. Shader graphs also have **Open as Text**. FBX files have **Insert LoadModel** and an **Insert Part** submenu that inserts a single mesh. Right-click the Assets header or a folder for **New Shader Graph**, **New Code Shader**, **New Medium Shader**, **New Post Shader**, **New Sound Graph** and **New Terrain Graph**, plus:
 
 - **New Text File** and **New JSON File** create `NewFile.txt` or `NewData.json` (with `{}`) and open it in your system's default program.
 - **Import Files…** copies any files you pick into that folder: JSON, text, CSV, or your own formats. A file whose name is taken gets ` (2)`, ` (3)`, ... added.
@@ -344,7 +344,7 @@ A comment box is a coloured frame with a title that groups nodes. It is drawn be
 
 ## Shader editors
 
-**New Shader Graph** (right-click the Assets header or a folder) creates `NewShader.shad` in `assets/shaders/`, or in the folder you right-clicked, and opens it in the shader graph editor. See [Graph editors](#graph-editors) for navigation and comment boxes.
+**New Shader Graph** (right-click the Assets header or a folder) creates `NewShader.shad` in `assets/shaders/`, or in the folder you right-clicked, and opens it in the shader graph editor. See [Graph editors](#graph-editors) for navigation and comment boxes, [Shaders: first steps](shader-basics.md) for a walkthrough and [Shader graph nodes](shader-nodes.md) for every node.
 
 - Right-click the canvas to add a node. Type to search and press Enter.
 - Drag from a pin into empty space to add a node that is already wired to it.
@@ -371,6 +371,8 @@ fn surface(input: ShadeInput) -> ShadeOutput {
 
 **New Medium Shader** creates `NewMedium.shadcode` with a `medium` function for an [EffectMedium](api/world.md#effectmedium).
 
+**New Post Shader** creates `NewPostShader.shadcode` with a `post` function for a [ShaderEffect](api/classes/ShaderEffect.md) (see [Post shaders](shaders.md#post-shaders)).
+
 Material, Shadable, EffectMedium, ShaderEffect and PostProcessing use a shader through their `Shader` property. See [Shaders](shaders.md), [Lighting](api/lighting.md) and [World](api/world.md).
 
 A Texture node has **Name** and **Default** fields. A named Texture node is an image parameter: the Properties panel lists it and scripts set it with `SetTexture`. The default image is optional; without one the node samples white and its **HasImage** output is 0 (see [Image parameters](shaders.md#image-parameters)). A Parameter node has a **Type** field that sets the editor the Properties panel uses.
@@ -396,13 +398,14 @@ See [Sound](api/sound.md).
 
 | Tab | Contents |
 | --- | --- |
-| Studio | Interface scale (0.75 to 2), dark theme, the engine source folder used to compile games (empty means the source this Studio was built from), **Check for updates on startup** (see [Updates](#updates)), **Reload extensions when their source changes** (off by default; see [Reloading extensions](extensions.md#reloading-extensions-in-studio)), Reset panel layout. |
+| Studio | The engine source folder used to compile games (empty means the source this Studio was built from), **Check for updates on startup** (see [Updates](#updates)), **Reload extensions when their source changes** (off by default; see [Reloading extensions](extensions.md#reloading-extensions-in-studio)), the package index, Reset panel layout. |
+| Appearance | Theme, colours, interface scale and fonts. See [Appearance](#appearance). |
 | Project | Project name, game name (used for the executable), author, version, icon, **Splash screen** (the "Made with Shade" splash in compiled games, see [Splash screen](building.md#splash-screen)), the start scene and the scene list. **Apply** saves them to `project.shade`. |
 | Compile | Platforms, optimized release build, also build the server, ship the environment key with the server, output folder. **Apply** or **Apply and Compile**. |
 | Environment | Environment values. Names are listed with hidden values and a scope picker (Client, Server or Both). Add a value with a name, value and scope, then **Set**. |
 | Plugins | The plugins folder, **Open folder**, **Reload plugins**, the loaded plugins and any load errors. |
 
-Studio keeps its own settings (recent projects, panel layout, interface scale, theme, engine source and window state) in:
+Studio keeps its own settings (recent projects, panel layout, interface scale, theme, colours, fonts, engine source and window state) in:
 
 | System | File |
 | --- | --- |
@@ -410,6 +413,15 @@ Studio keeps its own settings (recent projects, panel layout, interface scale, t
 | Linux | `$XDG_CONFIG_HOME/shade-studio/settings.json`, or `~/.config/shade-studio/settings.json` |
 
 Changes are saved about a second after you make them.
+
+### Appearance
+
+Changes apply as you make them.
+
+- **Theme**: Dark (the default), Light, Midnight, High contrast or Custom. Custom starts from the theme you were using and lets you pick the background, text fields, text, weak text, accent (selection), links, warnings, errors, and buttons with their hover colour. **Start from** copies a built-in theme into the custom colours. The Output, Compile window and Packages window take their warning, error and success colours from the theme too.
+- **Interface scale** zooms the whole interface (0.75 to 2).
+- **Interface font** and **Code font**: Default, the bundled Noto Sans, any font installed on your system (the list is searchable; the code font list shows monospaced fonts unless you tick **Show proportional fonts**), or a `.ttf`/`.otf` file chosen with **File…**. The code font is used by the Output, the command bar and other code text. **Size** scales the font's text from 75% to 150%. Characters a font doesn't have fall back to Studio's built-in fonts, and if a font can't be loaded Studio uses the default and says why in the Output. **Refresh** in the font list finds fonts installed while Studio runs.
+- **Reset colours** goes back to the Dark theme; **Reset fonts** goes back to the default fonts at 100%.
 
 ## Updates
 

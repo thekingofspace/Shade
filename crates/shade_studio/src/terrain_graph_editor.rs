@@ -374,7 +374,7 @@ impl TerrainGraphEditor {
                     }
                     ui.separator();
                     match &self.status {
-                        Ok(message) => ui.colored_label(egui::Color32::from_rgb(110, 200, 120), message),
+                        Ok(message) => ui.colored_label(crate::appearance::palette(ui.ctx()).success, message),
                         Err(message) => ui.colored_label(ui.visuals().error_fg_color, message),
                     };
                 });
@@ -722,7 +722,7 @@ fn curve_widget(ui: &mut egui::Ui, id: egui::Id, points: &[f32]) -> Option<Vec<f
     let line: Vec<egui::Pos2> = (0..=48).map(|step| step as f32 / 48.0).map(|t| to_screen(t, curve.sample(t))).collect();
     painter.add(egui::Shape::line(line, egui::Stroke::new(1.5, egui::Color32::from_rgb(110, 170, 250))));
     for (t, value) in &curve.points {
-        painter.circle_filled(to_screen(*t, *value), 3.0, egui::Color32::WHITE);
+        painter.circle_filled(to_screen(*t, *value), 3.0, ui.visuals().strong_text_color());
     }
     let pointer = response.interact_pointer_pos()?;
     let t = ((pointer.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
@@ -767,7 +767,7 @@ impl SnarlViewer<EditorNode> for Viewer<'_> {
         let longest = found.map(|spec| spec.inputs.iter().map(|port| port.name.len()).chain(spec.outputs.iter().map(|port| port.name.len())).max().unwrap_or(0)).unwrap_or(0);
         ui.set_min_width(longest as f32 * NODE_CHAR_WIDTH + 70.0);
         let failed = self.error.as_ref().filter(|(error_node, _)| *error_node == node);
-        let color = if failed.is_some() || found.is_none() { ui.visuals().error_fg_color } else { found.and_then(|spec| category_color(spec.category)).unwrap_or(ui.visuals().strong_text_color()) };
+        let color = if failed.is_some() || found.is_none() { ui.visuals().error_fg_color } else { found.and_then(|spec| category_color(spec.category)).map(|color| crate::appearance::readable(ui.visuals(), color)).unwrap_or(ui.visuals().strong_text_color()) };
         ui.vertical(|ui| {
             ui.label(egui::RichText::new(if failed.is_some() { format!("⚠ {title}") } else { title.clone() }).strong().color(color));
             if let Some((_, message)) = failed {
@@ -826,7 +826,7 @@ impl SnarlViewer<EditorNode> for Viewer<'_> {
             self.changed |= input_editor(ui, &port, &mut node.values);
         }
         let info = PinInfo::circle().with_fill(kind_color(port.ty));
-        if port.uniform { info.with_stroke(egui::Stroke::new(1.5, egui::Color32::WHITE)) } else { info }
+        if port.uniform { info.with_stroke(egui::Stroke::new(1.5, ui.visuals().strong_text_color())) } else { info }
     }
 
     fn show_output(&mut self, pin: &OutPin, ui: &mut egui::Ui, snarl: &mut Snarl<EditorNode>) -> impl SnarlPin + 'static {

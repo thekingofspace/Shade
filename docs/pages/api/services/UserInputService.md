@@ -53,7 +53,7 @@ sink.HoverCursor = Enum.CursorType.Pointer
 sink.Parent = script.Parent.PlayButton
 ```
 
-`MouseIcon` takes any image asset (PNG, JPEG, ...). Images larger than 128x128 pixels are scaled down to fit, and the click point (hotspot) is the image's center, as in Roblox. The image is decoded off the main thread; until it is ready the `MouseCursor` cursor shows. `Mouse.Icon` reads and sets the same property.
+`MouseIcon` takes any image asset (PNG, JPEG, ...). Images larger than 128x128 pixels are scaled down to fit, and the click point (hotspot) is the image's center. The image is decoded off the main thread; until it is ready the `MouseCursor` cursor shows. `Mouse.Icon` reads and sets the same property.
 
 ```lua
 local UserInputService = game:GetService("UserInputService")

@@ -3,6 +3,7 @@ pub mod graph;
 pub mod nodes;
 pub mod parameters;
 pub mod post;
+pub mod reference;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

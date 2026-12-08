@@ -54,6 +54,7 @@ pub struct StudioContext<'w> {
     pub keys: Res<'w, ButtonInput<KeyCode>>,
     pub input: ResMut<'w, shade_core::input::InputCapture>,
     pub graphs: ResMut<'w, shade_core::render::shad::ShaderGraphs>,
+    pub appearance: ResMut<'w, crate::appearance::Appearance>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,7 +176,7 @@ pub fn studio_ui(
     mut updates: ResMut<crate::updates::Updates>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?.clone();
-    settings::apply_appearance(&ctx, &context.settings);
+    settings::apply_appearance(&ctx, &context.settings, &mut context.appearance, &context.output);
     updates.tick(&mut context.settings, time.delta_secs());
     if ctx.viewport_rect().height() < MIN_LAYOUT_HEIGHT {
         return Ok(());
@@ -265,7 +266,7 @@ pub fn studio_ui(
     store_layout(&mut context.settings, &layout, measured);
     let viewport = root.available_rect_before_wrap();
     viewport_area(&mut root, &mut context, viewport, &mut actions);
-    settings::settings_window(&ctx, &mut context.state, &mut context.settings, &mut actions);
+    settings::settings_window(&ctx, &mut context.state, &mut context.settings, &mut context.appearance, &mut actions);
     settings::support_window(&ctx, &mut context.state, &mut actions);
     shader_windows(&ctx, &mut context);
     sound_graph_windows(&ctx, &mut context);
@@ -451,7 +452,7 @@ fn name_prompt(ui: &mut egui::Ui, title: &str, name: &mut String, error: &Option
     let field = ui.text_edit_singleline(name);
     field.request_focus();
     if let Some(error) = error {
-        ui.colored_label(egui::Color32::LIGHT_RED, error.as_str());
+        ui.colored_label(crate::appearance::palette(ui.ctx()).error, error.as_str());
     }
     ui.horizontal(|ui| {
         let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
@@ -580,7 +581,7 @@ fn poll_events(context: &mut StudioContext, actions: &mut Vec<Action>) {
             StudioEvent::SceneLoaded { result: Err(message), .. } => context.state.modal = Some(StudioModal::Error(message)),
             StudioEvent::Saved(Ok(message)) => {
                 if context.settings.output.log_saves {
-                    output::studio_note(&context.output, &format!("<font color=\"{}\">{}</font>", output::SAVE_COLOR, output::escape(&message)));
+                    output::studio_note(&context.output, &format!("<font color=\"{}\">{}</font>", crate::appearance::hex(context.appearance.palette().saved), output::escape(&message)));
                 }
                 context.state.status = message;
             }

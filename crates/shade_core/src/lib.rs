@@ -31,6 +31,7 @@ pub mod raycast;
 pub mod datasection;
 pub mod datastore;
 pub mod host;
+pub mod clock;
 pub mod cursor;
 pub mod detector;
 pub mod http;

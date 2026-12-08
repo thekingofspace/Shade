@@ -27,7 +27,7 @@ Also has everything from [ServiceInstance](ServiceInstance.md): the properties, 
 | MouseBehavior | [Enum.MouseBehavior](../enums.md#mousebehavior) | `Enum.MouseBehavior.Default` | How the cursor moves. [More](#mousebehavior) *Not saved.* |
 | MouseIconEnabled | `boolean` | `true` | Whether the cursor is visible. `ShowMouse` and `HideMouse` set it. *Not saved.* |
 | MouseCursor | [Enum.CursorType](../enums.md#cursortype) | `Enum.CursorType.Default` | The system cursor shown over the game, as an [Enum.CursorType](../enums.md#cursortype) item: `Pointer` (the pointing finger), `Text` (I-beam), `Crosshair`, `Move`, `Grab`/`Grabbing`, `Wait`, `NotAllowed`, the resize arrows and more. `Default` shows the system arrow. A hovered [UISink](UISink.md) or [InputSinkDetector](InputSinkDetector.md) with its own `HoverCursor` wins over it. [More](#mousecursor) *Not saved.* |
-| MouseIcon | [AssetRef](../datatypes.md#assetref)`?` (Image) | `nil` | A custom image cursor, as an AssetRef (`AssetService:GetAsset("ui/cursor.png")`), or `nil`. While it is set and loaded it replaces `MouseCursor`; hovered sinks and detectors with a `HoverCursor` still win. Images larger than 128x128 pixels are scaled down, and the hotspot (the click point) is the image's center, as in Roblox. The image is decoded off the main thread; `MouseCursor` shows until it is ready. `Mouse.Icon` is the same property. [More](#mouseicon) *Not saved.* |
+| MouseIcon | [AssetRef](../datatypes.md#assetref)`?` (Image) | `nil` | A custom image cursor, as an AssetRef (`AssetService:GetAsset("ui/cursor.png")`), or `nil`. While it is set and loaded it replaces `MouseCursor`; hovered sinks and detectors with a `HoverCursor` still win. Images larger than 128x128 pixels are scaled down, and the hotspot (the click point) is the image's center. The image is decoded off the main thread; `MouseCursor` shows until it is ready. `Mouse.Icon` is the same property. [More](#mouseicon) *Not saved.* |
 | MouseDeltaSensitivity | `number` | `1` | A sensitivity value from 0 to 10 for scripts to use. The engine does not scale `GetMouseDelta` or `InputObject.Delta` by it. *Not saved.* |
 | KeyboardEnabled | `boolean` | `true` | Whether a keyboard is available. The engine always reports true. *Read only.* *Not saved.* |
 | MouseEnabled | `boolean` | `true` | Whether a mouse is available. The engine always reports true. *Read only.* *Not saved.* |
@@ -59,7 +59,7 @@ UserInputService.MouseCursor = Enum.CursorType.Crosshair
 
 ### MouseIcon
 
-A custom image cursor, as an AssetRef (`AssetService:GetAsset("ui/cursor.png")`), or `nil`. While it is set and loaded it replaces `MouseCursor`; hovered sinks and detectors with a `HoverCursor` still win. Images larger than 128x128 pixels are scaled down, and the hotspot (the click point) is the image's center, as in Roblox. The image is decoded off the main thread; `MouseCursor` shows until it is ready. `Mouse.Icon` is the same property.
+A custom image cursor, as an AssetRef (`AssetService:GetAsset("ui/cursor.png")`), or `nil`. While it is set and loaded it replaces `MouseCursor`; hovered sinks and detectors with a `HoverCursor` still win. Images larger than 128x128 pixels are scaled down, and the hotspot (the click point) is the image's center. The image is decoded off the main thread; `MouseCursor` shows until it is ready. `Mouse.Icon` is the same property.
 
 ```lua
 local UserInputService = game:GetService("UserInputService")

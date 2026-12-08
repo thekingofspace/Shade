@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
 use bevy::prelude::*;
+use bevy::window::{PresentMode, WindowPosition, WindowResolution};
+use shade_core::render::capture::{CapturePlugin, CaptureSettings};
 use shade_core::project::Project;
 use shade_core::scene::{ActiveProject, ClientNetwork, SceneDirector};
 use shade_core::{OutputSink, ShadeCorePlugin};
@@ -14,8 +16,16 @@ pub fn run_packed(first: [u8; 32], second: [u8; 32]) {
 }
 
 fn run_with(key: Option<[u8; 32]>) {
-    let root = std::env::args().nth(1).map(PathBuf::from).unwrap_or_else(default_root);
-    if let Err(error) = launch(key, root, false) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let root = args.first().filter(|first| !first.starts_with("--")).map(PathBuf::from).unwrap_or_else(default_root);
+    let capture = match CaptureSettings::parse(&args) {
+        Ok(capture) => capture,
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
+    };
+    if let Err(error) = launch(key, root, false, capture) {
         eprintln!("{error}");
         std::process::exit(1);
     }
@@ -23,7 +33,7 @@ fn run_with(key: Option<[u8; 32]>) {
 
 pub fn run_hosted(first: [u8; 32], second: [u8; 32], folder: Option<PathBuf>) -> i32 {
     shade_core::host::mark_hosted();
-    match launch(Some(shade_core::pack::combine_key(first, second)), folder.unwrap_or_else(default_root), true) {
+    match launch(Some(shade_core::pack::combine_key(first, second)), folder.unwrap_or_else(default_root), true, None) {
         Ok(AppExit::Success) => 0,
         Ok(AppExit::Error(code)) => code.get() as i32,
         Err(error) => {
@@ -39,7 +49,7 @@ fn stop_when_host_asks(mut exit: MessageWriter<AppExit>) {
     }
 }
 
-fn launch(key: Option<[u8; 32]>, root: PathBuf, hosted: bool) -> Result<AppExit, String> {
+fn launch(key: Option<[u8; 32]>, root: PathBuf, hosted: bool, capture: Option<CaptureSettings>) -> Result<AppExit, String> {
     if let Some(key) = key
         && root.join(shade_core::pack::PACK_FILE).exists()
     {
@@ -54,7 +64,18 @@ fn launch(key: Option<[u8; 32]>, root: PathBuf, hosted: bool) -> Result<AppExit,
     let root = project.root().to_path_buf();
     let active = ActiveProject::new(project).map_err(|error| format!("Could not load shared modules: {error}"))?;
     let deferred = shade_core::scene::defers_window(&active.shared);
-    let window = Window { title, resolution: (1280, 720).into(), ..default() };
+    let window = match &capture {
+        Some(capture) => Window {
+            title,
+            resolution: WindowResolution::new(capture.size.x, capture.size.y).with_scale_factor_override(1.0),
+            resizable: false,
+            decorations: false,
+            present_mode: PresentMode::AutoNoVsync,
+            position: WindowPosition::At(IVec2::ZERO),
+            ..default()
+        },
+        None => Window { title, resolution: (1280, 720).into(), ..default() },
+    };
     let mut app = App::new();
     let window_plugin = if deferred {
         WindowPlugin { primary_window: None, exit_condition: bevy::window::ExitCondition::DontExit, ..default() }
@@ -74,6 +95,10 @@ fn launch(key: Option<[u8; 32]>, root: PathBuf, hosted: bool) -> Result<AppExit,
     if splash {
         app.add_plugins(shade_core::render::splash::SplashPlugin);
     }
+    let display = shade_core::render::display::DisplayControl { window: capture.is_none() };
+    if let Some(capture) = capture {
+        app.add_plugins(CapturePlugin(capture));
+    }
     shade_extensions::install(&mut app);
     if !shade_core::pack::is_mounted() {
         shade_core::typedefs::write_in_background(root);
@@ -82,7 +107,7 @@ fn launch(key: Option<[u8; 32]>, root: PathBuf, hosted: bool) -> Result<AppExit,
         .insert_resource(ClientNetwork::new(true))
         .insert_resource(shade_core::SimulationSettings { enabled: true })
         .insert_resource(shade_core::scripting::ExitOnShutdown(true))
-        .insert_resource(shade_core::render::display::DisplayControl { window: true })
+        .insert_resource(display)
         .insert_resource(active)
         .add_systems(Startup, boot)
         .run())

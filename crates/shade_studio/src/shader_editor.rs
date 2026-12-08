@@ -138,7 +138,7 @@ impl ShaderEditor {
                     }
                     ui.separator();
                     match &self.status {
-                        Ok(message) => ui.colored_label(egui::Color32::from_rgb(110, 200, 120), message),
+                        Ok(message) => ui.colored_label(crate::appearance::palette(ui.ctx()).success, message),
                         Err(message) => ui.colored_label(ui.visuals().error_fg_color, message),
                     };
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

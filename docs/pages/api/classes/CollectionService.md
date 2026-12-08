@@ -7,7 +7,7 @@ CollectionService finds instances by tag and tells you when tagged instances ent
 - **Scope:** Shared: game and server scripts. Each scene tree and the server tree has one.
 - **Hidden:** Studio's Explorer doesn't show it.
 
-It works like Roblox's CollectionService. It is hidden and exists on the client and on the server.
+It is hidden and exists on the client and on the server.
 
 Every instance has a list of tags: short strings such as `"Enemy"` or `"Lava"`. Add them in Studio (Properties > Tags, above Attributes) or from scripts with [`Instance:AddTag`](../instance.md#addtag). Tags are saved with scenes and models and copied by `Clone`.
 

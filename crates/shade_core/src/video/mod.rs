@@ -475,7 +475,7 @@ fn advance(runtime: &mut VideoRuntime, settings: &Settings, context: &StepContex
     }
     if running && runtime.started {
         runtime.clock += (context.delta * settings.speed) as f64;
-        let raw = session.audio_clock(runtime.serial);
+        let raw = if crate::clock::is_manual() { None } else { session.audio_clock(runtime.serial) };
         if let Some(audio) = audio_estimate(&mut runtime.audio_mark, raw, settings.speed) {
             let drift = audio - runtime.clock;
             if drift.abs() > RESYNC {

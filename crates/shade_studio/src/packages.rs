@@ -533,9 +533,8 @@ pub fn ipc(context: &mut StudioContext, action: &str, args: &Value, reply: Reply
 
 fn status_line(ui: &mut egui::Ui, package: &Package, latest: Option<&PackageVersion>, local: Option<&ProjectPackages>) {
     let (locked, state) = entry_state(local, &package.name);
-    let green = egui::Color32::from_rgb(110, 200, 120);
-    let amber = egui::Color32::from_rgb(230, 180, 80);
-    let red = egui::Color32::from_rgb(230, 110, 100);
+    let palette = crate::appearance::palette(ui.ctx());
+    let (green, amber, red) = (palette.success, palette.warning, palette.error);
     if let Some(reason) = latest.and_then(|version| version.incompatibility(SHADE_VERSION, manager::current_platform())) {
         ui.colored_label(red, format!("Not compatible: {reason}"));
     }
@@ -640,7 +639,7 @@ fn prompt_modal(ctx: &egui::Context, context: &mut StudioContext) {
             Prompt::Trust { request } => {
                 ui.heading(format!("Install {}?", request.package.display_name));
                 ui.add_space(4.0);
-                egui::Frame::new().fill(egui::Color32::from_rgba_unmultiplied(230, 160, 60, 40)).corner_radius(6.0).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                egui::Frame::new().fill(crate::appearance::palette(ui.ctx()).warning.gamma_multiply(0.16)).corner_radius(6.0).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
                     ui.label(egui::RichText::new(TRUST_WARNING).strong());
                 });
                 ui.add_space(6.0);
@@ -697,10 +696,10 @@ fn prompt_modal(ctx: &egui::Context, context: &mut StudioContext) {
                 list(ui, "Removed", &diff.removed);
                 list(ui, "Missing locally", &diff.missing);
                 if diff.unmanaged {
-                    ui.colored_label(egui::Color32::from_rgb(230, 180, 80), format!("extensions/{} already exists and wasn't installed from the package index. It moves to .shade/trash/packages.", diff.name));
+                    ui.colored_label(crate::appearance::palette(ui.ctx()).warning, format!("extensions/{} already exists and wasn't installed from the package index. It moves to .shade/trash/packages.", diff.name));
                 }
                 if !diff.modified.is_empty() {
-                    ui.colored_label(egui::Color32::from_rgb(230, 180, 80), "You changed these package files. Installing replaces them; the old folder moves to .shade/trash/packages.");
+                    ui.colored_label(crate::appearance::palette(ui.ctx()).warning, "You changed these package files. Installing replaces them; the old folder moves to .shade/trash/packages.");
                     for file in &diff.modified {
                         ui.monospace(file);
                     }
@@ -798,16 +797,17 @@ pub fn window(ctx: &egui::Context, context: &mut StudioContext, actions: &mut Ve
             });
         });
         if let Some(error) = &packages.index_error {
-            ui.colored_label(egui::Color32::from_rgb(230, 110, 100), format!("Could not load the package index: {error}"));
+            ui.colored_label(crate::appearance::palette(ui.ctx()).error, format!("Could not load the package index: {error}"));
         }
         if let Some(stale) = packages.index.as_ref().and_then(|fetched| fetched.stale.as_ref().map(|stale| (stale, fetched.fetched_at))) {
-            ui.colored_label(egui::Color32::from_rgb(230, 180, 80), format!("Offline: showing the index cached {} ({})", describe_age(stale.1), stale.0));
+            ui.colored_label(crate::appearance::palette(ui.ctx()).warning, format!("Offline: showing the index cached {} ({})", describe_age(stale.1), stale.0));
         }
         if let Some(error) = &packages.local_error {
-            ui.colored_label(egui::Color32::from_rgb(230, 110, 100), error);
+            ui.colored_label(crate::appearance::palette(ui.ctx()).error, error);
         }
         if let Some(notice) = &packages.notice {
-            let fill = if notice.error { egui::Color32::from_rgba_unmultiplied(230, 90, 80, 40) } else { egui::Color32::from_rgba_unmultiplied(90, 180, 110, 40) };
+            let palette = crate::appearance::palette(ui.ctx());
+            let fill = if notice.error { palette.error } else { palette.success }.gamma_multiply(0.16);
             egui::Frame::new().fill(fill).corner_radius(6.0).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(&notice.text);

@@ -42,7 +42,7 @@ UserInputService.MouseCursor = Enum.CursorType.Crosshair
 
 ### MouseIcon
 
-A custom image cursor, as an AssetRef (`AssetService:GetAsset("ui/cursor.png")`), or `nil`. While it is set and loaded it replaces `MouseCursor`; hovered sinks and detectors with a `HoverCursor` still win. Images larger than 128x128 pixels are scaled down, and the hotspot (the click point) is the image's center, as in Roblox. The image is decoded off the main thread; `MouseCursor` shows until it is ready. `Mouse.Icon` is the same property.
+A custom image cursor, as an AssetRef (`AssetService:GetAsset("ui/cursor.png")`), or `nil`. While it is set and loaded it replaces `MouseCursor`; hovered sinks and detectors with a `HoverCursor` still win. Images larger than 128x128 pixels are scaled down, and the hotspot (the click point) is the image's center. The image is decoded off the main thread; `MouseCursor` shows until it is ready. `Mouse.Icon` is the same property.
 
 ```lua
 local UserInputService = game:GetService("UserInputService")

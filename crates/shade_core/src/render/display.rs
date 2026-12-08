@@ -199,7 +199,7 @@ pub fn measure_frame_rate(game: Res<ActiveGame>, time: Res<Time>, mut smoothed: 
 pub fn limit_frame_rate(game: Res<ActiveGame>, mut last: Local<Option<Instant>>) {
     let cap = settings(&game).max_frame_rate;
     let now = Instant::now();
-    if cap <= 0.0 {
+    if cap <= 0.0 || crate::clock::is_manual() {
         *last = Some(now);
         return;
     }

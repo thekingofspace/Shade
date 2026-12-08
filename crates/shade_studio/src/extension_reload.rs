@@ -316,6 +316,7 @@ fn run_cargo(
     log: &OutputSink,
     sender: &Sender<StudioEvent>,
 ) -> Result<(), String> {
+    let _claim = compile::claim_build_cache(engine_root, log);
     let mut command = compile::cargo_command(directory, engine_root, platform, false, false);
     command
         .arg("--message-format=json")

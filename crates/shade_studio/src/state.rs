@@ -251,6 +251,7 @@ pub enum StudioModal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsTab {
     Studio,
+    Appearance,
     Project,
     Compile,
     Environment,

@@ -179,7 +179,7 @@ During Play, the scene is the running client game and `Server` is the running lo
 | [`run`](#run) | `source`, `target?` | Runs Luau like the command bar |
 | [`screenshot`](#screenshot) | `path`, `viewport` | Saves a PNG of the Studio window or only the 3D viewport |
 | [`open_window`](#open-window) | `name`, `tab` | Opens a Studio window |
-| [`import_model`](#import-model) | `file` | Imports a `.ssmf` or Roblox file |
+| [`import_model`](#import-model) | `file` | Imports a `.ssmf`, `.rbxm`, `.rbxmx`, `.rbxl` or `.rbxlx` file |
 | [`export_model`](#export-model) | `paths`, `file` | Exports instances to `.ssmf`, `.rbxm` or `.rbxmx` |
 | [`reload_extensions`](#reload-extensions) | `force?` | Rebuilds Studio with `extensions/` and restarts into it |
 | [`compile`](#compile) | none | Starts a compile in the background |

@@ -145,6 +145,7 @@ fn ribbon_tab(name: &str) -> RibbonTab {
 fn settings_tab(name: &str) -> SettingsTab {
     match name {
         "Studio" => SettingsTab::Studio,
+        "Appearance" => SettingsTab::Appearance,
         "Compile" => SettingsTab::Compile,
         "Environment" => SettingsTab::Environment,
         "Plugins" => SettingsTab::Plugins,

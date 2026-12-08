@@ -60,7 +60,7 @@ impl NodePalette {
                 if self.fresh {
                     field.request_focus();
                 }
-                if field.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                if (field.has_focus() || field.lost_focus()) && ui.input(|input| input.key_pressed(egui::Key::Enter))
                     && let Some(first) = matches.first()
                 {
                     result = PaletteResult::Chosen(first.name.clone());

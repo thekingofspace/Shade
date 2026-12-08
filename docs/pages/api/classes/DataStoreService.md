@@ -7,7 +7,7 @@ DataStoreService saves key-value data to disk so it survives restarts.
 - **Scope:** Shared: game and server scripts. Each scene tree and the server tree has one.
 - **Hidden:** Studio's Explorer doesn't show it.
 
-Its API follows Roblox's DataStore API. It exists on the client and on the server.
+It exists on the client and on the server.
 
 Each process writes to its own folder: `<project>/.shade/datastore` in Studio, and `<project or game folder>/datastore` in the player and the server. Data is not shared over the network. To keep one copy of player data, save it on the server.
 
@@ -98,7 +98,7 @@ end
 DataStoreService:GetRequestBudgetForRequestType(requestType: any): number
 ```
 
-Returns how many requests are left in the budget. Shade has no request limits, so this always returns `1e9`. It exists so code written for Roblox keeps working.
+Returns how many requests are left in the budget. Shade has no request limits, so this always returns `1e9`. It exists so code that checks the budget keeps working.
 
 ```lua
 local DataStoreService = game:GetService("DataStoreService")

@@ -258,7 +258,7 @@ impl Updates {
             Phase::Available(release) if self.dismissed => format!("Shade {} available", release.version),
             _ => return,
         };
-        if ui.add(egui::Button::new(egui::RichText::new(label).color(egui::Color32::WHITE)).fill(accent).small()).clicked() {
+        if ui.add(egui::Button::new(egui::RichText::new(label).color(crate::appearance::palette(ui.ctx()).on_accent)).fill(accent).small()).clicked() {
             self.dismissed = false;
             self.later = false;
         }

@@ -1,7 +1,7 @@
 # Shade
 
-Shade is a game engine with a Roblox-like instance model and Luau scripting.
-You build games in Shade Studio and ship them as standalone Windows and Linux programs.
+Shade is a game engine with Luau scripting, an instance-based scene tree and its own editor, Shade Studio.
+You build games in Shade Studio and ship them as standalone Windows and Linux programs, ready to sell on Steam or other storefronts.
 
 ![A rocky island with palm trees in an open ocean, surrounded by breaking waves and shoreline foam](images/island.jpg)
 
@@ -22,7 +22,7 @@ You build games in Shade Studio and ship them as standalone Windows and Linux pr
 ## Tools
 
 - [Luau LSP](lsp.md): autocomplete and type checking in VS Code.
-- [Shaders](shaders.md): surface shaders, textures and effect mediums.
+- [Shaders](shaders.md): surface shaders, textures and effect mediums. Start with [first steps](shader-basics.md), then copy from the [recipes](shader-recipes.md).
 - [Studio plugins](plugins.md): extend Studio with Luau.
 - [Engine overview](engine.md), [Generated types](types.md) and [Building games](building.md).
 - [Studio IPC](ipc.md): drive Studio from other programs.
@@ -44,3 +44,7 @@ You build games in Shade Studio and ship them as standalone Windows and Linux pr
 
 ![The sound graph editor showing a drum and synth patch with a scope and parameters](images/sound-graph.jpg)
 *The sound graph editor, with live preview, a scope and parameters that scripts can change.*
+
+## Disclaimer
+
+Shade is an independent project. It is not affiliated with, endorsed by or sponsored by Roblox Corporation in any official capacity. Its scripting API and Studio are modelled on Roblox's so that developers who know them feel at home, but Shade is a separate engine: games made with it are standalone programs designed to be sold on Steam and other platforms. Roblox is a trademark of Roblox Corporation.

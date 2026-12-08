@@ -453,7 +453,7 @@ pub fn plugins_tab(ui: &mut egui::Ui, state: &crate::state::StudioState, actions
         }
         if tab.is_none() && !state.plugins.failures.is_empty() {
             ui.separator();
-            ui.label(egui::RichText::new(format!("{} failed", state.plugins.failures.len())).color(egui::Color32::from_rgb(230, 120, 100)))
+            ui.label(egui::RichText::new(format!("{} failed", state.plugins.failures.len())).color(crate::appearance::palette(ui.ctx()).error))
                 .on_hover_text(state.plugins.failures.join("\n"));
         }
     });

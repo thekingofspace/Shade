@@ -32,6 +32,7 @@ pub mod shad;
 pub mod shadow_dither;
 pub mod display;
 pub mod splash;
+pub mod capture;
 pub mod textures;
 pub mod fog_masks;
 pub mod fog_volumes;

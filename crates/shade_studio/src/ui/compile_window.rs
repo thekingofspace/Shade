@@ -10,9 +10,6 @@ use crate::state::StudioState;
 
 const WIDTH: f32 = 430.0;
 const LIST_HEIGHT: f32 = 150.0;
-const ERROR: egui::Color32 = egui::Color32::from_rgb(236, 96, 96);
-const WARNING: egui::Color32 = egui::Color32::from_rgb(238, 186, 74);
-const SUCCESS: egui::Color32 = egui::Color32::from_rgb(108, 204, 134);
 const STAGES: [(&str, CompilePhase); 3] = [("Prepare", CompilePhase::Preparing), ("Build", CompilePhase::Building), ("Package", CompilePhase::Packaging)];
 
 pub fn clock(duration: Duration) -> String {
@@ -21,11 +18,12 @@ pub fn clock(duration: Duration) -> String {
 }
 
 fn accent(ui: &egui::Ui, status: &CompileStatus, cancelling: bool) -> egui::Color32 {
+    let palette = crate::appearance::palette(ui.ctx());
     match status.phase {
-        CompilePhase::Finished => SUCCESS,
-        CompilePhase::Failed => ERROR,
+        CompilePhase::Finished => palette.success,
+        CompilePhase::Failed => palette.error,
         CompilePhase::Cancelled => ui.visuals().weak_text_color(),
-        _ if cancelling => WARNING,
+        _ if cancelling => palette.warning,
         _ => ui.visuals().selection.bg_fill,
     }
 }
@@ -101,16 +99,17 @@ fn short_path(shown: &str) -> String {
 }
 
 fn diagnostics(ui: &mut egui::Ui, status: &CompileStatus, actions: &mut Vec<Action>) {
+    let palette = crate::appearance::palette(ui.ctx());
     if status.errors + status.warnings == 0 {
         return;
     }
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         if status.errors > 0 {
-            chip(ui, status.errors, "error", ERROR);
+            chip(ui, status.errors, "error", palette.error);
         }
         if status.warnings > 0 {
-            chip(ui, status.warnings, "warning", WARNING);
+            chip(ui, status.warnings, "warning", palette.warning);
         }
     });
     if status.diagnostics.is_empty() {
@@ -121,7 +120,7 @@ fn diagnostics(ui: &mut egui::Ui, status: &CompileStatus, actions: &mut Vec<Acti
         egui::ScrollArea::vertical().id_salt("compile_diagnostics").max_height(LIST_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             for diagnostic in status.diagnostics.iter().filter(|diagnostic| diagnostic.level == OutputLevel::Error).chain(status.diagnostics.iter().filter(|diagnostic| diagnostic.level != OutputLevel::Error)) {
-                let color = if diagnostic.level == OutputLevel::Error { ERROR } else { WARNING };
+                let color = if diagnostic.level == OutputLevel::Error { palette.error } else { palette.warning };
                 ui.horizontal(|ui| {
                     let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
                     ui.painter().circle_filled(dot.center(), 3.0, color);
@@ -160,6 +159,7 @@ fn progress(ui: &mut egui::Ui, status: &CompileStatus, color: egui::Color32) {
 }
 
 fn body(ui: &mut egui::Ui, status: &CompileStatus, cancelling: bool, actions: &mut Vec<Action>) {
+    let palette = crate::appearance::palette(ui.ctx());
     ui.set_width(WIDTH);
     let color = accent(ui, status, cancelling);
     let running = status.phase.running();
@@ -188,9 +188,9 @@ fn body(ui: &mut egui::Ui, status: &CompileStatus, cancelling: bool, actions: &m
     }
     if let Some(message) = status.message.as_ref().filter(|_| status.phase == CompilePhase::Failed) {
         ui.add_space(6.0);
-        egui::Frame::new().fill(ERROR.gamma_multiply(0.15)).stroke(egui::Stroke::new(1.0, ERROR.gamma_multiply(0.6))).corner_radius(6.0).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+        egui::Frame::new().fill(palette.error.gamma_multiply(0.15)).stroke(egui::Stroke::new(1.0, palette.error.gamma_multiply(0.6))).corner_radius(6.0).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new(message).color(ERROR));
+            ui.label(egui::RichText::new(message).color(palette.error));
         });
     }
     diagnostics(ui, status, actions);
@@ -199,7 +199,7 @@ fn body(ui: &mut egui::Ui, status: &CompileStatus, cancelling: bool, actions: &m
         for folder in &status.folders {
             ui.horizontal(|ui| {
                 let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
-                ui.painter().circle_filled(dot.center(), 3.0, SUCCESS);
+                ui.painter().circle_filled(dot.center(), 3.0, palette.success);
                 let name = folder.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
                 let platform = folder.parent().and_then(|parent| parent.file_name()).map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
                 if ui.link(egui::RichText::new(format!("{platform}/{name}")).small()).on_hover_text(folder.display().to_string()).clicked() {
@@ -212,7 +212,7 @@ fn body(ui: &mut egui::Ui, status: &CompileStatus, cancelling: bool, actions: &m
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if running {
-                let cancel = egui::Button::new(egui::RichText::new(if cancelling { "Cancelling…" } else { "Cancel" }).color(ERROR)).stroke(egui::Stroke::new(1.0, ERROR.gamma_multiply(0.7)));
+                let cancel = egui::Button::new(egui::RichText::new(if cancelling { "Cancelling…" } else { "Cancel" }).color(palette.error)).stroke(egui::Stroke::new(1.0, palette.error.gamma_multiply(0.7)));
                 if ui.add_enabled(!cancelling, cancel).on_hover_text("Stop cargo and everything it started. The previous build stays where it was.").clicked() {
                     actions.push(Action::CancelCompile);
                 }

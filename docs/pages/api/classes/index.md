@@ -68,7 +68,7 @@ See [Generated types](../../types.md#class-reference) for how the pages are made
 | [PhysicsObject](PhysicsObject.md) | Creatable | Tunes how a part moves in physics. |
 | [Shadable](Shadable.md) | Creatable | Draws a shader on top of a part or a GUI object, without replacing its own look. |
 | [Texture](Texture.md) | Creatable | Overrides a part's surface maps. |
-| [Trail](Trail.md) | Creatable | A ribbon left behind a moving part, like Roblox's Trail. |
+| [Trail](Trail.md) | Creatable | A ribbon left behind a moving part. |
 | [Union](Union.md) | Engine-made | Several parts combined into one, made with Union on Studio's Modelling tab (Separate undoes it). |
 | [Weld](Weld.md) | Creatable | Holds two parts at a fixed offset from each other. |
 

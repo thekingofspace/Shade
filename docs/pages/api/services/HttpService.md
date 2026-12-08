@@ -95,7 +95,7 @@ end
 HttpService:GetAsync(url: string, nocache: boolean?, headers: { [string]: string }?): string
 ```
 
-Sends a `GET` request and returns the body. It errors with `HTTP <code> (<message>)` when the status is not 2xx, and for the same failures as `RequestAsync`. `nocache` is accepted for Roblox compatibility and ignored (nothing is cached); you can also pass the headers as the second argument.
+Sends a `GET` request and returns the body. It errors with `HTTP <code> (<message>)` when the status is not 2xx, and for the same failures as `RequestAsync`. `nocache` is accepted for compatibility and ignored (nothing is cached); you can also pass the headers as the second argument.
 
 ```lua
 local HttpService = game:GetService("HttpService")
@@ -124,13 +124,13 @@ HttpService:PostAsync("https://api.example.com/form", "name=Ada", Enum.HttpConte
 HttpService:JSONEncode(value: any): string
 ```
 
-Turns a value into JSON text, like Roblox:
+Turns a value into JSON text:
 
 - A table whose keys are exactly `1..n` becomes an array. An empty table becomes `[]`.
 - A table with string keys becomes an object. Keys are written in sorted order.
 - Numbers, booleans and strings become JSON numbers, booleans and strings. Whole numbers are written without a decimal point. `nil` becomes `null`.
 
-Anything JSON can't hold raises an error that names where it is, for example `HttpService:JSONEncode: value.spawn.position: JSON can't hold a Vector3; convert it to a table, string, number or boolean first`. That covers datatypes (Vector3, CFrame, Color3, ...), Instances, EnumItems, functions and buffers (Roblox writes `null` for these; Shade reports them so data isn't lost silently), tables that mix array items and string keys, arrays with holes, other key types, tables that contain themselves, NaN and infinity, strings that aren't valid UTF-8, and nesting deeper than 128 tables. Convert datatypes yourself, for example `{ X = v.X, Y = v.Y, Z = v.Z }`.
+Anything JSON can't hold raises an error that names where it is, for example `HttpService:JSONEncode: value.spawn.position: JSON can't hold a Vector3; convert it to a table, string, number or boolean first`. That covers datatypes (Vector3, CFrame, Color3, ...), Instances, EnumItems, functions and buffers (these raise an error instead of being written as `null`, so data isn't lost silently), tables that mix array items and string keys, arrays with holes, other key types, tables that contain themselves, NaN and infinity, strings that aren't valid UTF-8, and nesting deeper than 128 tables. Convert datatypes yourself, for example `{ X = v.X, Y = v.Y, Z = v.Z }`.
 
 ```lua
 local HttpService = game:GetService("HttpService")

@@ -62,7 +62,7 @@ impl ResumeArgs {
             Self::None => Ok(MultiValue::new()),
             Self::Values(values) => Ok(values),
             Self::Variants(values) => variants_to_multi(lua, values),
-            Self::Elapsed(start) => Ok(MultiValue::from_vec(vec![Value::Number(start.elapsed().as_secs_f64())])),
+            Self::Elapsed(start) => Ok(MultiValue::from_vec(vec![Value::Number(crate::clock::since(start).as_secs_f64())])),
             Self::Callback(callback) => callback(lua),
             Self::Success(inner) => {
                 let mut values = inner.into_multi(lua)?;
@@ -241,6 +241,7 @@ struct SchedulerInner {
     completion_rx: Receiver<Completion>,
     output: OutputSink,
     started: Instant,
+    clock_started: Instant,
     resume_depth: AtomicUsize,
     flushing: AtomicBool,
     resume_started_nanos: AtomicU64,
@@ -266,6 +267,7 @@ impl Scheduler {
             completion_rx,
             output,
             started: Instant::now(),
+            clock_started: crate::clock::now(),
             resume_depth: AtomicUsize::new(0),
             flushing: AtomicBool::new(false),
             resume_started_nanos: AtomicU64::new(0),
@@ -326,7 +328,8 @@ impl Scheduler {
             }
             queues.timers.peek().map_or(deadline, |timer| timer.wake.min(deadline))
         };
-        if wake <= Instant::now() || self.is_halted() {
+        let now = crate::clock::now();
+        if wake <= now || self.is_halted() {
             return;
         }
         self.0.parked.store(true, Ordering::Release);
@@ -334,7 +337,7 @@ impl Scheduler {
             self.0.parked.store(false, Ordering::Release);
             return;
         }
-        let received = self.0.completion_rx.recv_deadline(wake);
+        let received = self.0.completion_rx.recv_timeout(wake - now);
         self.0.parked.store(false, Ordering::Release);
         match received {
             Ok(Completion::Resume(pending)) => self.run(lua, pending),
@@ -407,7 +410,7 @@ impl Scheduler {
     }
 
     pub fn elapsed(&self) -> f64 {
-        self.0.started.elapsed().as_secs_f64()
+        crate::clock::since(self.0.clock_started).as_secs_f64()
     }
 
     pub fn output(&self) -> &OutputSink {
@@ -494,7 +497,7 @@ impl Scheduler {
     }
 
     pub fn wait(&self, thread: Thread, seconds: f64) {
-        self.schedule(after(seconds), Pending::resume(thread, ResumeArgs::success(ResumeArgs::Elapsed(Instant::now()))));
+        self.schedule(after(seconds), Pending::resume(thread, ResumeArgs::success(ResumeArgs::Elapsed(crate::clock::now()))));
     }
 
     pub fn queue(&self, mut pending: Pending) {
@@ -594,7 +597,7 @@ impl Scheduler {
                 Completion::Wake => {}
             }
         }
-        let now = Instant::now();
+        let now = crate::clock::now();
         let due: Vec<TimerAction> = {
             let mut queues = self.0.queues.lock();
             let mut due = Vec::new();
@@ -692,7 +695,7 @@ impl Scheduler {
 
 pub fn after(seconds: f64) -> Instant {
     let seconds = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
-    Instant::now() + Duration::from_secs_f64(seconds)
+    crate::clock::now() + Duration::from_secs_f64(seconds)
 }
 
 pub fn error_message(error: &Error) -> String {

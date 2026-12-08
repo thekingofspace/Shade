@@ -28,6 +28,7 @@
     rust: "rust",
     rs: "rust",
     wgsl: "rust",
+    "wgsl-error": "rust",
     wesl: "rust",
     json: "json",
     bash: "bash",

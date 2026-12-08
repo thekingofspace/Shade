@@ -7,6 +7,7 @@ description = "Shared engine core: instances, scripting runtime and renderer use
 [dev-dependencies]
 bevy = { workspace = true, features = ["debug"] }
 uuid.workspace = true
+naga = { version = "30.0.2", features = ["wgsl-in"] }
 
 [dependencies]
 shade_class.workspace = true

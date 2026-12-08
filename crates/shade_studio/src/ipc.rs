@@ -681,6 +681,7 @@ pub fn handle(context: &mut StudioContext, actions: &mut Vec<Action>, action: &s
                 let tab = match args.get("tab").and_then(Value::as_str) {
                     None => None,
                     Some("studio") => Some(SettingsTab::Studio),
+                    Some("appearance") => Some(SettingsTab::Appearance),
                     Some("project") => Some(SettingsTab::Project),
                     Some("compile") => Some(SettingsTab::Compile),
                     Some("environment") => Some(SettingsTab::Environment),

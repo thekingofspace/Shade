@@ -253,7 +253,7 @@ impl Comments {
             if title.double_clicked() {
                 self.editing = Some(Editing { comment: comment_id, fresh: true, selected: false });
             }
-            title.context_menu(|ui| {
+            egui::Popup::context_menu(&title).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                 if menu(ui, &mut self.items[index], &mut actions) {
                     self.changed = true;
                 }
@@ -432,12 +432,10 @@ fn menu(ui: &mut egui::Ui, comment: &mut GraphComment, actions: &mut Vec<MenuAct
             }
         }
     });
-    ui.horizontal(|ui| {
-        ui.label("Custom");
-        let current = color(comment.color);
-        let mut srgb = [current.r(), current.g(), current.b()];
-        if ui.color_edit_button_srgb(&mut srgb).changed() {
-            comment.color = srgb.map(|channel| channel as f32 / 255.0);
+    egui::CollapsingHeader::new("Custom").id_salt(("comment_custom_color", comment.id)).show(ui, |ui| {
+        let mut current = color(comment.color);
+        if egui::widgets::color_picker::color_picker_color32(ui, &mut current, egui::widgets::color_picker::Alpha::Opaque) {
+            comment.color = [current.r(), current.g(), current.b()].map(|channel| channel as f32 / 255.0);
             changed = true;
         }
     });
@@ -470,10 +468,12 @@ fn paint(painter: &egui::Painter, comment: &GraphComment, area: Rect, selected: 
     if editing {
         return;
     }
-    let (text, text_color) = if comment.title.trim().is_empty() {
-        (PLACEHOLDER, egui::Color32::from_white_alpha(120))
-    } else {
-        (comment.title.as_str(), egui::Color32::from_gray(245))
+    let dark = painter.ctx().global_style().visuals.dark_mode;
+    let (text, text_color) = match (comment.title.trim().is_empty(), dark) {
+        (true, true) => (PLACEHOLDER, egui::Color32::from_white_alpha(120)),
+        (true, false) => (PLACEHOLDER, egui::Color32::from_black_alpha(120)),
+        (false, true) => (comment.title.as_str(), egui::Color32::from_gray(245)),
+        (false, false) => (comment.title.as_str(), egui::Color32::from_gray(25)),
     };
     let clip = top.shrink2(vec2(6.0, 0.0)).intersect(painter.clip_rect());
     painter.with_clip_rect(clip).text(pos2(top.left() + 10.0, top.center().y), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(TITLE_SIZE), text_color);

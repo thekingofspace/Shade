@@ -1,4 +1,4 @@
-A ribbon left behind a moving part, like Roblox's Trail.
+A ribbon left behind a moving part.
 
 Put it inside a [BasePart](BasePart.md) or a [Bone](Bone.md). `Point0` and `Point1` are two points in the parent's space, in studs. While the trail is enabled, every frame it samples both points in world space and lays down a new segment once either point has moved at least `MinLength` since the last one. Each segment lives for `Lifetime` seconds, so the ribbon follows the part and fades away behind it. Elsewhere (a Folder, a Model, Workspace) a trail emits nothing.
 
@@ -10,9 +10,9 @@ The ribbon is drawn only on the client. It has no collisions and is never hit by
 
 A trail keeps at most 1024 points. Points are only added when the part has moved `MinLength`, and at most one per frame, so this is reached only with long lifetimes at high frame rates. Past it, the oldest points are dropped and the tail gets shorter.
 
-Teleporting a part draws a long streak from the old position to the new one, as in Roblox. Disable the trail before moving the part, or call `Clear` after it.
+Teleporting a part draws a long streak from the old position to the new one. Disable the trail before moving the part, or call `Clear` after it.
 
-When a Roblox model is imported, a Trail whose `Attachment0` and `Attachment1` sit on the same part moves into that part and takes the attachments' positions as `Point0` and `Point1`. The attachments themselves are left out. Exporting a trail to Roblox makes two Attachments in its part.
+When an `.rbxm`, `.rbxmx`, `.rbxl` or `.rbxlx` file is imported, a Trail whose `Attachment0` and `Attachment1` sit on the same part moves into that part and takes the attachments' positions as `Point0` and `Point1`. The attachments themselves are left out. Exporting a trail to `.rbxm` or `.rbxmx` makes two Attachments in its part.
 
 ## Properties
 

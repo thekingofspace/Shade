@@ -80,7 +80,7 @@ fn literal(values: &[f32], value_type: ValueType) -> String {
     let dimension = value_type.dimension();
     let component = |index: usize| values.get(index).copied().or_else(|| (values.len() == 1).then(|| values[0])).unwrap_or(0.0);
     if dimension == 1 {
-        return float(component(0));
+        return format!("f32({})", float(component(0)));
     }
     let parts: Vec<String> = (0..dimension)
         .map(|index| if index == 3 && values.len() < 4 && values.len() != 1 { String::from("1.0") } else { float(component(index)) })
@@ -259,8 +259,55 @@ fn to_edge(code: &str, parameters: &[(String, [f32; 4])]) -> String {
 }
 
 pub fn edge_prelude() -> String {
-    format!("{CODE_PRELUDE}{MEDIUM_PRELUDE}{BASE_STRUCT}{HELPERS}")
+    format!("{CODE_PRELUDE}{MEDIUM_PRELUDE}{POST_STUBS}{BASE_STRUCT}{HELPERS}")
 }
+
+const POST_STUBS: &str = r#"
+struct PostInput {
+    uv: vec2<f32>,
+    pixel: vec2<f32>,
+    pixel_size: vec2<f32>,
+    resolution: vec2<f32>,
+    time: f32,
+    color: vec4<f32>,
+    depth: f32,
+    normal: vec3<f32>,
+    position: vec3<f32>,
+    view: vec3<f32>,
+};
+
+fn scene_color(uv: vec2<f32>) -> vec4<f32> {
+    return vec4<f32>(0.0);
+}
+
+fn scene_color_at(offset: vec2<f32>) -> vec4<f32> {
+    return vec4<f32>(0.0);
+}
+
+fn scene_depth(uv: vec2<f32>) -> f32 {
+    return 0.0;
+}
+
+fn scene_depth_at(offset: vec2<f32>) -> f32 {
+    return 0.0;
+}
+
+fn scene_normal(uv: vec2<f32>) -> vec3<f32> {
+    return vec3<f32>(0.0);
+}
+
+fn scene_normal_at(offset: vec2<f32>) -> vec3<f32> {
+    return vec3<f32>(0.0);
+}
+
+fn volume_mask(uv: vec2<f32>) -> f32 {
+    return 0.0;
+}
+
+fn volume_mask_at(offset: vec2<f32>) -> f32 {
+    return 0.0;
+}
+"#;
 
 pub fn material_map_index(name: &str) -> Option<u32> {
     match name {
@@ -924,16 +971,19 @@ pub fn compile_code(source: &str) -> Result<CompiledShader, String> {
     let body = substitute_parameters(&body, &mut parameters)?;
     let body = substitute_texture_checks(&body, &texture_names)?;
     let body = substitute_textures(&body, &texture_names)?;
+    let post_stubs = if has_post { POST_STUBS } else { "" };
     let mut full = with_foam(HEADER);
     full.push_str(HELPERS);
     full.push_str(CODE_PRELUDE);
     full.push_str(MEDIUM_PRELUDE);
+    full.push_str(post_stubs);
     full.push_str(&body);
     full.push_str(CODE_FRAGMENT);
     let mut ui_source = ui_header();
     ui_source.push_str(HELPERS);
     ui_source.push_str(CODE_PRELUDE);
     ui_source.push_str(MEDIUM_PRELUDE);
+    ui_source.push_str(post_stubs);
     ui_source.push_str(&body);
     ui_source.push_str(UI_CODE_FRAGMENT);
     let (medium_source, medium_ui_source) = if has_medium {
@@ -942,12 +992,14 @@ pub fn compile_code(source: &str) -> Result<CompiledShader, String> {
         medium.push_str(HELPERS);
         medium.push_str(CODE_PRELUDE);
         medium.push_str(MEDIUM_PRELUDE);
+        medium.push_str(post_stubs);
         medium.push_str(&body);
         medium.push_str(MEDIUM_FRAGMENT);
         let mut medium_ui = ui_header();
         medium_ui.push_str(HELPERS);
         medium_ui.push_str(CODE_PRELUDE);
         medium_ui.push_str(MEDIUM_PRELUDE);
+        medium_ui.push_str(post_stubs);
         medium_ui.push_str(&body);
         medium_ui.push_str(MEDIUM_UI_FRAGMENT);
         (medium, medium_ui)

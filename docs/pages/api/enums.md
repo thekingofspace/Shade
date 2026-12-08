@@ -404,8 +404,8 @@ Extensions can add their own enums. They appear under `Enum` and work the same w
 |---|---|---|
 | `Exclude` | 0 | Skip the listed instances and their descendants. The default. |
 | `Include` | 1 | Test only the listed instances and their descendants. |
-| `Blacklist` | 0 | Deprecated Roblox name for `Exclude`; returns the `Exclude` item. |
-| `Whitelist` | 1 | Deprecated Roblox name for `Include`; returns the `Include` item. |
+| `Blacklist` | 0 | Deprecated name for `Exclude`; returns the `Exclude` item. |
+| `Whitelist` | 1 | Deprecated name for `Include`; returns the `Include` item. |
 
 `Blacklist` and `Whitelist` are not listed by `GetEnumItems`; `Enum.RaycastFilterType.Blacklist == Enum.RaycastFilterType.Exclude` is true. `FilterType` also still accepts the strings `"Exclude"`, `"Include"`, `"Blacklist"` and `"Whitelist"` (deprecated).
 
@@ -444,7 +444,7 @@ Extensions can add their own enums. They appear under `Enum` and work the same w
 
 ## TextureMode
 
-`Enum.TextureMode`, item type `EnumTextureMode`. Used by `Trail.TextureMode`. Same items as Roblox's `Enum.TextureMode`.
+`Enum.TextureMode`, item type `EnumTextureMode`. Used by `Trail.TextureMode`.
 
 | Item | Value |
 |---|---|
@@ -467,7 +467,7 @@ Extensions can add their own enums. They appear under `Enum` and work the same w
 
 ## MaterialPattern
 
-`Enum.MaterialPattern`, item type `EnumMaterialPattern`. Used by `Material.Pattern` and `Texture.Pattern`. Like Roblox's `MaterialVariant.MaterialPattern`.
+`Enum.MaterialPattern`, item type `EnumMaterialPattern`. Used by `Material.Pattern` and `Texture.Pattern`.
 
 | Item | Value |
 |---|---|

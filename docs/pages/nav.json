@@ -48,8 +48,20 @@
         "title": "Server threads"
       },
       {
+        "path": "shader-basics",
+        "title": "Shaders: first steps"
+      },
+      {
         "path": "shaders",
         "title": "Shaders"
+      },
+      {
+        "path": "shader-recipes",
+        "title": "Shader recipes"
+      },
+      {
+        "path": "shader-nodes",
+        "title": "Shader graph nodes"
       },
       {
         "path": "plugins",

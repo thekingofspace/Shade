@@ -221,7 +221,7 @@ impl SoundGraphEditor {
                     }
                     ui.separator();
                     match &self.status {
-                        Ok(message) => ui.colored_label(egui::Color32::from_rgb(110, 200, 120), message),
+                        Ok(message) => ui.colored_label(crate::appearance::palette(ui.ctx()).success, message),
                         Err(message) => ui.colored_label(ui.visuals().error_fg_color, message),
                     };
                     if let Some(error) = &self.preview_error {
@@ -490,9 +490,9 @@ impl SnarlViewer<EditorNode> for Viewer<'_> {
         let longest = spec(&title).map(|spec| spec.inputs.iter().map(|port| port.name.len()).chain(spec.outputs.iter().map(|port| port.name.len())).max().unwrap_or(0)).unwrap_or(0);
         ui.set_min_width(longest as f32 * NODE_CHAR_WIDTH + 70.0);
         let color = match spec(&title).map(|spec| spec.category) {
-            Some("Output") => egui::Color32::from_rgb(245, 170, 70),
-            Some("Sources" | "Drums") => egui::Color32::from_rgb(110, 205, 140),
-            Some("Modulation" | "Values" | "Math") => egui::Color32::from_rgb(110, 170, 250),
+            Some("Output") => crate::appearance::readable(ui.visuals(), egui::Color32::from_rgb(245, 170, 70)),
+            Some("Sources" | "Drums") => crate::appearance::readable(ui.visuals(), egui::Color32::from_rgb(110, 205, 140)),
+            Some("Modulation" | "Values" | "Math") => crate::appearance::readable(ui.visuals(), egui::Color32::from_rgb(110, 170, 250)),
             _ => ui.visuals().strong_text_color(),
         };
         ui.label(egui::RichText::new(title).strong().color(color));

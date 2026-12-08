@@ -632,9 +632,9 @@ It adds no methods or events.
 
 ## Trail
 
-A ribbon left behind a moving part, like Roblox's Trail. Inherits from [BaseInstance](instance.md#baseinstance). Full reference: [Trail](classes/Trail.md).
+A ribbon left behind a moving part. Inherits from [BaseInstance](instance.md#baseinstance). Full reference: [Trail](classes/Trail.md).
 
-Put it inside a [BasePart](#basepart) or a [Bone](animation.md#bone) in [Workspace](services/Workspace.md). Instead of Roblox's two Attachments, a Trail has two points, `Point0` and `Point1`, in its parent's space. While enabled it lays down a segment each time either point has moved `MinLength` studs; segments fade out after `Lifetime` seconds. `Color`, `Transparency` and `WidthScale` are read along each segment's age (0 newest, 1 oldest). It follows the part through scripts, physics and animations, and in Studio's edit mode too. It is drawn on the client only: no collisions, raycasts or clicks.
+Put it inside a [BasePart](#basepart) or a [Bone](animation.md#bone) in [Workspace](services/Workspace.md). A Trail has two points, `Point0` and `Point1`, in its parent's space. While enabled it lays down a segment each time either point has moved `MinLength` studs; segments fade out after `Lifetime` seconds. `Color`, `Transparency` and `WidthScale` are read along each segment's age (0 newest, 1 oldest). It follows the part through scripts, physics and animations, and in Studio's edit mode too. It is drawn on the client only: no collisions, raycasts or clicks.
 
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |

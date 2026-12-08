@@ -440,6 +440,107 @@ pub fn build_target_dir(engine_root: &Path) -> PathBuf {
     engine_root.join("target").join("shade-build")
 }
 
+pub const CACHE_STAMP: &str = "shade-version";
+
+static ACTIVE_BUILDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static CACHE_LOCK: Mutex<()> = Mutex::new(());
+
+pub struct BuildClaim;
+
+impl Drop for BuildClaim {
+    fn drop(&mut self) {
+        ACTIVE_BUILDS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub fn engine_version(engine_root: &Path) -> String {
+    let manifest = std::fs::read_to_string(engine_root.join("Cargo.toml")).unwrap_or_default();
+    let mut in_package = false;
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_package = line == "[workspace.package]";
+            continue;
+        }
+        if in_package
+            && let Some(value) = line.strip_prefix("version").map(str::trim_start).and_then(|rest| rest.strip_prefix('='))
+        {
+            let value = value.trim().trim_matches('"');
+            if !value.is_empty() {
+                return value.to_string();
+            }
+        }
+    }
+    String::from(env!("CARGO_PKG_VERSION"))
+}
+
+pub fn claim_build_cache(engine_root: &Path, log: &OutputSink) -> BuildClaim {
+    let _lock = CACHE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let others = ACTIVE_BUILDS.fetch_add(1, Ordering::SeqCst);
+    let claim = BuildClaim;
+    let cache = build_target_dir(engine_root);
+    let version = engine_version(engine_root);
+    match clear_stale_cache(&cache, &version, others == 0) {
+        CacheState::Current => {}
+        CacheState::Cleared { previous, bytes } => log.info(format!(
+            "Cleared the build cache left by {} ({}). The first build for Shade {version} compiles everything again.",
+            previous.map_or_else(|| String::from("an older Shade version"), |previous| format!("Shade {previous}")),
+            size_label(bytes)
+        )),
+        CacheState::Busy => {}
+        CacheState::Failed(error) => log.warn(format!("Could not clear the old build cache in {}: {error}", cache.display())),
+    }
+    claim
+}
+
+#[derive(Debug, PartialEq)]
+pub enum CacheState {
+    Current,
+    Cleared { previous: Option<String>, bytes: u64 },
+    Busy,
+    Failed(String),
+}
+
+pub fn clear_stale_cache(cache: &Path, version: &str, idle: bool) -> CacheState {
+    let stamp = cache.join(CACHE_STAMP);
+    let previous = std::fs::read_to_string(&stamp).ok().map(|text| text.trim().to_string()).filter(|text| !text.is_empty());
+    if previous.as_deref() == Some(version) {
+        return CacheState::Current;
+    }
+    let holds_files = std::fs::read_dir(cache).map(|mut entries| entries.any(|entry| entry.is_ok_and(|entry| entry.file_name() != CACHE_STAMP))).unwrap_or(false);
+    let mut state = CacheState::Current;
+    if holds_files {
+        if !idle {
+            return CacheState::Busy;
+        }
+        let bytes = tree_size(cache);
+        if let Err(error) = std::fs::remove_dir_all(cache) {
+            return CacheState::Failed(error.to_string());
+        }
+        state = CacheState::Cleared { previous, bytes };
+    }
+    if let Err(error) = std::fs::create_dir_all(cache).and_then(|()| std::fs::write(&stamp, format!("{version}\n"))) {
+        return CacheState::Failed(error.to_string());
+    }
+    state
+}
+
+fn tree_size(path: &Path) -> u64 {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !metadata.is_dir() {
+        return metadata.len();
+    }
+    std::fs::read_dir(path).into_iter().flatten().flatten().map(|entry| tree_size(&entry.path())).sum()
+}
+
+pub fn size_label(bytes: u64) -> String {
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    if bytes as f64 >= GB { format!("{:.1} GB", bytes as f64 / GB) } else { format!("{:.0} MB", bytes as f64 / MB) }
+}
+
 pub fn cargo_command(build: &Path, engine_root: &Path, platform: Platform, release: bool, library: bool) -> Command {
     let mut command = cargo_base();
     command
@@ -525,6 +626,7 @@ fn summary(text: &str) -> String {
 #[allow(clippy::too_many_arguments)]
 fn run_cargo(project: &Project, build: &Path, engine_root: &Path, platform: Platform, release: bool, library: bool, log: &OutputSink, job: &Arc<CompileJob>) -> Result<PathBuf, String> {
     job.check()?;
+    let _claim = claim_build_cache(engine_root, log);
     let extension_dirs: Vec<PathBuf> = extension_packages(project)?.into_iter().map(|(_, directory)| directory).collect();
     let mut watched: Vec<String> = extension_packages(project)?.into_iter().map(|(name, _)| name.replace('-', "_")).collect();
     watched.extend(["shade_game_build", "shade_game_library", "shade_server_library"].map(String::from));
@@ -1262,5 +1364,44 @@ mod tests {
         let running = CompileJob::new(String::from("Game"), PathBuf::from("Builds"));
         assert!(running.cancel());
         assert_eq!(running.check(), Err(String::from(CANCELLED)));
+    }
+
+    #[test]
+    fn build_cache_is_cleared_when_the_shade_version_changes() {
+        let root = std::env::temp_dir().join(format!("shade-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = root.join("target").join("shade-build");
+        assert_eq!(clear_stale_cache(&cache, "0.2.4", true), CacheState::Current);
+        assert_eq!(std::fs::read_to_string(cache.join(CACHE_STAMP)).unwrap().trim(), "0.2.4");
+        std::fs::create_dir_all(cache.join("debug").join("deps")).unwrap();
+        std::fs::write(cache.join("debug").join("deps").join("libbevy.rlib"), vec![0u8; 4096]).unwrap();
+        assert_eq!(clear_stale_cache(&cache, "0.2.4", true), CacheState::Current);
+        assert!(cache.join("debug").join("deps").join("libbevy.rlib").is_file());
+        assert_eq!(clear_stale_cache(&cache, "0.2.5", false), CacheState::Busy);
+        assert!(cache.join("debug").join("deps").join("libbevy.rlib").is_file());
+        assert_eq!(std::fs::read_to_string(cache.join(CACHE_STAMP)).unwrap().trim(), "0.2.4");
+        match clear_stale_cache(&cache, "0.2.5", true) {
+            CacheState::Cleared { previous, bytes } => {
+                assert_eq!(previous.as_deref(), Some("0.2.4"));
+                assert!(bytes >= 4096);
+            }
+            other => panic!("expected a cleared cache, got {other:?}"),
+        }
+        assert!(!cache.join("debug").exists());
+        assert_eq!(std::fs::read_to_string(cache.join(CACHE_STAMP)).unwrap().trim(), "0.2.5");
+        std::fs::remove_file(cache.join(CACHE_STAMP)).unwrap();
+        std::fs::create_dir_all(cache.join("release")).unwrap();
+        match clear_stale_cache(&cache, "0.2.5", true) {
+            CacheState::Cleared { previous, .. } => assert_eq!(previous, None),
+            other => panic!("expected a cleared cache, got {other:?}"),
+        }
+        assert!(!cache.join("release").exists());
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = []\n\n[workspace.package]\nedition = \"2024\"\nversion = \"9.8.7\"\n\n[package]\nversion = \"1.0.0\"\n").unwrap();
+        assert_eq!(engine_version(&root), "9.8.7");
+        std::fs::write(root.join("Cargo.toml"), "[package]\nversion = \"1.0.0\"\n").unwrap();
+        assert_eq!(engine_version(&root), env!("CARGO_PKG_VERSION"));
+        assert_eq!(size_label(3 * 1024 * 1024 * 1024 / 2), "1.5 GB");
+        assert_eq!(size_label(200 * 1024 * 1024), "200 MB");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

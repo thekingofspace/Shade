@@ -5,6 +5,7 @@ use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use parking_lot::{Mutex, RwLock};
 use uuid::Uuid;
 
+use crate::gui::text::{NOTO_SANS_BOLD as BOLD, NOTO_SANS_REGULAR as REGULAR};
 use crate::instance::{Instance, WeakInstance};
 
 pub const PREFIX: &str = "editable://";
@@ -27,9 +28,6 @@ pub struct Pixels {
     pub revision: u64,
     pub pixelated: bool,
 }
-
-static REGULAR: &[u8] = include_bytes!("../../assets/fonts/NotoSans-Regular.ttf");
-static BOLD: &[u8] = include_bytes!("../../assets/fonts/NotoSans-Bold.ttf");
 
 impl Pixels {
     pub fn new(width: u32, height: u32) -> Self {

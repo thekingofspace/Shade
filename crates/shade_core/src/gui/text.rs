@@ -1,5 +1,8 @@
 use crate::datatypes::Color3;
 
+pub static NOTO_SANS_REGULAR: &[u8] = include_bytes!("../../assets/fonts/NotoSans-Regular.ttf");
+pub static NOTO_SANS_BOLD: &[u8] = include_bytes!("../../assets/fonts/NotoSans-Bold.ttf");
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextRun {
     pub text: String,

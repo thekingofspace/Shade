@@ -2,32 +2,32 @@ use bevy_egui::egui;
 use shade_core::environment::EnvironmentScope;
 
 use super::Action;
+use crate::appearance::{Appearance, AppearanceSettings, FontChoice, FontSlot, MAX_FONT_SIZE, MIN_FONT_SIZE, ThemeColors, ThemePreset};
 use crate::settings::StudioSettings;
 use crate::state::{SettingsTab, StudioState};
 
-pub fn apply_appearance(ctx: &egui::Context, settings: &StudioSettings) {
+pub fn apply_appearance(ctx: &egui::Context, settings: &StudioSettings, appearance: &mut Appearance, output: &shade_core::output::OutputSink) {
     let scale = settings.ui_scale.clamp(0.5, 2.5);
     if (ctx.zoom_factor() - scale).abs() > f32::EPSILON {
         ctx.set_zoom_factor(scale);
     }
-    let theme = if settings.dark_mode { egui::Theme::Dark } else { egui::Theme::Light };
-    if ctx.theme() != theme {
-        ctx.set_theme(theme);
-    }
+    appearance.apply(ctx, &settings.appearance, output);
     if ctx.global_style().interaction.selectable_labels {
         ctx.all_styles_mut(|style| style.interaction.selectable_labels = false);
     }
 }
 
-pub fn settings_window(ctx: &egui::Context, state: &mut StudioState, settings: &mut StudioSettings, actions: &mut Vec<Action>) {
+pub fn settings_window(ctx: &egui::Context, state: &mut StudioState, settings: &mut StudioSettings, appearance: &mut Appearance, actions: &mut Vec<Action>) {
     if !state.settings.open {
         return;
     }
+    appearance.poll_pick(&mut settings.appearance);
     let mut open = true;
     egui::Window::new("Settings").open(&mut open).default_width(520.0).collapsible(false).show(ctx, |ui| {
         ui.horizontal(|ui| {
             for (tab, label) in [
                 (SettingsTab::Studio, "Studio"),
+                (SettingsTab::Appearance, "Appearance"),
                 (SettingsTab::Project, "Project"),
                 (SettingsTab::Compile, "Compile"),
                 (SettingsTab::Environment, "Environment"),
@@ -39,6 +39,7 @@ pub fn settings_window(ctx: &egui::Context, state: &mut StudioState, settings: &
         ui.separator();
         match state.settings.tab {
             SettingsTab::Studio => studio_tab(ui, settings),
+            SettingsTab::Appearance => appearance_tab(ui, settings, appearance),
             SettingsTab::Project => project_tab(ui, state, actions),
             SettingsTab::Compile => compile_tab(ui, state, settings, actions),
             SettingsTab::Environment => environment_tab(ui, state, actions),
@@ -76,7 +77,7 @@ pub fn support_window(ctx: &egui::Context, state: &mut StudioState, actions: &mu
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let accent = ui.visuals().selection.bg_fill;
-                if ui.add(egui::Button::new(egui::RichText::new("Support Shade on Patreon").color(egui::Color32::WHITE)).fill(accent)).on_hover_text(SUPPORT_URL).clicked() {
+                if ui.add(egui::Button::new(egui::RichText::new("Support Shade on Patreon").color(crate::appearance::palette(ui.ctx()).on_accent)).fill(accent)).on_hover_text(SUPPORT_URL).clicked() {
                     actions.push(Action::OpenUrl(SUPPORT_URL));
                     chosen = true;
                 }
@@ -121,18 +122,12 @@ fn plugins_tab(ui: &mut egui::Ui, state: &mut StudioState, actions: &mut Vec<Act
         });
     }
     for failure in &state.plugins.failures {
-        ui.colored_label(egui::Color32::from_rgb(230, 120, 100), failure);
+        ui.colored_label(crate::appearance::palette(ui.ctx()).error, failure);
     }
 }
 
 fn studio_tab(ui: &mut egui::Ui, settings: &mut StudioSettings) {
     egui::Grid::new("studio_settings").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
-        ui.label("Interface scale");
-        ui.add(egui::Slider::new(&mut settings.ui_scale, 0.75..=2.0).step_by(0.05));
-        ui.end_row();
-        ui.label("Dark theme");
-        ui.checkbox(&mut settings.dark_mode, "");
-        ui.end_row();
         ui.label("Engine source");
         ui.vertical(|ui| {
             let default_root = settings.engine_root().display().to_string();
@@ -174,6 +169,236 @@ fn studio_tab(ui: &mut egui::Ui, settings: &mut StudioSettings) {
     if ui.button("Reset panel layout").clicked() {
         settings.layout = crate::settings::PanelLayout::default();
     }
+}
+
+const CARD_SIZE: egui::Vec2 = egui::vec2(88.0, 54.0);
+const CARD_LABEL_HEIGHT: f32 = 20.0;
+const PREVIEW_TEXT: &str = "The quick brown fox jumps over the lazy dog. 0123456789";
+const PREVIEW_CODE: &str = "local part = workspace.Part -- O0 l1I {}";
+
+fn appearance_tab(ui: &mut egui::Ui, settings: &mut StudioSettings, appearance: &mut Appearance) {
+    ui.strong("Theme");
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for preset in ThemePreset::ALL {
+            let colors = match preset {
+                ThemePreset::Custom => settings.appearance.custom.unwrap_or_else(|| settings.appearance.colors()),
+                preset => ThemeColors::of(preset),
+            };
+            if theme_card(ui, preset, &colors, settings.appearance.theme == preset).clicked() {
+                settings.appearance.choose(preset);
+            }
+        }
+    });
+    if settings.appearance.theme == ThemePreset::Custom {
+        ui.add_space(6.0);
+        custom_colors(ui, &mut settings.appearance);
+    }
+    ui.add_space(4.0);
+    ui.separator();
+    egui::Grid::new("appearance_settings").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+        ui.label("Interface scale");
+        ui.add(egui::Slider::new(&mut settings.ui_scale, 0.75..=2.0).step_by(0.05));
+        ui.end_row();
+        for (slot, label) in [(FontSlot::Interface, "Interface font"), (FontSlot::Code, "Code font")] {
+            ui.label(label);
+            font_row(ui, slot, &mut settings.appearance, appearance);
+            ui.end_row();
+        }
+        ui.label("Preview");
+        font_preview(ui, appearance);
+        ui.end_row();
+    });
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        let defaults = AppearanceSettings::default();
+        let colors_changed = settings.appearance.theme != defaults.theme || settings.appearance.custom.is_some();
+        if ui.add_enabled(colors_changed, egui::Button::new("Reset colours")).on_hover_text("Back to the Dark theme, forgetting the custom colours").clicked() {
+            settings.appearance.reset_colors();
+        }
+        let fonts_changed = settings.appearance.interface_font != defaults.interface_font || settings.appearance.code_font != defaults.code_font;
+        if ui.add_enabled(fonts_changed, egui::Button::new("Reset fonts")).on_hover_text("Back to the default fonts at 100%").clicked() {
+            settings.appearance.reset_fonts();
+        }
+    });
+}
+
+fn theme_card(ui: &mut egui::Ui, preset: ThemePreset, colors: &ThemeColors, selected: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(CARD_SIZE.x, CARD_SIZE.y + CARD_LABEL_HEIGHT), egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let preview = egui::Rect::from_min_size(rect.min, CARD_SIZE);
+    let painter = ui.painter_at(rect.expand(3.0));
+    let radius = egui::CornerRadius::same(6);
+    painter.rect_filled(preview, radius, colors.background.color());
+    let inner = preview.shrink(7.0);
+    let bar = egui::Rect::from_min_size(inner.min, egui::vec2(inner.width(), 9.0));
+    painter.rect_filled(bar, 2.0, colors.widget.color());
+    painter.rect_filled(egui::Rect::from_min_size(bar.min + egui::vec2(3.0, 3.0), egui::vec2(18.0, 3.0)), 1.0, colors.text.color());
+    painter.rect_filled(egui::Rect::from_min_size(bar.min + egui::vec2(25.0, 3.0), egui::vec2(14.0, 3.0)), 1.0, colors.weak_text.color());
+    let line = |y: f32, width: f32, color: egui::Color32| painter.rect_filled(egui::Rect::from_min_size(egui::pos2(inner.left(), inner.top() + y), egui::vec2(width, 3.0)), 1.0, color);
+    line(15.0, inner.width() * 0.62, colors.text.color());
+    line(22.0, inner.width() * 0.44, colors.weak_text.color());
+    let field = egui::Rect::from_min_max(egui::pos2(inner.left(), inner.bottom() - 10.0), egui::pos2(inner.right() - 26.0, inner.bottom()));
+    painter.rect_filled(field, 2.0, colors.text_field.color());
+    painter.rect_filled(egui::Rect::from_min_max(egui::pos2(field.right() + 4.0, field.top()), egui::pos2(inner.right(), field.bottom())), 2.0, colors.accent.color());
+    painter.rect_filled(egui::Rect::from_min_size(egui::pos2(inner.right() - 22.0, inner.top() + 15.0), egui::vec2(22.0, 3.0)), 1.0, colors.hyperlink.color());
+    let visuals = ui.visuals();
+    let stroke = if selected {
+        egui::Stroke::new(2.0, visuals.selection.stroke.color)
+    } else if response.hovered() {
+        visuals.widgets.hovered.bg_stroke
+    } else {
+        egui::Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color)
+    };
+    painter.rect_stroke(preview, radius, stroke, egui::StrokeKind::Outside);
+    let text_color = if selected { visuals.strong_text_color() } else { visuals.text_color() };
+    painter.text(egui::pos2(preview.center().x, preview.bottom() + CARD_LABEL_HEIGHT * 0.55), egui::Align2::CENTER_CENTER, preset.label(), egui::FontId::proportional(12.5), text_color);
+    response
+}
+
+fn custom_colors(ui: &mut egui::Ui, appearance: &mut AppearanceSettings) {
+    let mut colors = appearance.colors();
+    ui.vertical(|ui| {
+        egui::Grid::new("custom_colors").num_columns(4).spacing([10.0, 6.0]).show(ui, |ui| {
+            for (index, (label, rgb)) in colors.fields_mut().into_iter().enumerate() {
+                let hex = rgb.hex();
+                ui.color_edit_button_srgb(&mut rgb.0).on_hover_text(hex);
+                ui.label(label);
+                if index % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.weak("Start from");
+            for preset in ThemePreset::BUILT_IN {
+                if ui.small_button(preset.label()).clicked() {
+                    colors = ThemeColors::of(preset);
+                }
+            }
+        });
+    });
+    if colors != appearance.colors() {
+        appearance.custom = Some(colors);
+    }
+}
+
+fn font_row(ui: &mut egui::Ui, slot: FontSlot, settings: &mut AppearanceSettings, appearance: &mut Appearance) {
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            font_picker(ui, slot, settings, appearance);
+            if ui.add_enabled(!appearance.is_picking(), egui::Button::new("File…")).on_hover_text("Use a .ttf or .otf file").clicked() {
+                let start = match &settings.font(slot).font {
+                    FontChoice::File(path) => path.parent().map(std::path::Path::to_path_buf),
+                    _ => None,
+                };
+                appearance.pick_font_file(slot, start);
+            }
+            let setting = settings.font_mut(slot);
+            ui.add(
+                egui::Slider::new(&mut setting.size, MIN_FONT_SIZE..=MAX_FONT_SIZE)
+                    .step_by(0.05)
+                    .text("size")
+                    .custom_formatter(|value, _| format!("{:.0}%", value * 100.0))
+                    .custom_parser(|text| text.trim().trim_end_matches('%').trim().parse::<f64>().ok().map(|value| value / 100.0)),
+            )
+            .on_hover_text("Text size for this font. Interface scale zooms everything.");
+        });
+        let choice = &settings.font(slot).font;
+        if let Some(error) = appearance.font_error(choice) {
+            ui.colored_label(crate::appearance::palette(ui.ctx()).error, format!("Couldn't load {}: {error}. Using the default font.", choice.label(slot)));
+        }
+    });
+}
+
+fn font_picker(ui: &mut egui::Ui, slot: FontSlot, settings: &mut AppearanceSettings, appearance: &mut Appearance) {
+    let current = settings.font(slot).font.clone();
+    let fonts = appearance.system_fonts();
+    let mut chosen = None;
+    egui::ComboBox::from_id_salt(("font_picker", slot.index()))
+        .selected_text(current.label(slot))
+        .width(190.0)
+        .height(440.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            ui.set_min_width(260.0);
+            ui.add(egui::TextEdit::singleline(&mut appearance.search[slot.index()]).hint_text("Search installed fonts").desired_width(f32::INFINITY));
+            for choice in [FontChoice::Default, FontChoice::NotoSans] {
+                if ui.selectable_label(current == choice, choice.label(slot)).clicked() {
+                    chosen = Some(choice);
+                }
+            }
+            if matches!(current, FontChoice::File(_)) {
+                let _ = ui.selectable_label(true, current.label(slot));
+            }
+            ui.separator();
+            match &fonts {
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.weak("Looking for installed fonts…");
+                    });
+                }
+                Some(fonts) => {
+                    let needle = appearance.search[slot.index()].trim().to_lowercase();
+                    let monospace_only = slot == FontSlot::Code && !appearance.show_all_code_fonts;
+                    let matches: Vec<&crate::appearance::SystemFamily> = fonts
+                        .families
+                        .iter()
+                        .filter(|family| (!monospace_only || family.monospace) && (needle.is_empty() || family.name.to_lowercase().contains(&needle)))
+                        .collect();
+                    if matches.is_empty() {
+                        ui.weak(if fonts.families.is_empty() { "No installed fonts were found." } else { "No installed fonts match." });
+                    } else {
+                        let row = ui.spacing().interact_size.y;
+                        egui::ScrollArea::vertical().id_salt(("font_list", slot.index())).max_height(280.0).auto_shrink([false, true]).show_rows(ui, row, matches.len(), |ui, range| {
+                            ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                                for family in &matches[range] {
+                                    let selected = matches!(&current, FontChoice::System(name) if name == &family.name);
+                                    if ui.selectable_label(selected, family.name.as_str()).clicked() {
+                                        chosen = Some(FontChoice::System(family.name.clone()));
+                                    }
+                                }
+                            });
+                        });
+                    }
+                }
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                if slot == FontSlot::Code {
+                    ui.checkbox(&mut appearance.show_all_code_fonts, "Show proportional fonts");
+                }
+                if ui.small_button("Refresh").on_hover_text("Look for newly installed fonts").clicked() {
+                    appearance.scan_system_fonts(true);
+                }
+            });
+            if chosen.is_some() {
+                ui.close();
+            }
+        });
+    if let Some(choice) = chosen {
+        settings.font_mut(slot).font = choice;
+    }
+}
+
+fn font_preview(ui: &mut egui::Ui, appearance: &Appearance) {
+    ui.vertical(|ui| {
+        egui::Frame::new().fill(ui.visuals().extreme_bg_color).corner_radius(4.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+            ui.label(PREVIEW_TEXT);
+            ui.label(egui::RichText::new(PREVIEW_CODE).monospace());
+        });
+        if appearance.is_loading_fonts() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.weak("Loading font…");
+            });
+        }
+    });
 }
 
 fn project_tab(ui: &mut egui::Ui, state: &mut StudioState, actions: &mut Vec<Action>) {
@@ -322,6 +547,6 @@ fn environment_tab(ui: &mut egui::Ui, state: &mut StudioState, actions: &mut Vec
         }
     });
     if let Some(error) = &draft.error {
-        ui.colored_label(egui::Color32::LIGHT_RED, error);
+        ui.colored_label(crate::appearance::palette(ui.ctx()).error, error);
     }
 }

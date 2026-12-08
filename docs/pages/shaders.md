@@ -1,6 +1,8 @@
 # Shaders
 
-Shaders change how surfaces and volumes look. Shade has two kinds of shader file.
+Shaders change how surfaces and volumes look. This page is the reference. New to shaders? Start with [Shaders: first steps](shader-basics.md), which builds a first effect as a graph and as code and explains WGSL for Luau programmers. [Shader recipes](shader-recipes.md) has effects to copy, and [Shader graph nodes](shader-nodes.md) lists every graph node.
+
+Shade has two kinds of shader file.
 
 | File | What it is | How you edit it |
 | --- | --- | --- |
@@ -19,7 +21,7 @@ These instances use a shader through their `Shader` property:
 | [ShaderEffect](api/classes/ShaderEffect.md) | The pixels of a [PostProcessingVolume](post-volumes.md)'s parts, after tone mapping. Post shaders only. See [Post shaders](#post-shaders). |
 | [PostProcessing](api/lighting.md#postprocessing) | Stored, but not drawn yet. |
 
-Shaders compile on a background thread. When you save the file, everything that uses it updates.
+Shaders compile on a background thread. When you save the file, everything that uses it updates within a second. Problems Shade finds itself (a missing `fn surface`, an undeclared texture, a graph with a loop) go to the Output panel as `Shader graph error: ...` warnings; mistakes in the WGSL code are reported by the graphics library in the terminal Studio runs in. See [Troubleshooting](shader-basics.md#troubleshooting).
 
 ## Code shaders
 
@@ -40,12 +42,12 @@ fn surface(input: ShadeInput) -> ShadeOutput {
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `uv` | `vec2<f32>` | Texture coordinate. |
-| `position` | `vec3<f32>` | World position of the pixel. |
+| `uv` | `vec2<f32>` | Texture coordinate. On blocks each face runs from 0 to 1; when the Material has texture maps and `Mapping` is `Tiled`, it is a box projection with one unit per 4 studs. In GUI shaders it runs from 0 to 1 across the rectangle. |
+| `position` | `vec3<f32>` | World position of the pixel, in studs. In GUI shaders, the position in pixels inside the rectangle. |
 | `normal` | `vec3<f32>` | World normal. |
 | `view` | `vec3<f32>` | Direction from the pixel to the camera. |
-| `time` | `f32` | Seconds since start. |
-| `color` | `vec3<f32>` | The part's color. |
+| `time` | `f32` | Seconds since start. It goes back to 0 every hour. |
+| `color` | `vec3<f32>` | The part's color, in linear light. On a Shadable, the Shadable's `Color`. |
 | `alpha` | `f32` | 1 minus the part's transparency. |
 | `roughness`, `metalness` | `f32` | From the Material. |
 | `emissive` | `vec3<f32>` | From the Material. |
@@ -55,11 +57,11 @@ fn surface(input: ShadeInput) -> ShadeOutput {
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `color` | `vec3<f32>` | Base color. |
-| `alpha` | `f32` | Opacity. Add `@transparent` on its own line so values under 1 blend. |
+| `alpha` | `f32` | Opacity. In a code shader for a Material, add `@transparent` on its own line so values under 1 blend; without it an opaque part stays solid. Graphs blend when their Alpha input is wired or set below 1, and Shadables always blend. |
 | `roughness`, `metallic` | `f32` | Surface response. |
 | `emissive` | `vec3<f32>` | Glow added on top. |
 | `occlusion` | `f32` | Ambient occlusion, 1 is none. |
-| `lit` | `bool` | `false` skips lighting and shows `color` as is. |
+| `lit` | `bool` | `false` skips lighting and shows `color` as is. `emissive` is ignored then. |
 | `normal` | `vec3<f32>` | World normal used for lighting. Starts as `input.normal`. Change it for waves, bumps or ripples without changing the mesh. |
 
 ### Helpers
@@ -68,13 +70,14 @@ Every shader can call these:
 
 | Function | Returns |
 | --- | --- |
-| `shade_noise(p: vec2<f32>)` | Smooth noise from 0 to 1. |
-| `shade_fbm(p: vec2<f32>, octaves: i32)` | Layered noise. |
+| `shade_noise(p: vec2<f32>)` | Smooth noise from 0 to 1, one feature per unit. |
+| `shade_fbm(p: vec2<f32>, octaves: i32)` | Layered noise: `octaves` layers, each twice as fine and half as strong. From 0 to just under 1. Pass a whole number such as `4`. |
 | `shade_noise3(p: vec3<f32>)` | 3D noise. |
 | `shade_fbm3(p: vec3<f32>, octaves: i32)` | Layered 3D noise. |
-| `shade_voronoi(p: vec2<f32>)` | Cell noise. |
-| `shade_hash2`, `shade_hash3` | A random number from a position. |
-| `shade_flipbook(uv, columns, rows, frame)` | The UV of one frame in a sprite sheet. |
+| `shade_voronoi(p: vec2<f32>)` | Cell noise as a `vec3<f32>`: `x` is a random value per cell, `y` the distance to the cell's center, `z` the distance to its edge. |
+| `shade_hash2(p: vec2<f32>)`, `shade_hash3(p: vec3<f32>)` | A random number from 0 to 1 for a position. The same position always gives the same number. |
+| `shade_hash22(p: vec2<f32>)` | Two random numbers for a position, as a `vec2<f32>`. |
+| `shade_flipbook(uv: vec2<f32>, columns: f32, rows: f32, frame: f32)` | The UV of one frame in a sprite sheet. |
 | `shade_water_disturbance(position: vec3<f32>, time: f32)` | Foam on voxel water at a world position, from 0 to 1: wakes, splashes and [AddFoam](api/services/VoxelService.md#addfoam). Use it to put the same wakes on a water shader. Always 0 in GUI shaders. |
 
 ```wgsl
@@ -119,7 +122,9 @@ Each parameter has a type: `Number`, `Bool`, `Vector2`, `Vector3` or `Color3`. S
 @parameter("Offset", Vector2) 0, 0
 ```
 
-Without a type, Shade guesses from the number of default values: 1 is `Number`, 2 is `Vector2`, 3 is `Vector3`. A name containing "Color", "Colour" or "Tint" makes it `Color3`. A parameter used with `parameter("Name")` but never declared is a `Number` with a default of 0.
+Without a type, Shade guesses from the number of default values: 1 is `Number`, 2 is `Vector2`, 3 is `Vector3`. A name containing "Color", "Colour" or "Tint" makes it `Color3`. A parameter used with `parameter("Name")` but never declared has a default of 0 and is a `Number`, or a `Color3` if its name says so.
+
+Color parameters are used as they are, in linear light, the same as the Properties panel's color picker shows them. A part's `Color` is converted to linear light first, so `SetParameter("Tint", Color3.new(1, 0.4, 0))` looks paler than a part with that `Color`. Use `pow(parameter("Tint").rgb, vec3<f32>(2.2))` in the shader to match.
 
 In a graph, the Parameter node has a **Type** field. **Auto** guesses the same way from its default.
 

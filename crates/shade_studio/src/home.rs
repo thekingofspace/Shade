@@ -358,9 +358,11 @@ pub fn home_ui(
     mut commands: Commands,
     mut updates: ResMut<crate::updates::Updates>,
     time: Res<Time>,
+    mut appearance: ResMut<crate::appearance::Appearance>,
+    output: Res<shade_core::output::OutputSink>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?.clone();
-    crate::ui::apply_appearance(&ctx, &settings);
+    crate::ui::apply_appearance(&ctx, &settings, &mut appearance, &output);
     updates.tick(&mut settings, time.delta_secs());
     for event in home.events_rx.try_iter().collect::<Vec<_>>() {
         match event {

@@ -10,6 +10,7 @@ use shade_core::output::{OutputEntry, OutputLevel, OutputLocation, OutputPart, O
 
 use super::StudioContext;
 use crate::command_bar::{self, CommandTarget};
+use crate::appearance::Palette;
 use crate::settings::OutputSettings;
 
 const COMMAND_MAX_ROWS: usize = 6;
@@ -23,17 +24,6 @@ const SEARCH_WIDTH: f32 = 150.0;
 const TREE_INDENT: f32 = 18.0;
 const SOURCE_WIDTH: usize = 7;
 const STUDIO_SOURCE: &str = "Studio";
-pub const SAVE_COLOR: &str = "#7bd88f";
-const WARNING_COLOR: Color32 = Color32::from_rgb(240, 190, 70);
-const ERROR_COLOR: Color32 = Color32::from_rgb(240, 90, 90);
-const SOURCE_COLORS: [Color32; 6] = [
-    Color32::from_rgb(214, 160, 220),
-    Color32::from_rgb(200, 200, 120),
-    Color32::from_rgb(230, 140, 160),
-    Color32::from_rgb(150, 200, 200),
-    Color32::from_rgb(220, 180, 140),
-    Color32::from_rgb(170, 210, 150),
-];
 
 pub fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
@@ -58,25 +48,25 @@ fn source_name(entry: &OutputEntry) -> &str {
     entry.source.as_deref().unwrap_or(STUDIO_SOURCE)
 }
 
-fn source_color(ui: &egui::Ui, source: &str) -> Color32 {
+fn source_color(ui: &egui::Ui, palette: &Palette, source: &str) -> Color32 {
     match source {
         STUDIO_SOURCE | "Compile" | "Studio Build" => ui.visuals().weak_text_color(),
-        "Client" => Color32::from_rgb(110, 205, 160),
-        "Server" => Color32::from_rgb(235, 150, 90),
-        "Command" => Color32::from_rgb(185, 160, 235),
-        other if other.starts_with("Server:") => Color32::from_rgb(240, 180, 120),
+        "Client" => palette.client,
+        "Server" => palette.server,
+        "Command" => palette.command,
+        other if other.starts_with("Server:") => palette.thread,
         other => {
             let hash = other.bytes().fold(0usize, |hash, byte| hash.wrapping_mul(31).wrapping_add(byte as usize));
-            SOURCE_COLORS[hash % SOURCE_COLORS.len()]
+            palette.sources[hash % palette.sources.len()]
         }
     }
 }
 
-fn level_color(ui: &egui::Ui, level: OutputLevel) -> Color32 {
+fn level_color(ui: &egui::Ui, palette: &Palette, level: OutputLevel) -> Color32 {
     match level {
         OutputLevel::Info => ui.visuals().text_color(),
-        OutputLevel::Warning => WARNING_COLOR,
-        OutputLevel::Error => ERROR_COLOR,
+        OutputLevel::Warning => palette.warning,
+        OutputLevel::Error => palette.error,
     }
 }
 
@@ -148,14 +138,15 @@ fn header(ui: &mut egui::Ui, context: &mut StudioContext) {
         let filter = &mut context.state.output_filter;
         ui.checkbox(&mut filter.info, "Info");
         let warning_label = egui::RichText::new(format!("Warnings {warnings}"));
-        ui.checkbox(&mut filter.warnings, if warnings > 0 { warning_label.color(WARNING_COLOR) } else { warning_label });
+        let palette = crate::appearance::palette(ui.ctx());
+        ui.checkbox(&mut filter.warnings, if warnings > 0 { warning_label.color(palette.warning) } else { warning_label });
         let error_label = egui::RichText::new(format!("Errors {errors}"));
-        ui.checkbox(&mut filter.errors, if errors > 0 { error_label.color(ERROR_COLOR) } else { error_label });
+        ui.checkbox(&mut filter.errors, if errors > 0 { error_label.color(palette.error) } else { error_label });
         if !sources.is_empty() {
             ui.separator();
             for source in &sources {
                 let shown = !filter.hidden_sources.contains(source);
-                let color = if shown { source_color(ui, source) } else { ui.visuals().weak_text_color() };
+                let color = if shown { source_color(ui, &palette, source) } else { ui.visuals().weak_text_color() };
                 let mut text = egui::RichText::new(source.as_str()).color(color);
                 if !shown {
                     text = text.strikethrough();
@@ -313,6 +304,7 @@ struct LogStyle {
     weak: Color32,
     strong: Color32,
     text: Color32,
+    palette: Palette,
 }
 
 struct LogOutcome {
@@ -353,11 +345,11 @@ fn append_message(job: &mut LayoutJob, style: &LogStyle, text: &str, rich: bool,
 
 fn value_color(style: &LogStyle, text: &str) -> Color32 {
     if text.starts_with('"') {
-        Color32::from_rgb(210, 165, 120)
+        style.palette.string
     } else if text.parse::<f64>().is_ok() || matches!(text, "inf" | "-inf" | "nan" | "-nan") {
-        Color32::from_rgb(170, 210, 150)
+        style.palette.number
     } else if matches!(text, "true" | "false" | "nil") {
-        Color32::from_rgb(200, 150, 225)
+        style.palette.keyword
     } else {
         style.text
     }
@@ -461,7 +453,7 @@ fn draw_group(ui: &mut egui::Ui, style: &LogStyle, entries: &[OutputEntry], star
     let entry = &entries[start + count - 1];
     let color = match entry.level {
         OutputLevel::Info => style.text,
-        level => level_color(ui, level),
+        level => level_color(ui, &style.palette, level),
     };
     let mut prefix = LayoutJob::default();
     let mut prefix_chars = 0;
@@ -473,7 +465,7 @@ fn draw_group(ui: &mut egui::Ui, style: &LogStyle, entries: &[OutputEntry], star
     if settings.sources {
         let name = source_name(entry);
         prefix_chars += name.chars().count().max(SOURCE_WIDTH) + 2;
-        prefix.append(&format!("{name:<SOURCE_WIDTH$}"), 0.0, format(style, source_color(ui, name)));
+        prefix.append(&format!("{name:<SOURCE_WIDTH$}"), 0.0, format(style, source_color(ui, &style.palette, name)));
         prefix.append("  ", 0.0, format(style, style.weak));
     }
     let mut responses: Vec<egui::Response> = Vec::new();
@@ -584,6 +576,7 @@ fn output_log(ui: &mut egui::Ui, context: &mut StudioContext, grew: bool) {
         weak: ui.visuals().weak_text_color(),
         strong: ui.visuals().strong_text_color(),
         text: ui.visuals().text_color(),
+        palette: crate::appearance::palette(ui.ctx()),
     };
     let state = &*context.state;
     let entries = &state.output_cache.1;

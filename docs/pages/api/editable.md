@@ -1,6 +1,6 @@
 # Editable meshes and images
 
-[EditableMesh](#editablemesh) and [EditableImage](#editableimage) let scripts build and change geometry and pixels while the game runs. Unlike Roblox, they are ordinary instances: an EditableMesh is a part you put in Workspace, and an EditableImage is a GUI image you put in a ScreenGui. There is no separate "create, then wrap in a MeshPart" step.
+[EditableMesh](#editablemesh) and [EditableImage](#editableimage) let scripts build and change geometry and pixels while the game runs. They are ordinary instances: an EditableMesh is a part you put in Workspace, and an EditableImage is a GUI image you put in a ScreenGui. There is no separate "create, then wrap in a MeshPart" step.
 
 Their contents are not saved with the scene.
 

@@ -293,7 +293,7 @@ See [Enums](enums.md) for how items work and the list of every enum.
 
 `Random.new(seed: number?): Random`
 
-Makes a seeded random number generator, like Roblox's `Random`. Generators made with the same seed return the same numbers; without a seed each run is different. Besides Roblox's `NextInteger`, `NextNumber`, `NextUnitVector`, `Shuffle` and `Clone`, it has `NextBool`, `NextChoice`, `NextWeighted`, `NextGaussian`, `NextPointInCircle`, `NextPointInSphere`, `NextUUID` and seeded `Noise`/`FractalNoise`. See [Random](datatypes.md#random) for every method.
+Makes a seeded random number generator. Generators made with the same seed return the same numbers; without a seed each run is different. Besides the usual `NextInteger`, `NextNumber`, `NextUnitVector`, `Shuffle` and `Clone`, it has `NextBool`, `NextChoice`, `NextWeighted`, `NextGaussian`, `NextPointInCircle`, `NextPointInSphere`, `NextUUID` and seeded `Noise`/`FractalNoise`. See [Random](datatypes.md#random) for every method.
 
 ```lua
 local rng = Random.new(42)
@@ -509,7 +509,7 @@ Luau frees an instance only when its garbage collector finds that nothing refers
 
 Each event costs a few nanoseconds. When the instances these events left out of the tree add up, every script runtime spends a little time each frame (see `SetGCBudget`) on Luau's incremental collector until it has done two full cycles; big batches (2,000 instances or more) get one full collection instead, at most every 2 seconds. Afterwards ShadeGC forgets the instances that were freed or put back into the tree, and hands freed memory back to the system. Large trees that are still out of the tree and still referenced are checked again after 4, 8, 16, 32 and 64 seconds, in case the script dropped them in the meantime. Nothing costs anything while no events arrive.
 
-ShadeGC never destroys or frees anything itself. It only makes Luau's own collector run sooner, so an instance is freed exactly when nothing can reach it any more: not a variable, a table, an upvalue, a running coroutine, a connection, or engine state. This works the same as in Roblox:
+ShadeGC never destroys or frees anything itself. It only makes Luau's own collector run sooner, so an instance is freed exactly when nothing can reach it any more: not a variable, a table, an upvalue, a running coroutine, a connection, or engine state. For example:
 
 ```lua
 local part = Instance.new("Part")

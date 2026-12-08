@@ -59,8 +59,8 @@ impl FromWorld for GuiFonts {
     fn from_world(world: &mut World) -> Self {
         let mut fonts = world.resource_mut::<Assets<Font>>();
         let mut load = |bytes: &'static [u8]| fonts.add(Font::from_bytes(bytes.to_vec()));
-        let regular = load(include_bytes!("../../assets/fonts/NotoSans-Regular.ttf"));
-        let bold = load(include_bytes!("../../assets/fonts/NotoSans-Bold.ttf"));
+        let regular = load(crate::gui::text::NOTO_SANS_REGULAR);
+        let bold = load(crate::gui::text::NOTO_SANS_BOLD);
         let italic = load(include_bytes!("../../assets/fonts/NotoSans-Italic.ttf"));
         let bold_italic = load(include_bytes!("../../assets/fonts/NotoSans-BoldItalic.ttf"));
         let (sender, receiver) = unbounded();

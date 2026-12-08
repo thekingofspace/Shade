@@ -25,6 +25,8 @@ Compile saves the project first. It cannot start during Play or while another co
 
 The first build compiles the whole engine for that platform and takes a while. Later builds are incremental. Cargo's build files go to `target/shade-build/` inside the engine source.
 
+That folder is stamped with the engine source's version (`target/shade-build/shade-version`). Cargo never deletes old build files, so after you update Shade, the first Compile or Reload Extensions deletes the previous version's build cache before it builds, and the Output says how much space it freed. That build compiles everything again; later ones are incremental as usual.
+
 **Project > Open Build Folder** opens the output folder.
 
 ## Settings
@@ -202,7 +204,7 @@ cargo run -p shade_server -- MyGame --bind 0.0.0.0:7777
 | | `shade_player` | `shade_server` |
 | --- | --- | --- |
 | First argument | Project folder. Default: `game/` next to the executable if it has a `project.shade`, else the current folder. | Project folder. Default: `server/` next to the executable if it has a `project.shade`, else the current folder. |
-| Options | none | `--bind <address:port>`, default `0.0.0.0:7777` |
+| Options | `--capture` and its options, see [Recording a video](#recording-a-video) | `--bind <address:port>`, default `0.0.0.0:7777` |
 | Window | 1280 by 720, titled with the project name | none |
 | What runs | The start scene and GameScriptService, with physics on | ServerScriptService and the shared modules, 60 ticks per second |
 | Stops | When the window closes or a script calls `RunService:Shutdown()` | On Ctrl+C or when a script calls `RunService:Shutdown()` |
@@ -211,6 +213,26 @@ cargo run -p shade_server -- MyGame --bind 0.0.0.0:7777
 Both write `types.d.luau` into the project when they start. The plain `shade_player` and `shade_server` binaries have no pack key, so they cannot open a compiled `data.shadepak`. Only the executables Compile produces can.
 
 The player applies RunService window settings such as `WindowMode` and `RenderScale`. Studio does not.
+
+### Recording a video
+
+`shade_player` can render a project offline, frame by frame, for trailers and showcase videos:
+
+```bash
+mkfifo frames.rgba
+ffmpeg -f rawvideo -pix_fmt rgba -s 1920x1080 -r 60 -i frames.rgba -c:v libx264 -crf 18 -pix_fmt yuv420p video.mp4 &
+cargo run --release -p shade_player -- MyGame --capture frames.rgba --duration 30
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--capture <target>` | | Turns recording on. A folder (an existing one, a path ending in `/`, or a new path without an extension) gets numbered PNGs, `frame_000000.png` and up. `-` writes raw RGBA frames to standard output. Any other path is opened as a file and gets raw RGBA frames, so a named pipe streams them straight into ffmpeg. |
+| `--duration <seconds>` | required | Length of the recording. The player writes `duration × fps` frames, then exits. |
+| `--fps <n>` | `60` | Frames per second of game time. |
+| `--size <width>x<height>` | `1920x1080` | Window and frame size. The window opens borderless at that size with a scale factor of 1; if the system makes it smaller, frames are scaled to the requested size. |
+| `--warmup <frames>` | `60` | Frames to render with time stopped before the first recorded frame, so textures, meshes and shaders that load in the background are ready. |
+
+Recording runs on game time, not the wall clock. Each recorded frame advances the game by exactly 1/fps seconds, however long the frame took to render, so a slow scene still gives a smooth video. Physics, animations, tweens, trails, the day cycle, videos, shader `time`, `RunService` events and the scheduler (`task.wait`, `task.delay`) all follow game time. Time stands still while a scene loads, before the first frame is recorded and while the writer catches up, and nothing is recorded then. VSync, `MaxFrameRate` and the RunService window settings are ignored while recording. Sound still plays on the audio device but isn't recorded; add music or sound to the video afterwards. A VideoFrame follows game time instead of its sound's clock.
 
 ## Project extensions
 

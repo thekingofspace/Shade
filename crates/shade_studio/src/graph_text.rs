@@ -217,6 +217,33 @@ mod tests {
     }
 
     #[test]
+    fn custom_fonts_fit_in_the_font_atlas_and_stay_sharp() {
+        use crate::appearance::{FontChoice, FontSetting, font_definitions, load_font};
+        let font = load_font(&FontChoice::NotoSans).expect("bundled font").expect("bundled font bytes");
+        let words = graph_words();
+        for size in [1.0, 1.25] {
+            let setting = FontSetting { font: FontChoice::NotoSans, size };
+            let mut fonts = Fonts::new(TextOptions::default(), font_definitions([&setting, &setting], [Some(&font), Some(&font)]));
+            for level in levels() {
+                let mut view = fonts.with_pixels_per_point(1.5);
+                for text_size in [9.0, 12.5, 15.0] {
+                    for word in &words {
+                        view.layout_job(LayoutJob::simple_singleline(word.clone(), egui::FontId::proportional(text_size * level), egui::Color32::WHITE));
+                    }
+                }
+            }
+            let fill = fonts.font_atlas_fill_ratio();
+            assert!(fill < 0.7, "atlas {fill} full with Noto Sans at {size}");
+            let mut view = fonts.with_pixels_per_point(1.0);
+            let galley = view.layout_job(LayoutJob::simple_singleline(String::from("Frequency 0.015"), egui::FontId::proportional(12.5), egui::Color32::WHITE));
+            for zoom in [0.4, 0.75, 1.6] {
+                let sharp = rasterize(&mut view, &galley, View { zoom, level: raster_level(zoom) }).expect("pristine galley");
+                assert!((sharp.rect.width() - galley.rect.width()).abs() < galley.rect.width() * 0.1 + 1.0, "{size} at {zoom}: {} vs {}", sharp.rect.width(), galley.rect.width());
+            }
+        }
+    }
+
+    #[test]
     fn glyphs_land_on_whole_pixels_at_their_raster_size() {
         let mut fonts = Fonts::new(TextOptions::default(), FontDefinitions::default());
         for pixels_per_point in [1.0, 1.25, 2.0] {

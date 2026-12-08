@@ -568,7 +568,7 @@ Options for `workspace:Raycast(origin, direction, params?)` and `workspace:BulkR
 
 Reading `FilterType` from a `RaycastParams.new()` table always returns an `Enum.RaycastFilterType` item. Assigning checks the value at once: anything other than an `Enum.RaycastFilterType` item or one of the strings below errors with `Unknown FilterType ...`.
 
-> **Deprecated: strings.** `FilterType` still accepts the strings `"Exclude"` and `"Include"`, and the old Roblox names `"Blacklist"` (Exclude) and `"Whitelist"` (Include), which are also items of the enum (`Enum.RaycastFilterType.Blacklist == Enum.RaycastFilterType.Exclude`). They keep working, but new code should use `Enum.RaycastFilterType.Exclude` and `Enum.RaycastFilterType.Include`. A string assigned to a `RaycastParams.new()` table reads back as the enum item.
+> **Deprecated: strings.** `FilterType` still accepts the strings `"Exclude"` and `"Include"`, and the older names `"Blacklist"` (Exclude) and `"Whitelist"` (Include), which are also items of the enum (`Enum.RaycastFilterType.Blacklist == Enum.RaycastFilterType.Exclude`). They keep working, but new code should use `Enum.RaycastFilterType.Exclude` and `Enum.RaycastFilterType.Include`. A string assigned to a `RaycastParams.new()` table reads back as the enum item.
 
 Any table with these fields works in place of `RaycastParams.new()`, with an enum item or a string as `FilterType`; missing fields use the defaults.
 
@@ -632,7 +632,7 @@ end
 
 ## Random
 
-A seeded random number generator, like Roblox's `Random`. Each `Random` has its own state, so two generators made with the same seed return the same sequence. It uses the PCG32 algorithm.
+A seeded random number generator. Each `Random` has its own state, so two generators made with the same seed return the same sequence. It uses the PCG32 algorithm.
 
 ```lua
 local rng = Random.new(1234)
@@ -664,7 +664,7 @@ print(rng:NextInteger(1, 6), rng:NextNumber())
 | `NextGaussian(mean?, deviation?)` | number | A normally distributed number (default mean 0, deviation 1). |
 | `NextPointInCircle(radius?)` | Vector2 | A point spread evenly inside a circle (default radius 1). |
 | `NextPointInSphere(radius?)` | Vector3 | A point spread evenly inside a ball (default radius 1). |
-| `NextUUID(wrapInCurlyBraces?)` | string | A version 4 UUID in upper case, like `HttpService:GenerateGUID` on Roblox: `"0B5C1E5A-3D2F-4C1B-9A4E-7F2C8D9E1A3B"`, or wrapped in `{}` when `wrapInCurlyBraces` is true. Seeded generators make the same UUIDs each run; use `Random.new()` for unique ones. |
+| `NextUUID(wrapInCurlyBraces?)` | string | A version 4 UUID in upper case, in the same format as `HttpService:GenerateGUID`: `"0B5C1E5A-3D2F-4C1B-9A4E-7F2C8D9E1A3B"`, or wrapped in `{}` when `wrapInCurlyBraces` is true. Seeded generators make the same UUIDs each run; use `Random.new()` for unique ones. |
 | `Noise(x, y?, z?)` | number | Smooth Perlin noise from -1 to 1 for a point; also takes a Vector3 or Vector2. The pattern depends only on the seed, not on how many numbers were drawn. Whole-number points return 0, so scale your coordinates (for example `x / 20`). |
 | `FractalNoise(x, y?, z?, octaves?, persistence?, lacunarity?)` | number | Several layers of `Noise` added together (fractal Brownian motion), from -1 to 1. `octaves` defaults to 4 (1 to 16), `persistence` (how much each layer counts) to 0.5 and `lacunarity` (how much finer each layer is) to 2. With a Vector3 or Vector2 first argument, the options follow it. |
 

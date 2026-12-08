@@ -35,3 +35,5 @@ tokio.workspace = true
 image = { workspace = true, features = ["png"] }
 winit = { version = "0.30.13", default-features = false }
 resvg = { version = "0.50.0", default-features = false }
+fontdb = "0.23.0"
+skrifa = { version = "0.44.0", default-features = false }

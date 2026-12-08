@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use shade_core::project::Project;
 use shade_core::tasks::spawn_blocking;
 
+use crate::appearance::{AppearanceSettings, ThemePreset};
+
 const MAX_RECENT: usize = 20;
 const SAVE_DELAY: f32 = 1.0;
 
@@ -66,7 +68,7 @@ pub struct StudioSettings {
     pub recent: Vec<RecentProject>,
     pub layout: PanelLayout,
     pub ui_scale: f32,
-    pub dark_mode: bool,
+    pub appearance: AppearanceSettings,
     pub engine_path: String,
     pub window: WindowState,
     pub output: OutputSettings,
@@ -83,7 +85,7 @@ impl Default for StudioSettings {
             recent: Vec::new(),
             layout: PanelLayout::default(),
             ui_scale: 1.0,
-            dark_mode: true,
+            appearance: AppearanceSettings::default(),
             engine_path: String::new(),
             window: WindowState::default(),
             output: OutputSettings::default(),
@@ -135,10 +137,24 @@ impl StudioSettings {
     }
 
     pub fn load() -> Self {
-        Self::path()
-            .and_then(|path| std::fs::read(path).ok())
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        Self::path().and_then(|path| std::fs::read(path).ok()).and_then(|bytes| Self::from_json(&bytes)).unwrap_or_default()
+    }
+
+    pub fn from_json(bytes: &[u8]) -> Option<Self> {
+        let mut value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+        let object = value.as_object_mut()?;
+        let legacy_light = !object.contains_key("appearance") && object.get("dark_mode").and_then(serde_json::Value::as_bool) == Some(false);
+        let mut settings = match serde_json::from_value::<Self>(value.clone()) {
+            Ok(settings) => settings,
+            Err(_) => {
+                value.as_object_mut()?.remove("appearance");
+                serde_json::from_value(value).ok()?
+            }
+        };
+        if legacy_light {
+            settings.appearance.theme = ThemePreset::Light;
+        }
+        Some(settings)
     }
 
     pub fn save_now(&self) -> std::io::Result<()> {
