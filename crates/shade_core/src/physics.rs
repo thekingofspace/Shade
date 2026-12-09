@@ -1196,6 +1196,20 @@ mod tests {
         frames(&mut app);
         assert_eq!(collider_of(&mut app, ghost.instance()), None);
         assert_eq!(body_entity(&mut app, wall.instance()), wall_body, "toggling one part never rebuilds other bodies");
+        let carried = Part::new();
+        carried.set_position(Vector3::new(0.0, 6.0, 0.0));
+        set_flag(&carried, "CanCollide", false);
+        set_flag(&carried, "CanTouch", false);
+        carried.set_parent(Some(workspace.instance())).unwrap();
+        let weld = Weld::new();
+        weld.attach(&ghost, &carried);
+        weld.set_parent(Some(workspace.instance())).unwrap();
+        app.add_systems(Update, solve_welds.after(sync_assemblies));
+        frames(&mut app);
+        assert_eq!(body_entity(&mut app, carried.instance()), None, "a part welded to the anchored ghost joins its body-less assembly");
+        ghost.set_position(Vector3::new(0.0, 12.0, 0.0));
+        frames(&mut app);
+        assert!((carried.position().y - 16.0).abs() < 1e-3, "kinematic welds still carry collider-less parts, got {}", carried.position());
         let world = app.world_mut();
         assert_eq!(world.query::<&Collider>().iter(world).count(), 1, "only the wall has a collider");
     }
