@@ -890,6 +890,11 @@ impl RayScene {
     pub(crate) fn tree_size(&self) -> usize {
         self.tree.items.len()
     }
+
+    #[cfg(test)]
+    pub(crate) fn tree_identity(&self) -> (usize, usize) {
+        (Arc::as_ptr(&self.tree) as usize, self.hot.len())
+    }
 }
 
 pub const SHAPE_ROWS: usize = 6;

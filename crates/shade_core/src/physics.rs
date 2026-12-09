@@ -169,13 +169,25 @@ pub struct OverlapContacts(pub std::sync::Arc<crate::overlap_box::Snapshot>);
 pub struct OverlapHooks<'w, 's> {
     clipped: Query<'w, 's, &'static ClippedCollider>,
     contacts: Res<'w, OverlapContacts>,
+    owners: Query<'w, 's, &'static ColliderOf>,
+    bodies: Query<'w, 's, &'static RigidBody>,
 }
 
 pub fn contact_kept(snapshot: &crate::overlap_box::Snapshot, keys: [Option<crate::overlap_box::LayerKey>; 2], point: Vec3) -> bool {
     keys.iter().flatten().all(|key| !snapshot.clips_collisions(*key) || snapshot.visible(*key, point))
 }
 
+impl OverlapHooks<'_, '_> {
+    fn fixed(&self, collider: Entity) -> bool {
+        self.owners.get(collider).ok().and_then(|owner| self.bodies.get(owner.body).ok()).is_some_and(RigidBody::is_static)
+    }
+}
+
 impl CollisionHooks for OverlapHooks<'_, '_> {
+    fn filter_pairs(&self, collider1: Entity, collider2: Entity, _commands: &mut Commands) -> bool {
+        !(self.fixed(collider1) && self.fixed(collider2))
+    }
+
     fn modify_contacts(&self, contacts: &mut ContactPair, _commands: &mut Commands) -> bool {
         let keys = [self.clipped.get(contacts.collider1).ok().map(|clipped| clipped.0), self.clipped.get(contacts.collider2).ok().map(|clipped| clipped.0)];
         if keys.iter().all(Option::is_none) {
@@ -587,8 +599,16 @@ fn spawn_assembly(commands: &mut Commands, members: &[BasePart], groups: &crate:
             commands.spawn((transform, ChildOf(body))).id()
         };
         let mut entity = commands.entity(target);
+        let mut hooks = ActiveCollisionHooks::empty();
         if let Some(key) = crate::overlap_box::part_key(member.instance()) {
-            entity.insert((ClippedCollider(key), ActiveCollisionHooks::MODIFY_CONTACTS));
+            entity.insert(ClippedCollider(key));
+            hooks |= ActiveCollisionHooks::MODIFY_CONTACTS;
+        }
+        if anchored && !state.can_collide {
+            hooks |= ActiveCollisionHooks::FILTER_PAIRS;
+        }
+        if !hooks.is_empty() {
+            entity.insert(hooks);
         }
         if state.can_touch {
             entity.insert((collider, layers, PartCollider(member.clone()), CollisionEventsEnabled));
@@ -1282,6 +1302,120 @@ mod tests {
                 assert!(ghost_column.abs_diff_eq(*solid_column, 1e-2), "inertia {ghost_inertia:?} vs {solid_inertia:?}");
             }
         }
+    }
+
+    fn ball_mesh(rings: usize) -> std::sync::Arc<crate::mesh::MeshData> {
+        let segments = rings * 2;
+        let mut positions = Vec::new();
+        for ring in 0..=rings {
+            let theta = std::f32::consts::PI * ring as f32 / rings as f32;
+            for segment in 0..segments {
+                let phi = std::f32::consts::TAU * segment as f32 / segments as f32;
+                positions.push([theta.sin() * phi.cos(), theta.cos(), theta.sin() * phi.sin()]);
+            }
+        }
+        let mut indices = Vec::new();
+        for ring in 0..rings as u32 {
+            for segment in 0..segments as u32 {
+                let next = (segment + 1) % segments as u32;
+                let (a, b) = (ring * segments as u32 + segment, ring * segments as u32 + next);
+                let (c, d) = (a + segments as u32, b + segments as u32);
+                indices.extend([a, c, b, b, c, d]);
+            }
+        }
+        std::sync::Arc::new(crate::mesh::MeshData {
+            normals: positions.clone(),
+            uvs: vec![[0.0, 0.0]; positions.len()],
+            positions,
+            indices,
+            size: Vec3::splat(2.0),
+            color: [1.0; 3],
+            texture: None,
+            skin: None,
+            colors: None,
+        })
+    }
+
+    #[test]
+    fn rotating_anchored_meshes_keep_their_bodies_and_skip_static_pairs() {
+        let _serial = SIMULATION.lock();
+        let game = DataModel::new(None);
+        let workspace = game.workspace().unwrap();
+        let id = "rotate-test/Bar.fbx#Bar";
+        let data = ball_mesh(24);
+        crate::mesh::register_mesh(id, &data);
+        let floor = Part::new();
+        floor.set_size(Vector3::new(64.0, 2.0, 64.0));
+        floor.set_position(Vector3::new(0.0, -1.0, 0.0));
+        floor.set_anchored(true);
+        floor.set_parent(Some(workspace.instance())).unwrap();
+        let bar = |x: f32, solid: bool| {
+            let part = crate::instance::MeshPart::new();
+            part.update(|state| {
+                state.set_mesh_id(id.to_string());
+                state.mesh_size = Vector3::new(2.0, 2.0, 2.0);
+                state.size = Vector3::new(10.0, 2.0, 2.0);
+                state.anchored = true;
+                state.can_collide = solid;
+                state.cframe = CFrame::new(Vector3::new(x, 0.5, 0.0));
+            });
+            part.set_parent(Some(workspace.instance())).unwrap();
+            part
+        };
+        let solid = bar(-12.0, true);
+        let ghost = bar(12.0, false);
+        let dropper = Part::new();
+        dropper.set_size(Vector3::new(1.0, 1.0, 1.0));
+        dropper.set_position(Vector3::new(12.0, 6.0, 0.0));
+        dropper.set_parent(Some(workspace.instance())).unwrap();
+        let record = |part: &Instance| {
+            let seen = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<usize>::new()));
+            let sink = seen.clone();
+            let binding = touch_signal(part, "Touched").unwrap().bind_native(None, move |args| {
+                if let Some(crate::instance::Variant::Instance(Some(other))) = args.first() {
+                    sink.lock().push(other.ptr_id());
+                }
+            });
+            (seen, binding)
+        };
+        let (ghost_touches, _ghost_binding) = record(ghost.instance());
+        let (floor_touches, _floor_binding) = record(floor.instance());
+        let trimesh = |part: &crate::instance::MeshPart| part.read(|state| collider_for(state).0.shape().as_trimesh().is_some());
+        let ready = (0..500).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            trimesh(&solid) && trimesh(&ghost)
+        });
+        assert!(ready, "the mesh colliders are built");
+        let mut app = physics_app(&game);
+        let probe = || crate::raycast::raycast(game.instance(), Vector3::new(0.0, 20.0, 0.0), Vector3::new(0.0, -40.0, 0.0), &crate::raycast::RayFilter::default());
+        for frame in 0..45 {
+            app.update();
+            if frame % 10 == 0 {
+                let _ = probe();
+            }
+        }
+        let bodies = (body_entity(&mut app, solid.instance()), body_entity(&mut app, ghost.instance()));
+        assert!(bodies.0.is_some() && bodies.1.is_some());
+        let tree = crate::raycast::cache::scene(workspace.instance()).map(|scene| scene.tree_identity());
+        for frame in 0..60 {
+            let turn = CFrame::from_euler_angles_yxz(0.0, frame as f32 * 0.05, 0.0);
+            solid.set_cframe(CFrame::new(Vector3::new(-12.0, 0.5, 0.0)) * turn);
+            ghost.pivot_to(CFrame::new(Vector3::new(12.0, 0.5, 0.0)) * turn);
+            app.update();
+            if frame % 10 == 0 {
+                let _ = probe();
+            }
+        }
+        assert_eq!((body_entity(&mut app, solid.instance()), body_entity(&mut app, ghost.instance())), bodies, "a CFrame change never rebuilds an anchored body or its mesh collider");
+        assert_eq!(crate::raycast::cache::scene(workspace.instance()).map(|scene| scene.tree_identity()), tree, "turning in place keeps the ray cache's tree and adds nothing to its hot list");
+        let quarter = CFrame::new(Vector3::new(-12.0, 0.5, 0.0)) * CFrame::from_euler_angles_yxz(0.0, std::f32::consts::FRAC_PI_2, 0.0);
+        solid.set_cframe(quarter);
+        let down = |x: f32, z: f32| crate::raycast::raycast(game.instance(), Vector3::new(x, 20.0, z), Vector3::new(0.0, -40.0, 0.0), &crate::raycast::RayFilter::default()).map(|hit| hit.part.ptr_id());
+        assert_eq!(down(-12.0, 4.0), Some(solid.ptr_id()), "rays hit the bar where it points now");
+        assert_eq!(down(-8.0, 0.0), Some(floor.ptr_id()), "and miss where it pointed before");
+        assert!(ghost_touches.lock().contains(&dropper.ptr_id()), "an anchored CanTouch part still notices a falling part");
+        assert!(!ghost_touches.lock().contains(&floor.ptr_id()), "two anchored parts never touch");
+        assert!(!floor_touches.lock().contains(&ghost.ptr_id()));
     }
 
     #[test]

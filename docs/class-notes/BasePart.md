@@ -112,7 +112,7 @@ boat:ApplyAngularImpulse(Vector3.new(0, 2000, 0))
 
 ### Touched(otherPart)
 
-Fires when another part starts touching this one. It only fires while the game runs, for parts in Workspace, and only on parts whose `CanTouch` is `true`. Parts with `CanCollide` set to `false` still fire it when something passes through them.
+Fires when another part starts touching this one. It only fires while the game runs, for parts in Workspace, and only on parts whose `CanTouch` is `true`. Parts with `CanCollide` set to `false` still fire it when something passes through them. At least one of the two parts must be unanchored: anchored parts never touch each other, even when a script moves one into another.
 
 ```lua
 local pad = workspace.JumpPad
