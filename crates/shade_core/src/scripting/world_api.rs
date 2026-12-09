@@ -273,13 +273,17 @@ fn time_of_day(instance: &Instance) -> mlua::Result<TimeOfDay> {
     TimeOfDay::cast(instance).ok_or_else(|| to_lua_error(InstanceError::InvalidValue(format!("{} is not a TimeOfDay", instance.class_name()))))
 }
 
+fn rigid_target(target: CFrame) -> mlua::Result<CFrame> {
+    target.rigid().ok_or_else(|| mlua::Error::runtime("PivotTo needs a CFrame without NaN or infinite components and with a rotation that hasn't collapsed"))
+}
+
 pub fn base_part_methods(lua: &Lua) -> mlua::Result<Vec<(&'static str, Function)>> {
     Ok(vec![
         ("GetPivot", lua.create_function(|_, this: Instance| Ok(part(&this)?.pivot()))?),
         (
             "PivotTo",
             lua.create_function(|_, (this, target): (Instance, CFrame)| {
-                part(&this)?.pivot_to(target);
+                part(&this)?.pivot_to(rigid_target(target)?);
                 Ok(())
             })?,
         ),
@@ -310,7 +314,7 @@ pub fn model_methods(lua: &Lua) -> mlua::Result<Vec<(&'static str, Function)>> {
         (
             "PivotTo",
             lua.create_function(|_, (this, target): (Instance, CFrame)| {
-                model(&this)?.pivot_to(target);
+                model(&this)?.pivot_to(rigid_target(target)?);
                 Ok(())
             })?,
         ),

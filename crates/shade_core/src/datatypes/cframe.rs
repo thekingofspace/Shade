@@ -244,6 +244,39 @@ impl CFrame {
         (Vector3::from_vec3(axis), angle)
     }
 
+    pub fn rigid(&self) -> Option<Self> {
+        if !self.position.is_finite() || !self.rotation.is_finite() {
+            return None;
+        }
+        if self.is_rigid() {
+            return Some(*self);
+        }
+        let x = self.rotation.x_axis;
+        let x_length = x.length();
+        if x_length < RIGID_EPSILON {
+            return None;
+        }
+        let x = x / x_length;
+        let y = self.rotation.y_axis - x * x.dot(self.rotation.y_axis);
+        let y_length = y.length();
+        if y_length < RIGID_EPSILON {
+            return None;
+        }
+        let y = y / y_length;
+        Some(Self { position: self.position, rotation: Mat3::from_cols(x, y, x.cross(y)) })
+    }
+
+    pub fn is_rigid(&self) -> bool {
+        let (x, y, z) = (self.rotation.x_axis, self.rotation.y_axis, self.rotation.z_axis);
+        (x.length_squared() - 1.0).abs() < RIGID_TOLERANCE
+            && (y.length_squared() - 1.0).abs() < RIGID_TOLERANCE
+            && (z.length_squared() - 1.0).abs() < RIGID_TOLERANCE
+            && x.dot(y).abs() < RIGID_TOLERANCE
+            && y.dot(z).abs() < RIGID_TOLERANCE
+            && x.dot(z).abs() < RIGID_TOLERANCE
+            && x.cross(y).dot(z) > 0.0
+    }
+
     pub fn orthonormalize(&self) -> Self {
         let x = self.rotation.x_axis.normalize_or_zero();
         let y = (self.rotation.y_axis - x * x.dot(self.rotation.y_axis)).normalize_or_zero();
@@ -259,9 +292,11 @@ impl CFrame {
     }
 
     pub fn to_transform(&self) -> Transform {
+        let rigid = self.rigid().unwrap_or(Self { position: self.position, rotation: Mat3::IDENTITY });
+        let rotation = Quat::from_mat3(&rigid.rotation).normalize();
         Transform {
-            translation: self.position,
-            rotation: Quat::from_mat3(&self.rotation).normalize(),
+            translation: if rigid.position.is_finite() { rigid.position } else { Vec3::ZERO },
+            rotation: if rotation.is_finite() { rotation } else { Quat::IDENTITY },
             scale: Vec3::ONE,
         }
     }
@@ -270,6 +305,9 @@ impl CFrame {
         Self { position: transform.translation, rotation: Mat3::from_quat(transform.rotation) }
     }
 }
+
+const RIGID_EPSILON: f32 = 1e-6;
+const RIGID_TOLERANCE: f32 = 1e-5;
 
 impl Mul for CFrame {
     type Output = Self;
@@ -353,5 +391,29 @@ mod tests {
     fn angles_compose_like_roblox() {
         let angles = CFrame::from_euler_angles_xyz(0.0, std::f32::consts::FRAC_PI_2, 0.0);
         assert!(angles.look_vector().fuzzy_eq(Vector3::new(-1.0, 0.0, 0.0), EPSILON));
+    }
+}
+
+#[cfg(test)]
+mod rigid_tests {
+    use super::*;
+
+    #[test]
+    fn rigid_repairs_drift_and_refuses_broken_frames() {
+        let drifted = CFrame { position: Vec3::new(1.0, 2.0, 3.0), rotation: Mat3::from_cols(Vec3::new(1.01, 0.02, 0.0), Vec3::new(0.0, 0.98, 0.01), Vec3::new(0.0, 0.0, 1.03)) };
+        let fixed = drifted.rigid().unwrap();
+        assert!((fixed.rotation.determinant() - 1.0).abs() < 1e-5);
+        assert!(fixed.rotation.x_axis.dot(fixed.rotation.y_axis).abs() < 1e-5);
+        assert_eq!(fixed.position, drifted.position);
+        assert_eq!(fixed.rigid().unwrap(), fixed);
+        let turned = CFrame { position: Vec3::ONE, rotation: Mat3::from_quat(Quat::from_euler(bevy::math::EulerRot::XYZ, 0.3, 1.1, -0.7)) };
+        assert_eq!(turned.rigid().unwrap(), turned, "well-formed frames pass through bit for bit");
+        let mirrored = CFrame { position: Vec3::ZERO, rotation: Mat3::from_cols(Vec3::X, Vec3::Y, -Vec3::Z) };
+        assert!(mirrored.rigid().unwrap().rotation.determinant() > 0.99);
+        assert!(CFrame { position: Vec3::new(f32::NAN, 0.0, 0.0), rotation: Mat3::IDENTITY }.rigid().is_none());
+        assert!(CFrame { position: Vec3::ZERO, rotation: Mat3::from_cols(Vec3::ZERO, Vec3::Y, Vec3::Z) }.rigid().is_none());
+        assert!(CFrame { position: Vec3::ZERO, rotation: Mat3::from_cols(Vec3::X, Vec3::X, Vec3::Z) }.rigid().is_none());
+        let transform = CFrame { position: Vec3::new(f32::INFINITY, 0.0, 0.0), rotation: Mat3::from_cols(Vec3::ZERO, Vec3::ZERO, Vec3::ZERO) }.to_transform();
+        assert!(transform.translation.is_finite() && transform.rotation.is_finite());
     }
 }

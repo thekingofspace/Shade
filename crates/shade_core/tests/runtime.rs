@@ -101,6 +101,47 @@ impl Drop for Harness {
 }
 
 #[test]
+fn repeated_pivot_to_keeps_rotations_rigid() {
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local model = Instance.new("Model")
+        local root = Instance.new("Part")
+        root.Anchored = true
+        root.Parent = model
+        local arm = Instance.new("Part")
+        arm.Anchored = true
+        arm.Position = Vector3.new(4, 0, 0)
+        arm.Parent = model
+        model.Parent = workspace
+        local start = model:GetPivot().Position
+        local skew = CFrame.fromMatrix(Vector3.zero, Vector3.new(1.02, 0.004, 0), Vector3.new(0.003, 0.99, 0.002), Vector3.new(0, 0, 1.01))
+        for step = 1, 3000 do
+            model:PivotTo(model:GetPivot() * skew * CFrame.Angles(0.013, 0.021, 0.007))
+        end
+        local function rigid(cframe)
+            local x, y, z = cframe.XVector, cframe.YVector, cframe.ZVector
+            return math.abs(x.Magnitude - 1) < 1e-3 and math.abs(y.Magnitude - 1) < 1e-3 and math.abs(z.Magnitude - 1) < 1e-3
+                and math.abs(x:Dot(y)) < 1e-3 and math.abs(y:Dot(z)) < 1e-3 and math.abs(x:Dot(z)) < 1e-3
+        end
+        print("rigid", rigid(root.CFrame), rigid(arm.CFrame), rigid(model:GetPivot()))
+        print("distance", math.round((arm.Position - root.Position).Magnitude * 100) / 100, (model:GetPivot().Position - start).Magnitude < 1e-3)
+        print("nan pivot", pcall(function() model:PivotTo(CFrame.new(0 / 0, 0, 0)) end))
+        print("inf cframe", pcall(function() root.CFrame = CFrame.new(math.huge, 0, 0) end))
+        print("flat cframe", pcall(function() root.CFrame = CFrame.fromMatrix(Vector3.zero, Vector3.zero, Vector3.yAxis, Vector3.zAxis) end))
+        print("still rigid", rigid(root.CFrame), root.Position.X == root.Position.X)
+        "#,
+    );
+    let printed = harness.printed();
+    assert_eq!(printed[0], "rigid true true true");
+    assert_eq!(printed[1], "distance 4 true");
+    assert!(printed[2].starts_with("nan pivot false"), "{}", printed[2]);
+    assert!(printed[3].starts_with("inf cframe false"), "{}", printed[3]);
+    assert!(printed[4].starts_with("flat cframe false"), "{}", printed[4]);
+    assert_eq!(printed[5], "still rigid true true");
+}
+
+#[test]
 fn async_functions_yield_only_their_caller() {
     let harness = Harness::new();
     let lua = harness.runtime.lua();

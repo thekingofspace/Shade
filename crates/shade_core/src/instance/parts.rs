@@ -119,6 +119,9 @@ impl TrackedState for BasePartState {
 }
 
 pub fn set_part_cframe(instance: &Instance, cframe: CFrame) -> Result<(), InstanceError> {
+    let cframe = cframe
+        .rigid()
+        .ok_or_else(|| InstanceError::InvalidValue(String::from("CFrame has NaN or infinite components, or a rotation that has collapsed")))?;
     let previous = instance
         .with_state_mut(|state: &mut BasePartState| std::mem::replace(&mut state.cframe, cframe))
         .ok_or_else(|| InstanceError::InvalidValue(format!("{} is not a BasePart", instance.class_name())))?;
@@ -130,9 +133,16 @@ pub fn move_attached(instance: &Instance, delta: CFrame) {
     if delta == CFrame::IDENTITY {
         return;
     }
+    let Some(delta) = delta.rigid() else {
+        return;
+    };
     for descendant in instance.descendants() {
         if descendant.is_a(BASE_PART.name) {
-            descendant.update_state(|state: &mut BasePartState| state.cframe = delta * state.cframe);
+            descendant.update_state(|state: &mut BasePartState| {
+                if let Some(moved) = (delta * state.cframe).rigid() {
+                    state.cframe = moved;
+                }
+            });
         }
     }
 }
@@ -1058,15 +1068,24 @@ impl Model {
     }
 
     pub fn set_world_pivot(&self, pivot: CFrame) {
+        let Some(pivot) = pivot.rigid() else {
+            return;
+        };
         self.update_state(|state: &mut ModelState| state.world_pivot = Some(pivot));
     }
 
     pub fn pivot_to(&self, target: CFrame) {
+        let Some(target) = target.rigid() else {
+            return;
+        };
         if super::overlap::is_layer(self.instance()) {
             self.set_world_pivot(target);
             return;
         }
-        let delta = target * self.pivot().inverse();
+        let pivot = self.pivot().rigid().unwrap_or(CFrame::new(self.pivot().position()));
+        let Some(delta) = (target * pivot.inverse()).rigid() else {
+            return;
+        };
         super::overlap::move_regions(self.instance(), delta);
         for part in self.top_level_parts() {
             part.set_cframe(delta * part.cframe());
@@ -1169,6 +1188,9 @@ impl BasePart {
     }
 
     pub fn set_cframe(&self, cframe: CFrame) {
+        let Some(cframe) = cframe.rigid() else {
+            return;
+        };
         let previous = self.update(|state| std::mem::replace(&mut state.cframe, cframe));
         move_attached(self.instance(), cframe * previous.inverse());
     }
@@ -1222,7 +1244,10 @@ impl BasePart {
     }
 
     pub fn pivot_to(&self, target: CFrame) {
-        let offset = self.read(|state| state.pivot);
+        let Some(target) = target.rigid() else {
+            return;
+        };
+        let offset = self.read(|state| state.pivot).rigid().unwrap_or(CFrame::IDENTITY);
         self.set_cframe(target * offset.inverse());
     }
 

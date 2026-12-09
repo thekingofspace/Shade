@@ -224,7 +224,9 @@ impl Variant {
 
     pub fn cframe_value(&self) -> Result<CFrame, InstanceError> {
         match self {
-            Self::CFrame(value) => Ok(*value),
+            Self::CFrame(value) => value.rigid().ok_or_else(|| {
+                InstanceError::InvalidValue(String::from("CFrame has NaN or infinite components, or a rotation that has collapsed"))
+            }),
             other => Err(InstanceError::invalid_value("CFrame", other)),
         }
     }

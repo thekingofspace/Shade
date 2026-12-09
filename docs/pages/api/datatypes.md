@@ -121,6 +121,8 @@ print("center of the screen:", center)
 
 A coordinate frame: a position plus a rotation. Part placement, cameras and bones use it. Angles are in radians. `LookVector` points along the frame's negative Z axis.
 
+When you assign a CFrame to a property (a part's `CFrame`, `Pivot` or `WorldPivot`, a Camera, a Bone and so on) or pass it to `PivotTo`, its rotation is cleaned up first: the axes are made unit length and at right angles again, keeping `XVector`'s direction. So rounding error from multiplying CFrames every frame can never build up in a part. A CFrame with NaN or infinite components, or one whose rotation has collapsed (an axis of length 0, or `XVector` and `YVector` pointing the same way), is refused with an error instead of being stored.
+
 **Constructors**
 
 | Constructor | Description |
