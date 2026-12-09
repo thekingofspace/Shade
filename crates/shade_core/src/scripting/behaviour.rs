@@ -77,5 +77,5 @@ pub fn wants(instance: &Instance, root: &Instance) -> Option<Instance> {
         return None;
     }
     let behaviour = instance.behaviour()?;
-    (!crate::instance::game::in_game_storage(instance)).then_some(behaviour)
+    (!crate::instance::game::in_inert_storage(instance)).then_some(behaviour)
 }

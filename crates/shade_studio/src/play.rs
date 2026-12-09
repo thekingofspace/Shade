@@ -30,9 +30,10 @@ pub fn start(context: &mut StudioContext) {
     context.director.persistent_globals().clear();
     context.simulation.enabled = true;
     let vfs = Some(context.state.vfs.clone());
-    let game = game::compose_client_game(&context.state.edit_game, &context.state.shared_tree, vfs.clone());
-    let server_game = game::compose_server_game(&context.state.server_tree, &context.state.shared_tree, vfs);
+    let game = game::compose_client_game(&context.state.edit_game, &context.state.shared_tree, &context.state.custom_tree, vfs.clone());
+    let server_game = game::compose_server_game(&context.state.server_tree, &context.state.shared_tree, &context.state.custom_tree, vfs);
     context.project.shared = context.state.shared_tree.clone();
+    context.project.custom = context.state.custom_tree.clone();
     context.project.environment = Some(context.state.environment.clone());
     let server_hub = match NetworkHub::host("127.0.0.1:0") {
         Ok(hub) => {

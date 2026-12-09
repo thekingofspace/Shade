@@ -228,6 +228,7 @@ pub fn run_with_extensions(linked: &[&str]) {
             project: loaded.project.clone(),
             vfs: loaded.vfs.clone(),
             shared: loaded.shared.clone(),
+            custom: loaded.custom.clone(),
             environment: Some(loaded.environment.clone()),
         })
         .insert_resource(shade_core::ActiveGame(Some(loaded.game.clone())));

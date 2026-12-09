@@ -125,7 +125,12 @@ pub fn explorer_panel(ui: &mut egui::Ui, state: &StudioState, actions: &mut Vec<
         ui.spacing_mut().indent = INDENT;
         ui.spacing_mut().item_spacing.y = 1.0;
         section(ui, Icon::Game, &state.scene, true);
-        let mut services: Vec<Instance> = state.displayed_game().children().into_iter().filter(|service| visible(service) && !service.class().meta.scope.in_shared()).collect();
+        let mut services: Vec<Instance> = state
+            .displayed_game()
+            .children()
+            .into_iter()
+            .filter(|service| visible(service) && !service.class().meta.scope.in_shared() && !shade_core::instance::game::is_custom_panel_service(service))
+            .collect();
         if let Some(input) = services.iter().position(|service| service.class_name() == "UserInputService") {
             let input = services.remove(input);
             let after = services.iter().position(|service| service.class_name() == "SoundService").map(|index| index + 1).unwrap_or(services.len());
@@ -146,6 +151,13 @@ pub fn explorer_panel(ui: &mut egui::Ui, state: &StudioState, actions: &mut Vec<
                 if visible(&service) && service.class().meta.scope == shade_core::instance::ServiceScope::Server {
                     node(ui, state, &service, actions, &mut walk, 0);
                 }
+            }
+        }
+        let custom = state.custom_panel();
+        if !custom.is_empty() {
+            section(ui, Icon::Extension, "Custom", false);
+            for service in custom {
+                node(ui, state, &service, actions, &mut walk, 0);
             }
         }
         ui.add_space(LIST_END_PADDING);

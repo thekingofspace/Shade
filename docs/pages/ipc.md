@@ -116,13 +116,13 @@ Many actions take an instance path.
 - A path is a string of names joined by dots, such as `"Workspace.Baseplate"`. Use an array of names, such as `["Workspace", "My.Part"]`, when a name contains a dot.
 - An empty string, `null` or a missing path means the root of the open scene.
 - A leading `game.` is ignored.
-- A path starting with `Shared` points into the Shared tree, and one starting with `Server` into the Server tree.
-- Otherwise the first name is looked up in the scene, then the Shared tree, then the Server tree. So `"GameModuleService.Greeter"` and `"ServerScriptService.Boot"` work too.
+- A path starting with `Shared` points into the Shared tree, one starting with `Server` into the Server tree, and one starting with `Custom` into the Custom tree (the [`service custom`](shade-script.md#services-in-the-custom-panel) services, such as `"Custom.Players.Teams"`).
+- Otherwise the first name is looked up in the scene, then the Shared tree, then the Server tree, then the Custom tree. So `"GameModuleService.Greeter"`, `"ServerScriptService.Boot"` and `"Players.Teams"` work too.
 - Each name matches a child's `Name`. If no child has that name, it matches a child's class name instead.
 
-Paths in answers are built the same way: names joined by dots, the scene root as `""`, and `Shared.` or `Server.` in front of instances in those trees.
+Paths in answers are built the same way: names joined by dots, the scene root as `""`, and `Shared.`, `Server.` or `Custom.` in front of instances in those trees.
 
-During Play, the scene is the running client game and `Server` is the running local server. The Shared services are part of the client game then, so their paths have no `Shared.` prefix.
+During Play, the scene is the running client game and `Server` is the running local server. The Shared and Custom services are part of the client game then, so their paths have no `Shared.` or `Custom.` prefix (a `service custom server` service is under `Server.`).
 
 ## Values
 
@@ -146,7 +146,7 @@ During Play, the scene is the running client game and `Server` is the running lo
 | UUID | a string. UUID properties are read-only. |
 | nil | `null` |
 
-`set` also accepts the tagged form used in scene files, such as `{"type": "Vector3", "value": [0, 10, 0]}`. In that form an instance reference is a UUID from the open scene. See [Project files](project-files.md#scene-shared-and-server-files).
+`set` also accepts the tagged form used in scene files, such as `{"type": "Vector3", "value": [0, 10, 0]}`. In that form an instance reference is a UUID from the open scene. See [Project files](project-files.md#scene-shared-server-and-custom-files).
 
 ## Actions
 
@@ -535,9 +535,9 @@ Runs Luau the same way as the [command bar](studio.md#output-and-the-command-bar
 | Argument | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `source` | string | | The code to run. |
-| `target` | string | `scene` | `scene`, `shared`, `server` or `client`. |
+| `target` | string | `scene` | `scene`, `shared`, `server`, `custom` or `client`. |
 
-While editing, `scene` and `client` run against the open scene, `shared` against the Shared tree and `server` against the Server tree. Studio records the changes as one undo step. During Play, `scene`, `client` and `shared` run in the playing client, and `server` in the local server.
+While editing, `scene` and `client` run against the open scene, `shared` against the Shared tree, `server` against the Server tree and `custom` against the Custom tree. Studio records the changes as one undo step. During Play, `scene`, `client`, `shared` and `custom` run in the playing client, and `server` in the local server.
 
 The result says the code was started and whether the project now has unsaved changes. What the code prints goes to the Output panel. Read it with `output`.
 

@@ -12,6 +12,7 @@ use crate::vfs::Vfs;
 pub const PROJECT_FILE: &str = "project.shade";
 pub const SERVER_FILE: &str = "server.shadeserver";
 pub const SHARED_FILE: &str = "shared.shadeshared";
+pub const CUSTOM_FILE: &str = "custom.shadecustom";
 pub const SCENE_EXTENSION: &str = "shadescene";
 pub const DEFAULT_SCENE: &str = "Main";
 pub const MODEL_EXTENSION: &str = "shademodel";
@@ -306,6 +307,23 @@ impl Project {
         Ok(())
     }
 
+    pub fn custom_path(&self) -> PathBuf {
+        self.root.join(CUSTOM_FILE)
+    }
+
+    pub fn load_custom(&self) -> Result<Instance, ProjectError> {
+        let path = self.custom_path();
+        if !crate::pack::exists(&path) {
+            return Ok(game::new_custom_tree());
+        }
+        decode_custom(&crate::pack::read(&path)?)
+    }
+
+    pub fn write_custom(&self, custom: &Instance) -> Result<(), ProjectError> {
+        write_atomic(&self.custom_path(), &encode_scene(custom)?)?;
+        Ok(())
+    }
+
     pub fn server_path(&self) -> PathBuf {
         self.root.join(SERVER_FILE)
     }
@@ -534,7 +552,7 @@ pub fn compile_tree_file(bytes: &[u8]) -> Result<Vec<u8>, ProjectError> {
 
 pub fn decode_scene(bytes: &[u8], vfs: Option<Vfs>) -> Result<Instance, ProjectError> {
     let game = deserialize_game(&read_tree(bytes)?)?;
-    game::remove_services(&game, |scope| !scope.in_scene());
+    game::remove_services(&game, |scope| !scope.in_scene() && !scope.in_custom());
     game::ensure_scene_services(&game, vfs);
     Ok(game)
 }
@@ -542,7 +560,7 @@ pub fn decode_scene(bytes: &[u8], vfs: Option<Vfs>) -> Result<Instance, ProjectE
 pub fn decode_server(bytes: &[u8]) -> Result<Instance, ProjectError> {
     let server = deserialize_game(&read_tree(bytes)?)?;
     server.set_name_raw(game::SERVER_NAME.to_string());
-    game::remove_services(&server, |scope| !scope.in_server());
+    game::remove_services(&server, |scope| !scope.in_server() && !scope.in_custom());
     game::ensure_server_services(&server);
     Ok(server)
 }
@@ -550,9 +568,51 @@ pub fn decode_server(bytes: &[u8]) -> Result<Instance, ProjectError> {
 pub fn decode_shared(bytes: &[u8]) -> Result<Instance, ProjectError> {
     let shared = deserialize_game(&read_tree(bytes)?)?;
     shared.set_name_raw(game::SHARED_NAME.to_string());
-    game::remove_services(&shared, |scope| !scope.in_shared());
+    game::remove_services(&shared, |scope| !scope.in_shared() && !scope.in_custom());
     game::ensure_shared_services(&shared);
     Ok(shared)
+}
+
+pub fn decode_custom(bytes: &[u8]) -> Result<Instance, ProjectError> {
+    let custom = deserialize_game(&read_tree(bytes)?)?;
+    custom.set_name_raw(game::CUSTOM_NAME.to_string());
+    game::ensure_custom_services(&custom);
+    let leftovers = game::custom_leftovers(&custom);
+    if !leftovers.is_empty() {
+        let names: Vec<String> = leftovers.iter().map(Instance::name).collect();
+        let (verb, pronoun) = if names.len() == 1 { ("is", "it") } else { ("are", "them") };
+        crate::custom::report(crate::custom::Diagnostic::warning(
+            CUSTOM_FILE,
+            1,
+            format!("{} {verb} in the Custom panel but not a `service custom` service, so games don't get {pronoun}; move what you need elsewhere", names.join(", ")),
+        ));
+    }
+    Ok(custom)
+}
+
+fn filter_custom_tree(tree: &mut SerializedInstance, server: bool) {
+    tree.children.retain(|child| {
+        class_registry()
+            .get(&child.class)
+            .filter(|class| class.is_service())
+            .and_then(|class| class.meta.scope.custom_reach())
+            .is_some_and(|reach| if server { reach.server() } else { reach.client() })
+    });
+    if !server {
+        strip_server_only(tree);
+    }
+}
+
+pub fn compile_custom_tree_file(bytes: &[u8], server: bool) -> Result<Option<Vec<u8>>, ProjectError> {
+    let mut tree = match crate::binary::is_binary(bytes) {
+        true => read_tree(bytes)?,
+        false => match serde_json::from_slice::<SceneFile>(bytes) {
+            Ok(file) => file.game,
+            Err(_) => serde_json::from_slice::<SerializedInstance>(bytes)?,
+        },
+    };
+    filter_custom_tree(&mut tree, server);
+    Ok((!tree.children.is_empty()).then(|| crate::binary::encode(&tree)))
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -999,7 +1059,7 @@ mod tests {
         assert_eq!(loaded_script.source_path(), "scripts/Main.luau");
         assert!(loaded.module_service().is_none());
         let shared = reopened.load_shared().unwrap();
-        let composed = game::compose_client_game(loaded.instance(), &shared, None).cast::<DataModel>().unwrap();
+        let composed = game::compose_client_game(loaded.instance(), &shared, &game::new_custom_tree(), None).cast::<DataModel>().unwrap();
         assert!(composed.module_service().is_some());
         std::fs::remove_dir_all(directory).unwrap();
     }

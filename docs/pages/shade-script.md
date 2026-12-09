@@ -62,6 +62,7 @@ Each line is one declaration. A declaration whose brackets are still open contin
 | `inherits <Class>` | Optional. The parent must be another custom class (built-in classes such as `Folder` or `Part` are rejected). Without it the class extends `Instance`. `extends` works too. |
 | `behaviour allowed` / `behaviour denied` | Optional. Whether instances can take a [Behaviour](api/behaviours.md), see [Behaviours](#behaviours). |
 | `service` / `service client` / `service server` / `service shared` | Optional. Makes the class a [service](#services). |
+| `service custom` / `service custom client` / `service custom server` | Optional. Makes the class a service that lives in Studio's *Custom* panel, see [Services in the Custom panel](#services-in-the-custom-panel). |
 | `internal` | Optional. Only class code can create the class, see [Internal classes](#internal-classes). |
 | `implements <Trait>, <Trait>` | Optional, one line. Adds the traits' members to the class, see [Traits](#traits). |
 | `parents [A, B]` / `children [A, B]` / `descendants [A, B]` | Optional. Where instances may sit and what they may contain, see [Hierarchy rules](#hierarchy-rules). |
@@ -215,6 +216,87 @@ method Issue(name: string): Sword
 - `Instance.new("Armory")` fails with `Armory is a service; get it with game:GetService("Armory") instead of creating one`. Services can't be cloned, reparented or destroyed.
 - Apart from that it is an ordinary custom instance: properties, read-only properties, methods, events, hooks, children and `self.Data` all work, and its property values and children are saved with its tree.
 - If a class stops being a service, existing instances stay where they are as ordinary instances, with a warning. If its scope changes, Studio warns: trees outside the new scope drop the service the next time they load, so move anything you need first.
+
+### Services in the Custom panel
+
+`service custom` gives a service its own home: one instance in the project's Custom tree, shown under **Custom** in Studio's Explorer, next to the scene, Shared and Server. You put instances inside it in Studio (folders, models, parts, ModuleScripts, configuration values, anything), they are saved with it, and every game that reaches it gets the service with all of those children. It is the place for a project-wide system that carries its own data, such as a `Players` service with team folders and templates.
+
+| Line | Reaches | Where the copies go |
+| --- | --- | --- |
+| `service custom` or `service custom both` | Clients and the server | Every scene's game (and the LoadingService runtime) and the server game each get a copy. |
+| `service custom client` | Clients only | Every scene's game and the LoadingService runtime. Not the server. |
+| `service custom server` | The server only | The server game. Not clients. |
+
+- **One instance, saved once.** The service and its children are saved in `custom.shadecustom` at the project root (JSON, like `shared.shadeshared`; the file is created the first time there is something to save). Like the other trees it keeps UUIDs and child order, so saving an unchanged tree writes the same bytes.
+- **Live, in-memory instances.** The Custom tree is loaded with the project and kept in memory; it is not like [FileStorage](api/classes/FileStorage.md), which reads disk on every access. When a game starts (Play, a scene switch, the player or server), the service is copied into it with all its children, and those copies stay loaded for the scene's lifetime. They are ordinary live instances: properties, `Changed` and property signals, attributes, tags, `FindFirstChild`, `GetChildren`, `WaitForChild`, `Clone` and the class's own unit all work, and reading a child never touches the disk.
+- **Fresh copies.** Each scene gets a fresh copy from the Custom tree, like shared services, so changes a script makes during play last until the next scene switch (keep data that must survive a switch in [MemoryService](api/classes/MemoryService.md)). Client and server copies are separate instances that are not replicated.
+- **A container, not a world.** Like GameStorage, nothing inside a Custom service renders, simulates, plays or animates, and Behaviours don't run there: parts don't draw or collide, Sounds and VideoFrames don't play, Animators and TerrainGenerators don't step. Clone or move things into Workspace, GameUI or SoundService to bring them to life.
+- **Scripts inside.** ModuleScripts can be required (`require(game:GetService("Players").Roster)`). Scripts don't start on their own: only GameScriptService and ServerScriptService start Scripts, so put the code that drives the service in its unit or in those services. Their files live under `scripts/Custom/<Service>/`; a SyncFolder inside the service syncs its own `DefaultPath` folder. Client copies drop ServerScripts and SpawnableScripts, as everywhere else.
+- **The service itself.** It can't be renamed, deleted, cloned or reparented by hand: it exists because its class does. Delete or change the `.class` file instead.
+
+**Removing and changing the class.** Deleting the `.class` file while Studio is open removes the service and all its children from the Custom tree in one undo step (Ctrl+Z restores them; script files go to `.shade/trash` and come back with undo). Anything else keeps them: a changed `.class` file, a `.class` file with an error, or a move to another folder migrate the instance in place with its children and values, and switching between `service custom`, `service custom client` and `service custom server` only changes which games get it. If the class stops saying `service custom`, its instance and children stay in the Custom panel, are still saved, and the Output warns that games no longer get them, so move what you need. If an existing `service`/`service shared`/... class becomes `service custom`, Studio moves the open copy with the most content (and its children) into the Custom panel in one undo step and drops the other open copies.
+
+**Types.** Custom-panel services are in `ServiceMap` like every service, so `game:GetService("Players")` is typed `Players`, and `sourcemap.json` includes the Custom tree, so luau-lsp resolves `require(game:GetService("Players").Roster)`.
+
+#### Example: a Players service
+
+`classes/Players.class`:
+
+```
+class Players
+service custom
+property MaxPlayers: number = 8 min 1
+method SpawnFor(name: string): Model?
+method TeamOf(name: string): string
+```
+
+`classes/Players/unit.luau`:
+
+```lua
+local class: PlayersClass = class :: any
+
+function class.Constructed(self: Players)
+	self.Data.Colors = {}
+	local teams = self:FindFirstChild("Teams")
+	for _, team in if teams then teams:GetChildren() else {} do
+		self.Data.Colors[team.Name] = team:GetAttribute("Color")
+	end
+end
+
+function class.TeamOf(self: Players, name: string): string
+	local roster = self:FindFirstChild("Roster")
+	local names = if roster then require(roster) else {}
+	return names[name] or "Spectators"
+end
+
+function class.SpawnFor(self: Players, name: string): Model?
+	local template = self:FindFirstChild("Template")
+	if template == nil then
+		return nil
+	end
+	local character = template:Clone()
+	character.Name = name
+	character.Parent = workspace
+	return character
+end
+```
+
+In Studio, the Explorer shows **Custom > Players**. Insert a Folder named `Teams` with two Folders (`Red`, `Blue`) that each have a `Color` attribute, a Model named `Template`, and a ModuleScript named `Roster` (its file is `scripts/Custom/Players/Roster.luau`):
+
+```lua
+return { ada = "Red", grace = "Blue" }
+```
+
+A Script in GameScriptService can then use it:
+
+```lua
+local Players = game:GetService("Players")
+print(Players.MaxPlayers, #Players.Teams:GetChildren(), Players:TeamOf("ada"), Players.Data.Colors.Red)
+local ada = Players:SpawnFor("ada")
+print(ada.Parent == workspace, Players.Template.Parent == Players)
+```
+
+It prints `8 2 Red` and the Red team's colour, then `true true`: the template stays in the service, and its clone joins the world in Workspace. Server scripts get their own copy of the service (it says `service custom`, which reaches both) and can use `TeamOf` and the folders the same way.
 
 ## Traits
 
@@ -563,7 +645,7 @@ A class with errors is not registered. A class whose unit fails to compile is re
 
 Custom properties are saved like built-in ones in scene files, the binary format, FileStorage models and `.ssmf` exports. Read-only properties are saved too.
 
-- **Deleting a class.** When a `.class` file is deleted while Studio is open, Studio removes the instances of that class from the open scene, shared and server trees in one undo step (Ctrl+Z restores them) and writes how many it removed to the Output. Classes that `inherits` the deleted one are flagged in the Output; their instances stay as placeholders until the `inherits` line is fixed. A `.class` file with an error is not treated as deleted.
+- **Deleting a class.** When a `.class` file is deleted while Studio is open, Studio removes the instances of that class from the open scene, shared, server and Custom trees in one undo step (Ctrl+Z restores them) and writes how many it removed to the Output. For a `service custom` class that includes the service and all its children. Classes that `inherits` the deleted one are flagged in the Output; their instances stay as placeholders until the `inherits` line is fixed. A `.class` file with an error, or one moved to another folder under `classes/`, is not treated as deleted.
 - **Unknown classes.** If a scene contains a class that isn't defined (the `.class` file was deleted while the scene was closed, renamed, or has an error), its instances load as placeholders that keep their class name, properties and children, save them back unchanged, and can't be created with `Instance.new`. When the class appears, they become real instances of it.
 - **Reloading in Studio.** Studio rescans `classes/` and `extensions/*/classes/` every 1.5 s outside Play and reloads changed declarations and units. Instances keep their values: new properties get their defaults, values that still fit a changed type are converted (for example `number` to `string`), and values that don't fit fall back to the default with a warning naming the property. Values of removed properties are kept and saved, so putting the property back restores them.
 - **Units in running runtimes.** When a unit changes, plugins and the command bar re-run it: function fields are replaced, `class.Data` and every `self.Data` are kept, and `Registered` runs again. Existing instances are not constructed again. A changed global's unit runs again and replaces the value (a deferred one goes back to `nil` until the next `Globals.Init`), and a deleted `.global` file's global is removed.
@@ -610,7 +692,7 @@ Trait names are also in `ClassName`, so `IsA("Damageable")` autocompletes. Each 
 ## Studio
 
 - **Insert** lists custom classes under *Custom* (services and internal classes are left out, and classes the selected instance's [hierarchy rules](#hierarchy-rules) refuse are greyed out). **Project > New Class…** / **New Trait…** / **New Enum…** / **New Global…**, or **+ New Class** / **+ New Trait** / **+ New Enum** / **+ New Global** in the Assets panel's *Shade Script* section, create a template and open it.
-- **Explorer** and the **Properties** header draw a class's `icon.svg`; classes without one use their parent's icon, or a package icon. Custom services are listed among the services.
+- **Explorer** and the **Properties** header draw a class's `icon.svg`; classes without one use their parent's icon, or a package icon. Custom services are listed among the services of their tree, and `service custom` services under **Custom** (see [Services in the Custom panel](#services-in-the-custom-panel)).
 - **Properties** groups custom properties under their class (trait properties under the trait), shows read-only ones greyed out, uses the instance picker for instance properties, a dropdown for enums and a slider for numbers with both bounds, and records edits for undo.
 - **Live reload.** Outside Play, Studio rescans the Shade Script files every 1.5 s and reloads what changed (see [reloading](#saving-loading-and-reloading)), rewrites `types.d.luau` and redraws icons.
 - **Errors** appear in the Output with their `file:line`; click the location to open the file.
@@ -640,6 +722,8 @@ extensions/radar/
 ## Compiled games
 
 Compile packs every `.class`, `.trait`, `.enum` and `.global` file and every unit (as bytecode) from `classes/` and `extensions/*/classes/` into both the game's and the server's game data. Icons and any other files there are not packed. Packed games load their classes and globals before the shared tree and the first scene.
+
+`custom.shadecustom` is packed in the binary format into each build that a `service custom` service reaches, holding only the services that build gets (the game's copy without ServerScripts and SpawnableScripts), together with the `scripts/Custom/<Service>/` files of those services.
 
 ## Example: a service that hands out internal items
 

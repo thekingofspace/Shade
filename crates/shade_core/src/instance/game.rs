@@ -6,6 +6,7 @@ use crate::vfs::Vfs;
 pub const GAME_NAME: &str = "Game";
 pub const SERVER_NAME: &str = "Server";
 pub const SHARED_NAME: &str = "Shared";
+pub const CUSTOM_NAME: &str = "Custom";
 
 fn named_root(name: &str) -> Instance {
     let root = Instance::new_of(&DATA_MODEL);
@@ -78,6 +79,95 @@ pub fn ensure_shared_services(shared: &Instance) {
     ensure_scoped(shared, ServiceScope::in_shared);
 }
 
+pub fn new_custom_tree() -> Instance {
+    let custom = named_root(CUSTOM_NAME);
+    ensure_custom_services(&custom);
+    custom
+}
+
+pub fn ensure_custom_services(custom: &Instance) {
+    for child in custom.children() {
+        if child.is_service() && child.class().meta.custom.is_none() {
+            child.reparent_detached();
+        }
+    }
+    ensure_scoped(custom, ServiceScope::in_custom);
+}
+
+pub fn is_custom_panel_service(instance: &Instance) -> bool {
+    instance.is_service() && instance.class().meta.scope.in_custom()
+}
+
+pub fn custom_leftovers(custom: &Instance) -> Vec<Instance> {
+    custom
+        .children()
+        .into_iter()
+        .filter(|child| !is_custom_panel_service(child) && !child.class().meta.custom.is_some_and(|shape| shape.placeholder))
+        .collect()
+}
+
+pub struct ServiceMove {
+    pub instance: Instance,
+    pub from: Instance,
+    pub index: Option<usize>,
+    pub adopted: bool,
+}
+
+pub fn settle_custom_services(custom: &Instance, others: &[Instance]) -> Vec<ServiceMove> {
+    let mut strays: Vec<(usize, Instance)> = others
+        .iter()
+        .flat_map(Instance::children)
+        .filter(is_custom_panel_service)
+        .map(|stray| (stray.subtree_size(usize::MAX), stray))
+        .collect();
+    strays.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
+    let mut moves = Vec::new();
+    for (_, stray) in strays {
+        let Some(from) = stray.parent() else {
+            continue;
+        };
+        let index = stray.child_index();
+        let adopted = custom.find_first_child_of_class(stray.class_name()).is_none();
+        let target = adopted.then_some(custom);
+        if stray.move_service(target, None).is_ok() {
+            moves.push(ServiceMove { instance: stray, from, index, adopted });
+        }
+    }
+    moves
+}
+
+pub fn describe_settled(moves: &[ServiceMove]) -> Vec<String> {
+    moves
+        .iter()
+        .map(|moved| {
+            let tree = match moved.from.name().as_str() {
+                SHARED_NAME => String::from("the shared tree"),
+                SERVER_NAME => String::from("the server tree"),
+                _ => String::from("the scene"),
+            };
+            if moved.adopted {
+                format!("{} is a `service custom` service now, so it moved with its children from {tree} into the Custom panel", moved.instance.name())
+            } else {
+                format!("{} is a `service custom` service now and the Custom panel already has one, so the copy in {tree} was removed", moved.instance.name())
+            }
+        })
+        .collect()
+}
+
+fn reaches(scope: ServiceScope, server: bool) -> bool {
+    scope.custom_reach().is_some_and(|reach| if server { reach.server() } else { reach.client() })
+}
+
+fn attach_custom(target: &Instance, custom: &Instance, server: bool) {
+    remove_services(target, ServiceScope::in_custom);
+    for service in custom.children() {
+        if service.is_service() && reaches(service.class().meta.scope, server) && target.find_first_child_of_class(service.class_name()).is_none() {
+            service.deep_clone_keeping_seeds().attach_unchecked(target);
+        }
+    }
+    ensure_scoped(target, |scope| reaches(scope, server));
+}
+
 pub fn ensure_server_services(server: &Instance) {
     remove_services(server, |scope| scope == ServiceScope::Client);
     ensure_scoped(server, ServiceScope::in_server);
@@ -125,30 +215,33 @@ pub fn strip_server_only_scripts(root: &Instance) {
     }
 }
 
-pub fn compose_client_game(scene: &Instance, shared: &Instance, vfs: Option<Vfs>) -> Instance {
+pub fn compose_client_game(scene: &Instance, shared: &Instance, custom: &Instance, vfs: Option<Vfs>) -> Instance {
     let game = scene.deep_clone_keeping_seeds();
     remove_services(&game, |scope| matches!(scope, ServiceScope::Studio | ServiceScope::Server));
     attach_shared(&game, shared);
+    attach_custom(&game, custom, false);
     strip_server_only_scripts(&game);
     attach_vfs(&game, vfs);
     game
 }
 
-pub fn compose_boot_game(shared: &Instance, vfs: Option<Vfs>) -> Instance {
+pub fn compose_boot_game(shared: &Instance, custom: &Instance, vfs: Option<Vfs>) -> Instance {
     let game = empty_game();
     ensure_scene_services(&game, None);
     attach_shared(&game, shared);
+    attach_custom(&game, custom, false);
     strip_server_only_scripts(&game);
     attach_vfs(&game, vfs);
     game
 }
 
-pub fn compose_server_game(server_tree: &Instance, shared: &Instance, vfs: Option<Vfs>) -> Instance {
+pub fn compose_server_game(server_tree: &Instance, shared: &Instance, custom: &Instance, vfs: Option<Vfs>) -> Instance {
     let server = server_tree.deep_clone_keeping_seeds();
     server.set_name_raw(SERVER_NAME.to_string());
     remove_services(&server, |scope| !scope.in_server());
     ensure_server_services(&server);
     attach_shared(&server, shared);
+    attach_custom(&server, custom, true);
     attach_vfs(&server, vfs);
     server
 }
@@ -159,17 +252,21 @@ pub fn get_service(game: &Instance, class_name: &str) -> Option<Instance> {
         .find(|child| child.is_service() && child.class_name() == class_name)
 }
 
-pub fn in_game_storage(instance: &Instance) -> bool {
+pub fn is_inert_service(instance: &Instance) -> bool {
+    instance.is_service() && (instance.class_name() == GAME_STORAGE.name || instance.class().meta.scope.in_custom())
+}
+
+pub fn in_inert_storage(instance: &Instance) -> bool {
     std::iter::once(instance.clone())
         .chain(instance.ancestors())
         .find(Instance::is_service)
-        .is_some_and(|service| service.class_name() == GAME_STORAGE.name)
+        .is_some_and(|service| is_inert_service(&service))
 }
 
 pub fn live_descendants(game: &Instance) -> Vec<Instance> {
     let mut found = Vec::new();
     for child in game.children() {
-        if child.is_service() && child.class_name() == GAME_STORAGE.name {
+        if is_inert_service(&child) {
             continue;
         }
         let descendants = child.cached_descendants();
@@ -200,7 +297,7 @@ pub fn live_matching(game: &Instance, key: &'static str, filter: fn(&Instance) -
     }
     let mut items = Vec::new();
     for child in game.children() {
-        if child.is_service() && child.class_name() == GAME_STORAGE.name {
+        if is_inert_service(&child) {
             continue;
         }
         if filter(&child) {

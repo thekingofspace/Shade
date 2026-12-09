@@ -20,13 +20,31 @@ impl Model for InstanceModel {
     type Meta = ClassMeta;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ServiceScope {
     Client,
     Server,
     Both,
     Shared,
     Studio,
+    Custom(CustomReach),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CustomReach {
+    Client,
+    Server,
+    Both,
+}
+
+impl CustomReach {
+    pub fn client(self) -> bool {
+        matches!(self, Self::Client | Self::Both)
+    }
+
+    pub fn server(self) -> bool {
+        matches!(self, Self::Server | Self::Both)
+    }
 }
 
 impl ServiceScope {
@@ -40,6 +58,17 @@ impl ServiceScope {
 
     pub fn in_shared(self) -> bool {
         self == Self::Shared
+    }
+
+    pub fn in_custom(self) -> bool {
+        matches!(self, Self::Custom(_))
+    }
+
+    pub fn custom_reach(self) -> Option<CustomReach> {
+        match self {
+            Self::Custom(reach) => Some(reach),
+            _ => None,
+        }
     }
 }
 

@@ -120,6 +120,7 @@ pub struct LoadedProject {
     pub game: Instance,
     pub server: Instance,
     pub shared: Instance,
+    pub custom: Instance,
     pub environment: Environment,
     pub models: HashSet<String>,
     pub assets: AssetTree,
@@ -146,13 +147,18 @@ pub fn load_project(root: &Path, create: bool) -> Result<LoadedProject, ProjectE
     let game = project.load_scene(&scene, Some(vfs.clone()))?;
     let server = project.load_server()?;
     let shared = project.load_shared()?;
+    let custom = project.load_custom()?;
+    let settled = shade_core::instance::game::settle_custom_services(&custom, &[shared.clone(), server.clone(), game.clone()]);
+    for line in shade_core::instance::game::describe_settled(&settled) {
+        shade_core::custom::report(shade_core::custom::Diagnostic::warning(shade_core::project::CUSTOM_FILE, 1, format!("{line}; save to keep the change")));
+    }
     populate_file_storage(&game, &project);
     let environment = Environment::load(project.root()).map_err(ProjectError::Invalid)?;
     let assets = scan_project(&project);
     shade_core::typedefs::write_to(project.root()).map_err(ProjectError::Io)?;
     let models = model_names(&game);
     let missing_extensions = crate::compile::missing_extensions(&project);
-    Ok(LoadedProject { project, vfs, scene, game, server, shared, environment, models, assets, missing_extensions })
+    Ok(LoadedProject { project, vfs, scene, game, server, shared, custom, environment, models, assets, missing_extensions })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -316,6 +322,7 @@ pub struct StudioState {
     pub edit_game: Instance,
     pub server_tree: Instance,
     pub shared_tree: Instance,
+    pub custom_tree: Instance,
     pub environment: Environment,
     pub models: HashSet<String>,
     pub selection: Option<Instance>,
@@ -448,6 +455,7 @@ impl StudioState {
             edit_game: loaded.game,
             server_tree: loaded.server,
             shared_tree: loaded.shared,
+            custom_tree: loaded.custom,
             environment: loaded.environment,
             models: loaded.models,
             selection: None,
@@ -541,6 +549,31 @@ impl StudioState {
         self.play.as_ref().map(|play| play.game.clone()).unwrap_or_else(|| self.shared_tree.clone())
     }
 
+    pub fn displayed_custom(&self) -> Instance {
+        self.play.as_ref().map(|play| play.game.clone()).unwrap_or_else(|| self.custom_tree.clone())
+    }
+
+    pub fn custom_panel(&self) -> Vec<Instance> {
+        let Some(play) = &self.play else {
+            return self.custom_tree.children();
+        };
+        let mut services: Vec<Instance> = play.game.children().into_iter().filter(shade_core::instance::game::is_custom_panel_service).collect();
+        if let Some(server) = &play.server {
+            services.extend(
+                server
+                    .game()
+                    .children()
+                    .into_iter()
+                    .filter(|service| service.class().meta.scope == shade_core::instance::ServiceScope::Custom(shade_core::instance::CustomReach::Server)),
+            );
+        }
+        services
+    }
+
+    pub fn trees(&self) -> [Instance; 4] {
+        [self.edit_game.clone(), self.shared_tree.clone(), self.server_tree.clone(), self.custom_tree.clone()]
+    }
+
     pub fn data_model(&self) -> Option<DataModel> {
         self.displayed_game().cast()
     }
@@ -552,6 +585,8 @@ impl StudioState {
             ScriptTree::Shared
         } else if within(&self.server_tree) {
             ScriptTree::Server
+        } else if within(&self.custom_tree) {
+            ScriptTree::Custom
         } else if within(&self.edit_game) {
             ScriptTree::Scene
         } else {
@@ -569,7 +604,7 @@ impl StudioState {
             return;
         }
         let tree = self.script_tree(instance);
-        let trees = [self.edit_game.clone(), self.shared_tree.clone(), self.server_tree.clone()];
+        let trees = self.trees();
         self.script_files.detach(self.project.root(), instance, &trees, tree);
     }
 
@@ -688,6 +723,7 @@ impl StudioState {
             (self.edit_game.clone(), self.scene.as_str()),
             (self.shared_tree.clone(), self.scene.as_str()),
             (self.server_tree.clone(), self.scene.as_str()),
+            (self.custom_tree.clone(), self.scene.as_str()),
         ])
         .into_iter()
         .filter(|planned| planned.from.is_some() && !planned.copy)
@@ -710,6 +746,7 @@ impl StudioState {
             (self.edit_game.clone(), self.scene.as_str()),
             (self.shared_tree.clone(), self.scene.as_str()),
             (self.server_tree.clone(), self.scene.as_str()),
+            (self.custom_tree.clone(), self.scene.as_str()),
         ]);
         let templates = template_map(&moves);
         apply_source_paths(&moves);
@@ -720,9 +757,10 @@ impl StudioState {
         let snapshots = shade_core::project::snapshot_scene(&self.edit_game).and_then(|scene| {
             let server = shade_core::project::snapshot_scene(&self.server_tree)?;
             let shared = shade_core::project::snapshot_scene(&self.shared_tree)?;
-            Ok((scene, server, shared))
+            let custom = shade_core::project::snapshot_scene(&self.custom_tree)?;
+            Ok((scene, server, shared, custom))
         });
-        let (scene_snapshot, server_snapshot, shared_snapshot) = match snapshots {
+        let (scene_snapshot, server_snapshot, shared_snapshot, custom_snapshot) = match snapshots {
             Ok(snapshots) => snapshots,
             Err(error) => {
                 self.modal = Some(StudioModal::Error(format!("Could not save: {error}")));
@@ -748,6 +786,10 @@ impl StudioState {
                 .and_then(|bytes| write(project.server_path(), bytes))
                 .and_then(|_| encode(shared_snapshot))
                 .and_then(|bytes| write(project.shared_path(), bytes))
+                .and_then(|_| match custom_snapshot.children.is_empty() && !project.custom_path().exists() {
+                    true => Ok(()),
+                    false => encode(custom_snapshot).and_then(|bytes| write(project.custom_path(), bytes)),
+                })
                 .map_err(|error| format!("Save failed: {error}"))
                 .and_then(|_| {
                     if problems.is_empty() {

@@ -7,12 +7,12 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 use shade_core::environment::{Environment, EnvironmentKey, EnvironmentScope, KEY_DIRECTORY, KEY_FILE};
-use shade_core::layout::{SERVER_FOLDER, sanitize, sync_containers};
+use shade_core::layout::{CUSTOM_FOLDER, SERVER_FOLDER, sanitize, sync_containers};
 use shade_core::net::NetworkRole;
 use shade_core::output::{OutputLevel, OutputLocation, OutputSink};
 use shade_core::pack::{MetaError, MetaSource, PackBuild, PackReport, PackSource, PakGroups};
 use shade_core::project::{
-    ASSETS_DIR, BuildMethod, PROJECT_FILE, Project, SCENES_DIR, SCRIPTS_DIR, SERVER_FILE, SHARED_FILE, compile_tree_file,
+    ASSETS_DIR, BuildMethod, CUSTOM_FILE, PROJECT_FILE, Project, SCENES_DIR, SCRIPTS_DIR, SERVER_FILE, SHARED_FILE, compile_tree_file,
 };
 
 use crate::state::StudioEvent;
@@ -934,6 +934,11 @@ pub fn publish_staged(staging: &Path, folder: &Path) -> Result<(), String> {
     std::fs::rename(staging, folder).map_err(|error| format!("Could not move the new build into {}: {error}", folder.display()))
 }
 
+fn compiled_custom_tree(source: &Path, server: bool) -> Result<Option<Vec<u8>>, String> {
+    let bytes = std::fs::read(source).map_err(|error| format!("{}: {error}", source.display()))?;
+    shade_core::project::compile_custom_tree_file(&bytes, server).map_err(|error| format!("{}: {error}", source.display()))
+}
+
 fn compiled_client_tree(source: &Path) -> Result<Vec<u8>, String> {
     let bytes = std::fs::read(source).map_err(|error| format!("{}: {error}", source.display()))?;
     shade_core::project::compile_client_tree_file(&bytes).map_err(|error| format!("{}: {error}", source.display()))
@@ -1042,23 +1047,35 @@ enum Reach {
     Both,
 }
 
-fn default_paths(project: &Project) -> Result<Vec<(String, Reach)>, String> {
+fn custom_reach(service: &shade_core::instance::Instance) -> Option<Reach> {
+    let reach = service.is_service().then(|| service.class().meta.scope.custom_reach()).flatten()?;
+    Some(match reach {
+        shade_core::instance::CustomReach::Client => Reach::Client,
+        shade_core::instance::CustomReach::Server => Reach::Server,
+        shade_core::instance::CustomReach::Both => Reach::Both,
+    })
+}
+
+fn default_paths(project: &Project, custom: &shade_core::instance::Instance) -> Result<Vec<(String, Reach)>, String> {
     let mut found = Vec::new();
-    let mut add = |tree: &shade_core::instance::Instance, fallback: Reach| {
+    let mut add = |tree: &shade_core::instance::Instance, fallback: Option<Reach>| {
         for (container, base) in sync_containers(tree) {
             let service = std::iter::once(container.clone()).chain(container.ancestors()).find(|instance| instance.is_service());
             let reach = match service.as_ref().map(|service| service.class_name()) {
-                Some("ServerScriptService") => Reach::Server,
-                Some("LoadingService") => Reach::Client,
-                _ => fallback,
+                Some("ServerScriptService") => Some(Reach::Server),
+                Some("LoadingService") => Some(Reach::Client),
+                _ => service.as_ref().and_then(custom_reach).or(fallback),
             };
-            found.push((base, reach));
+            if let Some(reach) = reach {
+                found.push((base, reach));
+            }
         }
     };
-    add(&project.load_shared().map_err(|error| format!("{SHARED_FILE}: {error}"))?, Reach::Both);
-    add(&project.load_server().map_err(|error| format!("{SERVER_FILE}: {error}"))?, Reach::Server);
+    add(&project.load_shared().map_err(|error| format!("{SHARED_FILE}: {error}"))?, Some(Reach::Both));
+    add(&project.load_server().map_err(|error| format!("{SERVER_FILE}: {error}"))?, Some(Reach::Server));
+    add(custom, None);
     for scene in project.scene_names() {
-        add(&project.load_scene(&scene, None).map_err(|error| format!("{scene}: {error}"))?, Reach::Client);
+        add(&project.load_scene(&scene, None).map_err(|error| format!("{scene}: {error}"))?, Some(Reach::Client));
     }
     Ok(found)
 }
@@ -1070,15 +1087,25 @@ fn pack_files(project: &Project, server: bool) -> Result<PackFiles, String> {
         let shared = if server { compiled_tree(&project.shared_path())? } else { compiled_client_tree(&project.shared_path())? };
         files.insert(SHARED_FILE.to_string(), PackSource::Bytes(shared));
     }
+    if project.custom_path().exists()
+        && let Some(custom) = compiled_custom_tree(&project.custom_path(), server)?
+    {
+        files.insert(CUSTOM_FILE.to_string(), PackSource::Bytes(custom));
+    }
     collect_tree(&project.assets_dir(), ASSETS_DIR, &|_| false, &mut files)?;
     let scripts = project.scripts_dir();
     let server_scripts = scripts.join(SERVER_FOLDER);
+    let custom_scripts = scripts.join(CUSTOM_FOLDER);
     let loading = if server { LoadingSources::default() } else { LoadingSources::read(project) };
     let wanted = |reach: Reach| reach == Reach::Both || reach == if server { Reach::Server } else { Reach::Client };
-    let paths = default_paths(project)?;
+    let custom = project.load_custom().map_err(|error| format!("{CUSTOM_FILE}: {error}"))?;
+    let custom_folders: Vec<(String, bool)> = custom.children().iter().map(|service| (sanitize(&service.name()), custom_reach(service).is_some_and(wanted))).collect();
+    let custom_folder = |path: &Path, reached: bool| path.file_name().is_some_and(|name| custom_folders.iter().any(|(folder, reach)| *reach == reached && name == folder.as_str()));
+    let paths = default_paths(project, &custom)?;
     let own: std::collections::BTreeSet<&str> = paths.iter().filter(|(_, reach)| wanted(*reach)).map(|(base, _)| base.as_str()).collect();
     let foreign: Vec<PathBuf> = paths.iter().filter(|(base, reach)| !wanted(*reach) && !own.contains(base.as_str())).map(|(base, _)| project.resolve(base)).collect();
-    let excluded = |path: &Path| foreign.iter().any(|foreign| foreign == path) || (!server && path == server_scripts);
+    let foreign_custom = |path: &Path| path.parent() == Some(custom_scripts.as_path()) && if server { !custom_folder(path, true) } else { custom_folder(path, false) && !custom_folder(path, true) };
+    let excluded = |path: &Path| foreign.iter().any(|foreign| foreign == path) || (!server && path == server_scripts) || foreign_custom(path);
     if server {
         if project.server_path().exists() {
             files.insert(SERVER_FILE.to_string(), PackSource::Bytes(compiled_tree(&project.server_path())?));
@@ -1088,7 +1115,7 @@ fn pack_files(project: &Project, server: bool) -> Result<PackFiles, String> {
             SCRIPTS_DIR,
             &|path| {
                 excluded(path)
-                    || (path.parent() == Some(scripts.as_path()) && path.is_dir() && path != server_scripts && path.file_name().is_some_and(|name| name != "Shared"))
+                    || (path.parent() == Some(scripts.as_path()) && path.is_dir() && path != server_scripts && path.file_name().is_some_and(|name| name != "Shared" && name != CUSTOM_FOLDER))
             },
             &loading,
             &mut files,
@@ -1356,6 +1383,52 @@ mod tests {
         let service = game::get_service(tree, class).unwrap();
         service.set_property("DefaultPath", Variant::String(default_path.to_string())).unwrap();
         service
+    }
+
+    #[test]
+    fn custom_tree_is_packed_for_the_runtimes_it_reaches() {
+        let _classes = crate::class_sync::CUSTOM_CLASSES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::class_sync::install_classes(&[
+            ("PackPlayers", "class PackPlayers\nservice custom\n"),
+            ("PackLedger", "class PackLedger\nservice custom server\n"),
+            ("PackHud", "class PackHud\nservice custom client\n"),
+        ]);
+        let root = std::env::temp_dir().join(format!("shade-custom-pack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = Project::create(root.join("Game"), "Game").unwrap();
+        for server in [false, true] {
+            assert!(!pack_files(&project, server).unwrap().contains_key(CUSTOM_FILE), "no custom file, nothing packed");
+        }
+        let custom = project.load_custom().unwrap();
+        add("ModuleScript", "Roster", &game::get_service(&custom, "PackPlayers").unwrap());
+        add("ServerScript", "Tick", &game::get_service(&custom, "PackPlayers").unwrap());
+        add("ModuleScript", "Secrets", &game::get_service(&custom, "PackLedger").unwrap());
+        add("ModuleScript", "Layout", &game::get_service(&custom, "PackHud").unwrap());
+        project.create_scene("Custom").unwrap();
+        let scene = project.load_scene("Custom", None).unwrap();
+        add("Script", "Intro", &game::get_service(&scene, "GameScriptService").unwrap());
+        let moves = plan_script_layout(&[(custom.clone(), project.start_scene()), (scene.clone(), "Custom")]);
+        apply_source_paths(&moves);
+        assert!(execute_moves(&project, &moves, &template_map(&moves)).is_empty());
+        project.write_custom(&custom).unwrap();
+        project.write_scene("Custom", &scene).unwrap();
+
+        let client = pack_files(&project, false).unwrap();
+        let server = pack_files(&project, true).unwrap();
+        let scripts = |packed: &PackFiles| packed.keys().filter(|file| file.starts_with("scripts/Custom/")).cloned().collect::<Vec<_>>();
+        assert_eq!(scripts(&client), ["scripts/Custom/Intro.luau", "scripts/Custom/PackHud/Layout.luau", "scripts/Custom/PackPlayers/Roster.luau"], "a scene named Custom keeps its scripts");
+        assert_eq!(scripts(&server), ["scripts/Custom/PackLedger/Secrets.luau", "scripts/Custom/PackPlayers/Roster.luau", "scripts/Custom/PackPlayers/Tick.Server.luau"]);
+        for (packed, expected, tick) in [(&client, ["PackHud", "PackPlayers"], false), (&server, ["PackLedger", "PackPlayers"], true)] {
+            let bytes = bytes(&packed[CUSTOM_FILE]);
+            assert!(shade_core::binary::is_binary(&bytes));
+            let tree = shade_core::project::parse_tree_file(&bytes).unwrap();
+            let mut classes: Vec<&str> = tree.children.iter().map(|child| child.class.as_str()).collect();
+            classes.sort();
+            assert_eq!(classes, expected);
+            let players = tree.children.iter().find(|child| child.class == "PackPlayers").unwrap();
+            assert_eq!(players.children.iter().any(|child| child.name == "Tick"), tick);
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

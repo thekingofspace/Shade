@@ -79,6 +79,7 @@ impl Edit {
             Self::Parent { instance, from, to, from_index, to_index } => {
                 let (target, index) = if forward { (to, to_index) } else { (from, from_index) };
                 match (target, index) {
+                    _ if instance.is_service() => instance.move_service(target.as_ref(), *index),
                     (Some(target), Some(index)) => instance.set_parent_at(Some(target), *index),
                     _ => instance.set_parent(target.as_ref()),
                 }

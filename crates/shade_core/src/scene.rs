@@ -21,6 +21,7 @@ pub struct ActiveProject {
     pub project: Project,
     pub vfs: Vfs,
     pub shared: Instance,
+    pub custom: Instance,
     pub environment: Option<Environment>,
 }
 
@@ -28,8 +29,9 @@ impl ActiveProject {
     pub fn new(project: Project) -> Result<Self, crate::project::ProjectError> {
         let vfs = project.vfs();
         let shared = project.load_shared()?;
+        let custom = project.load_custom()?;
         let environment = Environment::load(project.root()).ok();
-        Ok(Self { project, vfs, shared, environment })
+        Ok(Self { project, vfs, shared, custom, environment })
     }
 }
 
@@ -160,7 +162,7 @@ impl SceneDirector {
             let result = project
                 .project
                 .load_scene(&scene, Some(project.vfs.clone()))
-                .map(|loaded| game::compose_client_game(&loaded, &project.shared, Some(project.vfs.clone())))
+                .map(|loaded| game::compose_client_game(&loaded, &project.shared, &project.custom, Some(project.vfs.clone())))
                 .map_err(|error| format!("Failed to load scene {scene}: {error}"));
             let notes = result.as_ref().map(|game| crate::sar::attach_kept(game, &kept)).unwrap_or_default();
             let _ = sender.send(LoadedScene { generation, scene, result, notes });
@@ -267,7 +269,7 @@ pub fn launch_boot_runtime(project: &ActiveProject, shared: &Instance, output: &
     if !loading.descendants().iter().any(|instance| instance.class_name() == "Script") {
         return None;
     }
-    let game = crate::instance::game::compose_boot_game(shared, Some(project.vfs.clone()));
+    let game = crate::instance::game::compose_boot_game(shared, &project.custom, Some(project.vfs.clone()));
     let config = RuntimeConfig::new(project.project.root(), output.clone(), scenes.clone())
         .with_persistent(Some(scenes.persistent_globals()))
         .in_studio(scenes.is_studio())

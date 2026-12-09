@@ -129,9 +129,10 @@ fn target_for(context: &StudioContext, destination: Destination) -> Option<Insta
 }
 
 fn used_paths(context: &StudioContext) -> HashSet<String> {
-    [&context.state.edit_game, &context.state.shared_tree, &context.state.server_tree]
-        .into_iter()
-        .flat_map(|tree| tree.descendants())
+    context.state
+        .trees()
+        .iter()
+        .flat_map(Instance::descendants)
         .filter_map(|instance| match instance.get_property("SourcePath") {
             Ok(Variant::String(path)) if !path.is_empty() => Some(path),
             _ => None,

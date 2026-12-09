@@ -39,7 +39,7 @@ use parking_lot::{Mutex, RwLock};
 use uuid::Uuid;
 
 pub use class::{
-    ChildResolver, ClassDescriptor, ClassExt, ClassMeta, ClassRegistry, ClassState, InstanceModel, MethodTable,
+    ChildResolver, ClassDescriptor, ClassExt, ClassMeta, ClassRegistry, ClassState, CustomReach, InstanceModel, MethodTable,
     PropertyDescriptor, ServiceScope, any_live, class_registry, creatable_classes, is_builtin_class, live_count, register_classes, service_classes, set_custom_classes,
 };
 pub use handles::{
@@ -988,6 +988,21 @@ impl Instance {
         self.reparent_at(parent, false, Some(index))
     }
 
+    pub fn move_service(&self, parent: Option<&Instance>, index: Option<usize>) -> Result<(), InstanceError> {
+        if !self.is_service() {
+            return Err(InstanceError::ParentLocked(format!("{} is not a service", self.full_name())));
+        }
+        if let Some(parent) = parent {
+            if !parent.is_data_model() {
+                return Err(InstanceError::ParentLocked(format!("{} can only be parented to a DataModel root", self.full_name())));
+            }
+            if parent.children().iter().any(|child| child != self && child.class_name() == self.class_name()) {
+                return Err(InstanceError::ParentLocked(format!("{} already has a {}", parent.name(), self.class_name())));
+            }
+        }
+        self.reparent_at(parent, true, index)
+    }
+
     pub(crate) fn attach_unchecked_at(&self, parent: &Instance, index: Option<usize>) {
         let _ = self.reparent_at(Some(parent), true, index);
     }
@@ -1488,7 +1503,7 @@ mod tests {
         let copy = part.deep_clone();
         assert_ne!(copy.seed(), part.seed());
         assert_eq!(copy.seed(), uuid_seed(copy.uuid()));
-        let game = game::compose_client_game(&scene, &game::new_shared_tree(), None);
+        let game = game::compose_client_game(&scene, &game::new_shared_tree(), &game::new_custom_tree(), None);
         let played = game.find_first_child_of_class("Workspace").unwrap().find_first_child("Part", false).unwrap();
         assert_ne!(played.uuid(), part.uuid());
         assert_eq!(played.seed(), part.seed());

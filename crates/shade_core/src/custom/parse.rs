@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::instance::CustomReach;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClassError {
     pub line: u32,
@@ -80,6 +82,22 @@ pub enum ServiceDecl {
     Client,
     Server,
     Shared,
+    Custom(CustomReach),
+}
+
+fn parse_service(text: &str, line: u32) -> Result<ServiceDecl, ClassError> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    match words.as_slice() {
+        [] | ["both"] => Ok(ServiceDecl::Both),
+        ["client"] => Ok(ServiceDecl::Client),
+        ["server"] => Ok(ServiceDecl::Server),
+        ["shared"] => Ok(ServiceDecl::Shared),
+        ["custom"] | ["custom", "both"] => Ok(ServiceDecl::Custom(CustomReach::Both)),
+        ["custom", "client"] => Ok(ServiceDecl::Custom(CustomReach::Client)),
+        ["custom", "server"] => Ok(ServiceDecl::Custom(CustomReach::Server)),
+        ["custom", ..] => Err(ClassError::new(line, format!("`service custom` takes nothing or one of client, server, both, not \"{}\"", words[1..].join(" ")))),
+        _ => Err(ClassError::new(line, format!("`service` takes nothing, one of client, server, shared, both, or custom followed by an optional client, server or both, not \"{text}\""))),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -716,14 +734,7 @@ fn parse_as(source: &str, kind: DeclKind) -> Result<ClassDecl, Vec<ClassError>> 
             },
             "service" => match (&decl.service, rest) {
                 (Some((_, first)), _) => Err(ClassError::new(line, format!("`service` appears twice (first on line {first})"))),
-                (None, scope) => match scope {
-                    "" | "both" => Ok(ServiceDecl::Both),
-                    "client" => Ok(ServiceDecl::Client),
-                    "server" => Ok(ServiceDecl::Server),
-                    "shared" => Ok(ServiceDecl::Shared),
-                    other => Err(ClassError::new(line, format!("`service` takes nothing or one of client, server, shared, both, not \"{other}\""))),
-                }
-                .map(|scope| decl.service = Some((scope, line))),
+                (None, scope) => parse_service(scope, line).map(|scope| decl.service = Some((scope, line))),
             },
             INTERNAL => match (decl.internal, rest) {
                 (Some(first), _) => Err(ClassError::new(line, format!("`{INTERNAL}` appears twice (first on line {first})"))),
@@ -881,11 +892,28 @@ mod tests {
     #[test]
     fn service_lines_take_an_optional_scope() {
         assert_eq!(parse("class A").unwrap().service, None);
-        for (line, scope) in [("service", ServiceDecl::Both), ("service both", ServiceDecl::Both), ("service client", ServiceDecl::Client), ("service server", ServiceDecl::Server), ("service shared", ServiceDecl::Shared)] {
+        for (line, scope) in [
+            ("service", ServiceDecl::Both),
+            ("service both", ServiceDecl::Both),
+            ("service client", ServiceDecl::Client),
+            ("service server", ServiceDecl::Server),
+            ("service shared", ServiceDecl::Shared),
+            ("service custom", ServiceDecl::Custom(CustomReach::Both)),
+            ("service custom both", ServiceDecl::Custom(CustomReach::Both)),
+            ("service  custom   client", ServiceDecl::Custom(CustomReach::Client)),
+            ("service custom server", ServiceDecl::Custom(CustomReach::Server)),
+        ] {
             assert_eq!(parse(&format!("class A\n\n{line}")).unwrap().service, Some((scope, 3)), "{line}");
         }
         assert_eq!(errors("class A\nservice\nservice client"), [(3, String::from("`service` appears twice (first on line 2)"))]);
-        assert_eq!(errors("class A\nservice everywhere"), [(2, String::from("`service` takes nothing or one of client, server, shared, both, not \"everywhere\""))]);
+        assert_eq!(errors("class A\nservice custom\nservice custom server"), [(3, String::from("`service` appears twice (first on line 2)"))]);
+        assert_eq!(
+            errors("class A\nservice everywhere"),
+            [(2, String::from("`service` takes nothing, one of client, server, shared, both, or custom followed by an optional client, server or both, not \"everywhere\""))]
+        );
+        assert_eq!(errors("class A\nservice client custom"), [(2, String::from("`service` takes nothing, one of client, server, shared, both, or custom followed by an optional client, server or both, not \"client custom\""))]);
+        assert_eq!(errors("class A\nservice custom shared"), [(2, String::from("`service custom` takes nothing or one of client, server, both, not \"shared\""))]);
+        assert_eq!(errors("class A\nservice custom client server"), [(2, String::from("`service custom` takes nothing or one of client, server, both, not \"client server\""))]);
     }
 
     #[test]

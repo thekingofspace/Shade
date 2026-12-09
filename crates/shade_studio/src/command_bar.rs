@@ -21,29 +21,36 @@ pub enum CommandTarget {
     Scene,
     Shared,
     Server,
+    Custom,
 }
 
 impl CommandTarget {
-    pub fn choices(playing: bool) -> &'static [CommandTarget] {
-        if playing { &[CommandTarget::Scene, CommandTarget::Server] } else { &[CommandTarget::Scene, CommandTarget::Shared, CommandTarget::Server] }
+    pub fn choices(playing: bool, custom: bool) -> &'static [CommandTarget] {
+        match (playing, custom) {
+            (true, _) => &[CommandTarget::Scene, CommandTarget::Server],
+            (false, false) => &[CommandTarget::Scene, CommandTarget::Shared, CommandTarget::Server],
+            (false, true) => &[CommandTarget::Scene, CommandTarget::Shared, CommandTarget::Server, CommandTarget::Custom],
+        }
     }
 
     pub fn label(self, playing: bool) -> &'static str {
         match (self, playing) {
-            (CommandTarget::Scene | CommandTarget::Shared, true) => "Client",
+            (CommandTarget::Scene | CommandTarget::Shared | CommandTarget::Custom, true) => "Client",
             (CommandTarget::Scene, false) => "Scene",
             (CommandTarget::Shared, false) => "Shared",
+            (CommandTarget::Custom, false) => "Custom",
             (CommandTarget::Server, _) => "Server",
         }
     }
 
     pub fn hint(self, playing: bool) -> &'static str {
         match (self, playing) {
-            (CommandTarget::Scene | CommandTarget::Shared, true) => "Runs in the playing client",
+            (CommandTarget::Scene | CommandTarget::Shared | CommandTarget::Custom, true) => "Runs in the playing client",
             (CommandTarget::Server, true) => "Runs in the local play server",
             (CommandTarget::Scene, false) => "Runs against the open scene; changes can be undone",
             (CommandTarget::Shared, false) => "Runs against the shared tree (GameModuleService); changes can be undone",
             (CommandTarget::Server, false) => "Runs against the server tree (ServerScriptService); changes can be undone",
+            (CommandTarget::Custom, false) => "Runs against the Custom tree (`service custom` services); changes can be undone",
         }
     }
 }
@@ -82,7 +89,7 @@ impl CommandBar {
         self.source = self.recall.map(|index| self.history[index].clone()).unwrap_or_default();
     }
 
-    pub fn step(&mut self, delta: f64, roots: [&Instance; 3]) {
+    pub fn step(&mut self, delta: f64, roots: [&Instance; 4]) {
         self.runtimes.retain(|(game, _)| !game.is_destroyed() && roots.contains(&game));
         for (_, runtime) in &self.runtimes {
             runtime.step();
@@ -206,6 +213,7 @@ fn edit_root(context: &StudioContext, target: CommandTarget) -> Instance {
         CommandTarget::Scene => context.state.edit_game.clone(),
         CommandTarget::Shared => context.state.shared_tree.clone(),
         CommandTarget::Server => context.state.server_tree.clone(),
+        CommandTarget::Custom => context.state.custom_tree.clone(),
     }
 }
 
@@ -240,6 +248,7 @@ impl CommandTarget {
             "scene" | "client" => Some(CommandTarget::Scene),
             "shared" => Some(CommandTarget::Shared),
             "server" => Some(CommandTarget::Server),
+            "custom" => Some(CommandTarget::Custom),
             _ => None,
         }
     }
@@ -324,7 +333,7 @@ mod tests {
         }
         let old = old_scene.downgrade();
         drop(old_scene);
-        bar.step(0.016, [&scene, &shared, &server]);
+        bar.step(0.016, [&scene, &shared, &server, &game::new_custom_tree()]);
         assert_eq!(bar.runtimes.len(), 2);
         assert!(bar.runtimes.iter().all(|(root, _)| *root == scene || *root == shared));
         assert!(old.upgrade().is_none(), "the previous scene is freed once its command runtime is dropped");

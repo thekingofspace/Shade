@@ -90,8 +90,9 @@ fn serve(key: Option<[u8; 32]>, options: Options, hosted: bool) -> Result<(), St
     }
     let server_tree = project.load_server().map_err(|error| format!("Could not load server: {error}"))?;
     let shared = project.load_shared().map_err(|error| format!("Could not load shared modules: {error}"))?;
+    let custom = project.load_custom().map_err(|error| format!("Could not load the custom tree: {error}"))?;
     let vfs = project.vfs();
-    let server_game = game::compose_server_game(&server_tree, &shared, Some(vfs));
+    let server_game = game::compose_server_game(&server_tree, &shared, &custom, Some(vfs));
     let environment = shade_core::environment::Environment::load(project.root()).ok();
     let hub = NetworkHub::host(&options.bind).map_err(|error| format!("Could not listen on {}: {error}", options.bind))?;
     attach_network_extensions(&hub);

@@ -487,9 +487,9 @@ fn server_only_scripts_never_reach_clients() {
     let spawnable = SpawnableScript::new();
     spawnable.set_parent(Some(&modules)).unwrap();
     let scene = game::new_scene_game(None);
-    let client = game::compose_client_game(&scene, &shared, None);
+    let client = game::compose_client_game(&scene, &shared, &game::new_custom_tree(), None);
     assert!(!client.descendants().iter().any(|instance| instance.is_a("ServerScript") || instance.is_a("SpawnableScript")));
-    let server = game::compose_server_game(&game::new_server_game(), &shared, None);
+    let server = game::compose_server_game(&game::new_server_game(), &shared, &game::new_custom_tree(), None);
     assert_eq!(server.descendants().iter().filter(|instance| instance.is_a("ServerScript") || instance.is_a("SpawnableScript")).count(), 2);
     assert!(game::get_service(&server, "MessagingService").is_some());
     assert_eq!(shade_core::layout::class_for_file("Worker.Server.luau"), Some(("Worker", "ServerScript")));

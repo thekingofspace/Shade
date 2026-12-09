@@ -7,6 +7,7 @@ use crate::project::{Project, SCRIPT_EXTENSION, SCRIPTS_DIR};
 pub const SHARED_FOLDER: &str = "Shared";
 pub const SERVER_FOLDER: &str = "Server";
 pub const LOADING_FOLDER: &str = "Loading";
+pub const CUSTOM_FOLDER: &str = "Custom";
 pub const INIT_FILE: &str = "init";
 pub const SCRIPT_SUFFIX: &str = ".script.luau";
 pub const BEHAVIOUR_SUFFIX: &str = ".b.luau";
@@ -110,6 +111,10 @@ pub fn desired_script_path(instance: &Instance, scene: &str) -> Option<String> {
         "ServerScriptService" => segments.push(SERVER_FOLDER.into()),
         "LoadingService" => segments.push(LOADING_FOLDER.into()),
         _ if scope.in_shared() => segments.push(SHARED_FOLDER.into()),
+        other if scope.in_custom() || chain.first().is_some_and(|root| root.is_data_model() && root.name() == crate::instance::game::CUSTOM_NAME) => {
+            segments.push(CUSTOM_FOLDER.into());
+            segments.push(sanitize(other));
+        }
         "GameScriptService" => segments.push(sanitize(scene)),
         other if chain.first().is_some_and(|root| root.is_data_model() && root.name() == crate::instance::game::SERVER_NAME) => {
             segments.push(SERVER_FOLDER.into());

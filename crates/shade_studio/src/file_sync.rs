@@ -24,6 +24,7 @@ pub enum Target {
     Scene(String),
     Shared,
     Server,
+    Custom,
     Model(String),
 }
 
@@ -33,6 +34,7 @@ impl Target {
             Self::Scene(scene) => project.scene_path(scene),
             Self::Shared => project.shared_path(),
             Self::Server => project.server_path(),
+            Self::Custom => project.custom_path(),
             Self::Model(name) => project.assets_dir().join(format!("{name}.{MODEL_EXTENSION}")),
         }
     }
@@ -47,6 +49,7 @@ impl Target {
             Self::Scene(_) => TreeKind::Scene,
             Self::Shared => TreeKind::Shared,
             Self::Server => TreeKind::Server,
+            Self::Custom => TreeKind::Custom,
             Self::Model(_) => TreeKind::Model,
         }
     }
@@ -55,6 +58,7 @@ impl Target {
         match self {
             Self::Shared => ScriptTree::Shared,
             Self::Server => ScriptTree::Server,
+            Self::Custom => ScriptTree::Custom,
             Self::Scene(_) | Self::Model(_) => ScriptTree::Scene,
         }
     }
@@ -241,7 +245,7 @@ pub fn tick(context: &mut StudioContext, delta: f32) {
     sync.scanning = true;
     let known_models: Vec<Target> = sync.entries.keys().filter(|target| matches!(target, Target::Model(_))).cloned().collect();
     let primed = sync.primed;
-    let probes: Vec<Probe> = [Target::Scene(scene), Target::Shared, Target::Server]
+    let probes: Vec<Probe> = [Target::Scene(scene), Target::Shared, Target::Server, Target::Custom]
         .into_iter()
         .chain(known_models)
         .map(|target| {
@@ -322,6 +326,7 @@ fn root_of(context: &StudioContext, target: &Target) -> Option<Instance> {
         Target::Scene(_) => Some(context.state.edit_game.clone()),
         Target::Shared => Some(context.state.shared_tree.clone()),
         Target::Server => Some(context.state.server_tree.clone()),
+        Target::Custom => Some(context.state.custom_tree.clone()),
         Target::Model(name) => storage(context).and_then(|storage| storage.children().into_iter().find(|child| child.archivable() && &child.name() == name)),
     }
 }
@@ -494,6 +499,7 @@ fn finish(context: &mut StudioContext, target: &Target, label: &str, merged: Mer
         Target::Scene(_) => shade_core::instance::game::ensure_scene_services(&context.state.edit_game, None),
         Target::Shared => shade_core::instance::game::ensure_shared_services(&context.state.shared_tree),
         Target::Server => shade_core::instance::game::ensure_server_services(&context.state.server_tree),
+        Target::Custom => shade_core::instance::game::ensure_custom_services(&context.state.custom_tree),
         Target::Model(_) => {}
     }
     if was_dirty || !merged.conflicts.is_empty() {

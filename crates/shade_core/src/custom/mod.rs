@@ -17,7 +17,7 @@ pub use globals::{CustomGlobal, ENGINE_GLOBALS, GLOBAL_EXTENSION, create_global_
 pub use parse::{ClassDecl, ClassError, EventDecl, GlobalDecl, MethodDecl, Param, PropertyDecl, ServiceDecl, TypeDecl};
 pub use shape::{CATEGORY, CustomShape, CustomState, MAX_SLOTS, Slot, Stored, extra_values, intern, placeholder, store_raw, store_serialized, track};
 
-use crate::instance::{AssetFilter, ClassDescriptor, Instance, PropertyKind, ServiceScope, Variant, class_registry, is_builtin_class, set_custom_classes};
+use crate::instance::{AssetFilter, ClassDescriptor, CustomReach, Instance, PropertyKind, ServiceScope, Variant, class_registry, is_builtin_class, set_custom_classes};
 use crate::output::{OutputLevel, OutputLocation, OutputSink};
 use crate::scripting::Chunk;
 
@@ -463,6 +463,12 @@ pub fn generation() -> u64 {
 
 pub fn find(name: &str) -> Option<Arc<CustomClass>> {
     current().get(name).cloned()
+}
+
+pub fn service_locked_reason(instance: &Instance) -> Option<String> {
+    let shape = instance.class().meta.custom.filter(|shape| shape.service.is_some() && !shape.placeholder)?;
+    let path = find(shape.name).map(|class| class.class_path.clone()).unwrap_or_else(|| format!("{}.{CLASS_EXTENSION}", shape.name));
+    Some(format!("{} is the service {path} declares, so it can't be renamed or deleted by hand; change or delete the class file instead", instance.name()))
 }
 
 pub fn behaviour_allowed(instance: &Instance) -> bool {
@@ -1313,6 +1319,7 @@ pub fn build(sources: impl Into<Sources>) -> Built {
             ServiceDecl::Client => ServiceScope::Client,
             ServiceDecl::Server => ServiceScope::Server,
             ServiceDecl::Shared => ServiceScope::Shared,
+            ServiceDecl::Custom(reach) => ServiceScope::Custom(reach),
         });
         let internal = decl.internal.is_some() || parent.as_ref().is_some_and(|parent| parent.internal);
         let all_traits: Vec<&'static str> = new_traits.iter().map(|trait_| trait_.name).chain(parent_traits.iter().copied()).collect();
@@ -1403,7 +1410,22 @@ pub fn install(built: Built) -> Vec<Diagnostic> {
             continue;
         };
         let message = match (old.service, class.service) {
+            (Some(ServiceScope::Custom(_)), after) if after.is_none_or(|after| !after.in_custom()) => format!(
+                "{} is no longer a `service custom` class; its instance and children stay in the Custom panel and are saved, but games no longer get them. Move the children where you need them, or add `service custom` back",
+                class.name
+            ),
             (Some(_), None) => format!("{} is no longer a service; existing {} instances stay where they are as ordinary instances", class.name, class.name),
+            (Some(before), Some(after)) if before.in_custom() && after.in_custom() && before != after => format!(
+                "{} now reaches {} instead of {}; its Custom panel instance and children are kept",
+                class.name,
+                reach_name(after),
+                reach_name(before)
+            ),
+            (Some(before), Some(after)) if after.in_custom() && !before.in_custom() => format!(
+                "{} is now a `service custom` class: the Custom panel keeps one instance (Studio moves the open {} copy there with its children when the panel has none); other copies are dropped, in scenes that aren't open the next time they load",
+                class.name,
+                scope_name(before)
+            ),
             (Some(before), Some(after)) if before != after => format!(
                 "{} moved from the {} to the {} service scope; trees outside the new scope drop it the next time they load, so copy anything you need first",
                 class.name,
@@ -1432,6 +1454,17 @@ pub fn scope_name(scope: ServiceScope) -> &'static str {
         ServiceScope::Both => "both",
         ServiceScope::Shared => "shared",
         ServiceScope::Studio => "studio",
+        ServiceScope::Custom(CustomReach::Both) => "custom",
+        ServiceScope::Custom(CustomReach::Client) => "custom client",
+        ServiceScope::Custom(CustomReach::Server) => "custom server",
+    }
+}
+
+fn reach_name(scope: ServiceScope) -> &'static str {
+    match scope.custom_reach() {
+        Some(CustomReach::Client) => "clients only",
+        Some(CustomReach::Server) => "the server only",
+        _ => "clients and the server",
     }
 }
 

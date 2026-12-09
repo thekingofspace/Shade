@@ -243,6 +243,7 @@ pub fn enter_project(commands: &mut Commands, settings: &mut StudioSettings, loa
         project: loaded.project.clone(),
         vfs: loaded.vfs.clone(),
         shared: loaded.shared.clone(),
+        custom: loaded.custom.clone(),
         environment: Some(loaded.environment.clone()),
     });
     commands.insert_resource(ActiveGame(Some(loaded.game.clone())));

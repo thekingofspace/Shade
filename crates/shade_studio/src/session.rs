@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use shade_core::environment::Environment;
 use shade_core::instance::Instance;
 use shade_core::output::{OutputEntry, OutputLevel, OutputLocation};
-use shade_core::project::{Project, SerializedInstance, decode_scene, decode_server, decode_shared, encode_snapshot, serialize_instance, snapshot_scene, write_atomic};
+use shade_core::project::{Project, SerializedInstance, decode_custom, decode_scene, decode_server, decode_shared, encode_snapshot, serialize_instance, snapshot_scene, write_atomic};
 use uuid::Uuid;
 
 use crate::settings::{PanelLayout, WindowState};
@@ -16,7 +16,7 @@ use crate::ui::StudioContext;
 
 pub const RELOAD_DIR: &str = "reload";
 const SESSION_FILE: &str = "session.json";
-const TREE_FILES: [&str; 3] = ["scene.json", "shared.json", "server.json"];
+const TREE_FILES: [&str; 4] = ["scene.json", "shared.json", "server.json", "custom.json"];
 const OUTPUT_LINES: usize = 2000;
 const FORMAT: u32 = 1;
 
@@ -116,13 +116,14 @@ pub struct Session {
 
 pub struct Captured {
     pub session: Session,
-    pub trees: [SerializedInstance; 3],
+    pub trees: [SerializedInstance; 4],
 }
 
 pub struct Resumed {
     pub directory: PathBuf,
     pub session: Session,
     pub trees: [Vec<u8>; 3],
+    pub custom: Option<Vec<u8>>,
 }
 
 fn ribbon_name(tab: RibbonTab) -> String {
@@ -153,18 +154,19 @@ fn settings_tab(name: &str) -> SettingsTab {
     }
 }
 
-pub fn capture_trees(scene: &Instance, shared: &Instance, server: &Instance) -> Result<[SerializedInstance; 3], String> {
+pub fn capture_trees(scene: &Instance, shared: &Instance, server: &Instance, custom: &Instance) -> Result<[SerializedInstance; 4], String> {
     let scene = serialize_instance(scene).ok_or("the scene is not archivable")?;
     let shared = snapshot_scene(shared).map_err(|error| format!("shared tree: {error}"))?;
     let server = snapshot_scene(server).map_err(|error| format!("server tree: {error}"))?;
-    Ok([scene, shared, server])
+    let custom = snapshot_scene(custom).map_err(|error| format!("custom tree: {error}"))?;
+    Ok([scene, shared, server, custom])
 }
 
 pub fn capture(ctx: &egui::Context, context: &StudioContext, fingerprint: &crate::extension_reload::Fingerprint) -> Result<Captured, String> {
     let state = &context.state;
-    let trees = capture_trees(&state.edit_game, &state.shared_tree, &state.server_tree)?;
+    let trees = capture_trees(&state.edit_game, &state.shared_tree, &state.server_tree, &state.custom_tree)?;
     let mut expanded = Vec::new();
-    for tree in [&state.edit_game, &state.shared_tree, &state.server_tree] {
+    for tree in &state.trees() {
         for instance in std::iter::once(tree.clone()).chain(tree.descendants()) {
             if let Some(collapsing) = egui::collapsing_header::CollapsingState::load(ctx, crate::ui::explorer_collapse_id(instance.uuid())) {
                 expanded.push((instance.uuid(), collapsing.is_open()));
@@ -232,7 +234,8 @@ pub fn read(directory: &Path) -> Result<Resumed, String> {
     }
     let tree = |file: &str| std::fs::read(directory.join(file)).map_err(|error| format!("{file}: {error}"));
     let trees = [tree(TREE_FILES[0])?, tree(TREE_FILES[1])?, tree(TREE_FILES[2])?];
-    Ok(Resumed { directory: directory.to_path_buf(), session, trees })
+    let custom = directory.join(TREE_FILES[3]).is_file().then(|| tree(TREE_FILES[3])).transpose()?;
+    Ok(Resumed { directory: directory.to_path_buf(), session, trees, custom })
 }
 
 pub fn load_project(resumed: &Resumed) -> Result<LoadedProject, String> {
@@ -244,6 +247,11 @@ pub fn load_project(resumed: &Resumed) -> Result<LoadedProject, String> {
     let game = decode_scene(&resumed.trees[0], Some(vfs.clone())).map_err(|error| format!("scene: {error}"))?;
     let shared = decode_shared(&resumed.trees[1]).map_err(|error| format!("shared tree: {error}"))?;
     let server = decode_server(&resumed.trees[2]).map_err(|error| format!("server tree: {error}"))?;
+    let custom = match &resumed.custom {
+        Some(bytes) => decode_custom(bytes),
+        None => project.load_custom(),
+    }
+    .map_err(|error| format!("custom tree: {error}"))?;
     let environment = Environment::load(project.root())?;
     let assets = crate::state::scan_project(&project);
     shade_core::typedefs::write_to(project.root()).map_err(|error| error.to_string())?;
@@ -255,6 +263,7 @@ pub fn load_project(resumed: &Resumed) -> Result<LoadedProject, String> {
         game,
         server,
         shared,
+        custom,
         environment,
         models: session.models.iter().cloned().collect(),
         assets,
@@ -267,7 +276,7 @@ pub fn apply(state: &mut StudioState, resumed: Resumed) -> Vec<String> {
     let mut notes = Vec::new();
     state.dirty = session.dirty;
     let mut by_uuid: HashMap<Uuid, Instance> = HashMap::new();
-    for tree in [&state.edit_game, &state.shared_tree, &state.server_tree] {
+    for tree in &state.trees() {
         for instance in tree.descendants() {
             by_uuid.insert(instance.uuid(), instance);
         }
@@ -330,6 +339,7 @@ mod tests {
 
     #[test]
     fn a_session_round_trips_unsaved_trees() {
+        let _classes = crate::class_sync::CUSTOM_CLASSES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = std::env::temp_dir().join(format!("shade-session-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let project = Project::create(root.join("Game"), "Game").unwrap();
@@ -381,7 +391,7 @@ mod tests {
             ..Default::default()
         };
         let directory = project.root().join(".shade").join(RELOAD_DIR).join("1");
-        let trees = capture_trees(&scene, &shared, &server).unwrap();
+        let trees = capture_trees(&scene, &shared, &server, &game::new_custom_tree()).unwrap();
         write(&directory, Captured { session, trees }, Default::default()).unwrap();
         let resumed = read(&directory).unwrap();
         assert!(resumed.session.dirty);

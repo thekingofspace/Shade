@@ -61,6 +61,7 @@ pub fn scope_label(scope: ServiceScope) -> (&'static str, &'static str) {
         ServiceScope::Client => ("Game", "game (client) scripts only"),
         ServiceScope::Server => ("Server", "server scripts only"),
         ServiceScope::Studio => ("Studio", "Studio plugins only"),
+        ServiceScope::Custom(_) => ("Custom", "the runtimes its `service custom` line names"),
     }
 }
 

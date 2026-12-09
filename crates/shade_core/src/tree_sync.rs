@@ -11,6 +11,7 @@ pub enum TreeKind {
     Scene,
     Shared,
     Server,
+    Custom,
     Model,
 }
 
@@ -34,6 +35,7 @@ impl TreeKind {
             Self::Scene => scope.in_scene(),
             Self::Shared => scope.in_shared(),
             Self::Server => scope.in_server(),
+            Self::Custom => class.meta.custom.is_some(),
             Self::Model => true,
         }
     }

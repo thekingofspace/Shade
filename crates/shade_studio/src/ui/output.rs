@@ -228,15 +228,16 @@ fn command_input(ui: &mut egui::Ui, context: &mut StudioContext) {
     let height = edit_height.max(line_height);
     ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), height), egui::Layout::left_to_right(egui::Align::Min), |ui| {
         ui.set_max_height(height);
+        let custom = !context.state.custom_tree.children().is_empty();
         let bar = &mut context.state.command_bar;
-        if !CommandTarget::choices(playing).contains(&bar.target) {
+        if !CommandTarget::choices(playing, custom).contains(&bar.target) {
             bar.target = CommandTarget::Scene;
         }
         egui::ComboBox::from_id_salt("command_bar_target")
             .width(COMMAND_TARGET_WIDTH)
             .selected_text(bar.target.label(playing))
             .show_ui(ui, |ui| {
-                for choice in CommandTarget::choices(playing) {
+                for choice in CommandTarget::choices(playing, custom) {
                     ui.selectable_value(&mut bar.target, *choice, choice.label(playing)).on_hover_text(choice.hint(playing));
                 }
             })
@@ -692,7 +693,7 @@ fn script_path(context: &StudioContext, chunk: &str) -> Option<String> {
     if let Some(game) = context.active.0.clone() {
         roots.push(game);
     }
-    roots.extend([context.state.edit_game.clone(), context.state.shared_tree.clone(), context.state.server_tree.clone()]);
+    roots.extend(context.state.trees());
     roots.iter().find_map(|root| {
         root.descendants()
             .into_iter()

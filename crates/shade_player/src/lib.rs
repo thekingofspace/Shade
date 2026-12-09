@@ -62,7 +62,7 @@ fn launch(key: Option<[u8; 32]>, root: PathBuf, hosted: bool, capture: Option<Ca
     let title = project.settings().window_title(project.name());
     shade_core::render::display::set_window_defaults(title.clone(), project.settings().icon.clone());
     let root = project.root().to_path_buf();
-    let active = ActiveProject::new(project).map_err(|error| format!("Could not load shared modules: {error}"))?;
+    let active = ActiveProject::new(project).map_err(|error| format!("Could not load the shared or custom tree: {error}"))?;
     let deferred = shade_core::scene::defers_window(&active.shared);
     let window = match &capture {
         Some(capture) => Window {

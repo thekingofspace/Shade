@@ -65,7 +65,7 @@ pub fn tick(context: &mut StudioContext, delta: f32) {
         return;
     }
     sync.timer = INTERVAL;
-    let trees = [context.state.edit_game.clone(), context.state.shared_tree.clone(), context.state.server_tree.clone()];
+    let trees = context.state.trees();
     let services: Vec<(Instance, String)> = trees.iter().flat_map(sync_containers).collect();
     if services.is_empty() {
         return;

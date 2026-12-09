@@ -20,6 +20,7 @@ const DEFAULT_DEPTH: usize = 4;
 const DEFAULT_OUTPUT: usize = 100;
 const SHARED_PREFIX: &str = "Shared";
 const SERVER_PREFIX: &str = "Server";
+const CUSTOM_PREFIX: &str = "Custom";
 
 pub const ACTIONS: &[(&str, &str)] = &[
     ("ping", "{} -> project, scene, playing, dirty, pid, extensions { linked, fingerprint, phase }"),
@@ -31,7 +32,7 @@ pub const ACTIONS: &[(&str, &str)] = &[
     ("stop", "{} -> stops the play session"),
     ("undo", "{} -> undoes the last edit"),
     ("redo", "{} -> redoes the last undone edit"),
-    ("tree", "{ path?, depth? } -> instance tree with names and classes"),
+    ("tree", "{ path?, depth? } -> instance tree with names and classes; paths start in the scene, or with Shared., Server. or Custom. (the Custom panel's `service custom` services)"),
     ("find", "{ name?, className?, under?, limit? } -> matching instance paths"),
     ("get", "{ path, property? } -> one property or every property"),
     ("set", "{ path, property, value } -> sets a property (plain JSON or {type, value})"),
@@ -44,7 +45,7 @@ pub const ACTIONS: &[(&str, &str)] = &[
     ("output", "{ limit? } -> recent output lines"),
     ("classes", "{} -> creatable class names"),
     ("sourcemap", "{} -> rewrites sourcemap.json now"),
-    ("run", "{ source, target? } -> runs Luau like the command bar (target scene, shared, server or client)"),
+    ("run", "{ source, target? } -> runs Luau like the command bar (target scene, shared, server, custom or client)"),
     ("screenshot", "{ path, viewport? } -> saves a PNG of the Studio window, or only the 3D viewport with viewport = true"),
     ("compile", "{} -> compiles the project with Settings > Compile, in the background; watch ping's compile field"),
     ("compile_cancel", "{} -> cancels the running compile: stops cargo and its child processes and keeps the previous build output"),
@@ -210,11 +211,17 @@ struct Roots {
     scene: Instance,
     shared: Instance,
     server: Option<Instance>,
+    custom: Instance,
 }
 
 impl Roots {
     fn of(context: &StudioContext) -> Self {
-        Self { scene: context.state.displayed_game(), shared: context.state.displayed_shared(), server: context.state.displayed_server() }
+        Self {
+            scene: context.state.displayed_game(),
+            shared: context.state.displayed_shared(),
+            server: context.state.displayed_server(),
+            custom: context.state.displayed_custom(),
+        }
     }
 
     fn path(&self, instance: &Instance) -> String {
@@ -223,6 +230,8 @@ impl Roots {
         names.reverse();
         let prefix = if (instance == &self.shared || instance.is_descendant_of(&self.shared)) && self.shared != self.scene {
             Some(SHARED_PREFIX)
+        } else if (instance == &self.custom || instance.is_descendant_of(&self.custom)) && self.custom != self.scene {
+            Some(CUSTOM_PREFIX)
         } else if self.server.as_ref().is_some_and(|server| instance == server || instance.is_descendant_of(server)) {
             Some(SERVER_PREFIX)
         } else {
@@ -249,8 +258,9 @@ impl Roots {
         let (mut current, rest) = match segments.first().map(String::as_str) {
             Some(SHARED_PREFIX) => (self.shared.clone(), &segments[1..]),
             Some(SERVER_PREFIX) => (self.server.clone().ok_or("there is no server tree")?, &segments[1..]),
+            Some(CUSTOM_PREFIX) => (self.custom.clone(), &segments[1..]),
             Some(first) => {
-                let roots = [Some(&self.scene), Some(&self.shared), self.server.as_ref()];
+                let roots = [Some(&self.scene), Some(&self.shared), self.server.as_ref(), Some(&self.custom)];
                 let start = roots
                     .into_iter()
                     .flatten()
@@ -438,11 +448,11 @@ pub fn write_sourcemap(context: &mut StudioContext, force: bool) -> Option<PathB
     if busy.swap(true, Ordering::AcqRel) {
         return force.then_some(path);
     }
-    let trees = [context.state.edit_game.clone(), context.state.shared_tree.clone(), context.state.server_tree.clone()];
+    let trees = context.state.trees();
     let name = context.state.project.name().to_string();
     let last = context.state.sourcemap.clone();
     shade_core::tasks::spawn_blocking(move || {
-        let map = shade_core::sourcemap::build(&name, &[&trees[0], &trees[1], &trees[2]]);
+        let map = shade_core::sourcemap::build(&name, &[&trees[0], &trees[1], &trees[2], &trees[3]]);
         let json = shade_core::sourcemap::to_json(&map);
         let changed = force || last.lock().map(|last| last.as_deref() != Some(json.as_str())).unwrap_or(true);
         if changed {
@@ -548,6 +558,9 @@ pub fn handle(context: &mut StudioContext, actions: &mut Vec<Action>, action: &s
             if under == roots.scene {
                 pool.extend(roots.shared.descendants());
                 pool.extend(roots.server.iter().flat_map(Instance::descendants));
+                if roots.custom != roots.scene {
+                    pool.extend(roots.custom.descendants());
+                }
             }
             Ok(Value::Array(
                 pool.iter()
@@ -600,7 +613,7 @@ pub fn handle(context: &mut StudioContext, actions: &mut Vec<Action>, action: &s
         "delete" => {
             let instance = roots.resolve(args.get("path").unwrap_or(&Value::Null))?;
             if instance.is_identity_locked() {
-                return Err(format!("{} cannot be deleted", instance.name()));
+                return Err(shade_core::custom::service_locked_reason(&instance).unwrap_or_else(|| format!("{} cannot be deleted", instance.name())));
             }
             let parent = instance.parent();
             let index = instance.child_index();

@@ -209,7 +209,7 @@ pub fn studio_ui(
     crate::extension_reload::tick(&ctx, &mut context, time.delta_secs(), &mut actions);
     if !context.state.is_playing() {
         let state = &mut *context.state;
-        state.command_bar.step(time.delta_secs_f64(), [&state.edit_game, &state.shared_tree, &state.server_tree]);
+        state.command_bar.step(time.delta_secs_f64(), [&state.edit_game, &state.shared_tree, &state.server_tree, &state.custom_tree]);
     }
     crate::plugins::tick(&mut context, time.delta_secs_f64());
     crate::packages::tick(&mut context);
@@ -438,6 +438,14 @@ fn shortcuts(ctx: &egui::Context, state: &StudioState, save_pressed: bool, actio
     } else if pressed(Modifiers::NONE, Key::F5) {
         actions.push(if state.is_playing() { Action::Stop } else { Action::Play });
     }
+    if let Some(selection) = state.selection.clone().filter(|selection| selection.is_identity_locked() && shade_core::custom::service_locked_reason(selection).is_some()) {
+        if pressed(Modifiers::NONE, Key::Delete) {
+            actions.push(Action::Delete(selection.clone()));
+        }
+        if pressed(Modifiers::NONE, Key::F2) || pressed(Modifiers::COMMAND, Key::R) {
+            actions.push(Action::BeginRename(selection));
+        }
+    }
     if let Some(selection) = state.selection.clone().filter(|selection| !selection.is_identity_locked()) {
         if pressed(Modifiers::NONE, Key::Delete) {
             actions.push(Action::Delete(selection.clone()));
@@ -567,6 +575,7 @@ fn poll_events(context: &mut StudioContext, actions: &mut Vec<Action>) {
                     project: loaded.project.clone(),
                     vfs: loaded.vfs.clone(),
                     shared: loaded.shared.clone(),
+                    custom: loaded.custom.clone(),
                     environment: Some(loaded.environment.clone()),
                 };
                 context.active.0 = Some(loaded.game.clone());
@@ -581,6 +590,9 @@ fn poll_events(context: &mut StudioContext, actions: &mut Vec<Action>) {
                 context.state.edit_game = game.clone();
                 context.state.select(None);
                 context.state.dirty = false;
+                if !crate::class_sync::settle_into_custom(context, &[game.clone()]).is_empty() {
+                    context.state.mark_dirty();
+                }
                 if !context.state.is_playing() {
                     context.active.0 = Some(game);
                 }
@@ -1162,7 +1174,7 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
             Err(InsertFailure::Refused(message)) => context.state.modal = Some(StudioModal::Error(message)),
         },
         Action::BeginRename(instance) => {
-            if let Some(reason) = shade_core::instance::overlap::locked_reason(&instance) {
+            if let Some(reason) = shade_core::instance::overlap::locked_reason(&instance).or_else(|| shade_core::custom::service_locked_reason(&instance)) {
                 context.state.status = reason.clone();
                 context.output.warn(reason);
                 return;
@@ -1205,6 +1217,10 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
             for instance in targets {
                 let parent = instance.parent();
                 if instance.is_identity_locked() || parent.is_none() {
+                    if let Some(reason) = shade_core::custom::service_locked_reason(&instance) {
+                        context.state.status = reason.clone();
+                        context.output.warn(reason);
+                    }
                     continue;
                 }
                 if let Some(reason) = shade_core::instance::overlap::locked_reason(&instance) {
@@ -1617,7 +1633,7 @@ fn apply(context: &mut StudioContext, action: Action, commands: &mut Commands) {
         Action::DiscardAndContinue => {
             if let Some(navigation) = take_pending(context) {
                 use crate::script_files::ScriptTree;
-                let keep = if matches!(navigation, Navigation::OpenScene(_)) { vec![ScriptTree::Shared, ScriptTree::Server] } else { Vec::new() };
+                let keep = if matches!(navigation, Navigation::OpenScene(_)) { vec![ScriptTree::Shared, ScriptTree::Server, ScriptTree::Custom] } else { Vec::new() };
                 let wait = matches!(navigation, Navigation::Exit | Navigation::Restart(_));
                 context.state.script_files.discard(keep, wait);
                 context.state.dirty = false;
@@ -2059,6 +2075,7 @@ mod tests {
 
     #[test]
     fn inserting_keeps_the_selection_and_the_explorer_as_they_were() {
+        let _classes = crate::class_sync::CUSTOM_CLASSES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = std::env::temp_dir().join(format!("shade-insert-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mut state = StudioState::new(crate::state::load_project(&root.join("Game"), true).unwrap());

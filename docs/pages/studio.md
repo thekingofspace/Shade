@@ -37,7 +37,7 @@ Use the **View** menu to show or hide the Assets, Explorer, Properties and Outpu
 | --- | --- |
 | Play | Starts a play session (F5). During Play, clicking or dragging in the viewport goes to the game and never selects parts; select through the Explorer instead. |
 | Stop | Stops it (Shift+F5). |
-| Save | Saves the scene, Shared, Server and FileStorage (Ctrl+S). |
+| Save | Saves the scene, Shared, Server, Custom and FileStorage (Ctrl+S). |
 | Compile | Builds for the platforms chosen in Settings > Compile and opens the [Compile window](#compiling). While a compile runs the button reads **Building…** and shows the window again. |
 | Compile To… | Builds for Windows, Linux, or both, without changing the settings. |
 | Settings | Opens the Settings window. |
@@ -124,13 +124,16 @@ A size or position that only uses scale stays in scale. Otherwise Studio changes
 
 ## Explorer
 
-The Explorer shows three sections:
+The Explorer shows these sections:
 
 - the open scene (named after it), with its services;
 - **Shared**, with GameModuleService;
-- **Server**, with ServerScriptService and the server's own GameStorage.
+- **Server**, with ServerScriptService and the server's own GameStorage;
+- **Custom**, only when the project has [`service custom`](shade-script.md#services-in-the-custom-panel) services: one row per service, with whatever you put inside it.
 
 Hidden services, such as RunService and NetworkingService, are not shown. Scripts reach them with `game:GetService`. The parts inside a Union are not shown either.
+
+A Custom service works like the other services in the Explorer: select it, edit its properties, insert children with **+** or **Insert Object**, drag instances in and out, rename, duplicate and delete its children, with undo and redo. It is saved in `custom.shadecustom`. The service row itself can't be renamed or deleted, because the class's `.class` file creates it; pressing Delete or F2 on it writes the reason to the Output. Deleting the `.class` file removes the service with its children in one undo step. During Play the section shows the running copies: the client's, plus the server's for `service custom server` services.
 
 | Action | How |
 | --- | --- |
@@ -168,7 +171,7 @@ Children keep the order they have in the saved files: loading a scene, Shared or
 
 Studio watches the files of the open trees and applies changes made by other programs (a text editor, a script, `git checkout`) to the edit trees while it is open:
 
-- `scenes/<Scene>.shadescene` of the open scene, `shared.shadeshared` and `server.shadeserver`;
+- `scenes/<Scene>.shadescene` of the open scene, `shared.shadeshared`, `server.shadeserver` and `custom.shadecustom`;
 - the FileStorage models in `assets/*.shademodel`: a changed file updates its model, a new file adds a model to FileStorage, a deleted file removes it.
 
 Every 0.75 seconds a background thread checks the size and modification time of these files. A file is read only after it has stayed the same for one more check, so a burst of writes is applied once. Reading, hashing and parsing happen off the main thread.
@@ -276,7 +279,7 @@ The command bar at the bottom runs Luau.
 
 | Mode | Targets |
 | --- | --- |
-| Editing | **Scene** (the open scene), **Shared** (the Shared tree), **Server** (the Server tree) |
+| Editing | **Scene** (the open scene), **Shared** (the Shared tree), **Server** (the Server tree), **Custom** (the Custom tree, shown when the project has `service custom` services; `game:GetService("Players")` reaches them) |
 | Playing | **Client** (the running client), **Server** (the local play server) |
 
 While editing, each tree has its own Luau runtime, stepped every frame, so `task.wait` and signals keep working. Studio compares the tree before and after the command and records all changes as one undo step. Destroyed instances cannot be restored by undo; set `Parent` to nil instead if you want to undo a removal.
@@ -454,7 +457,7 @@ On Linux, Studio installs `~/.local/share/applications/shade-studio.desktop` and
 
 Press **Play** or F5.
 
-- Studio saves FileStorage models, then copies the scene and the Shared tree into a play game.
+- Studio saves FileStorage models, then copies the scene, the Shared tree and the client's Custom services into a play game, and the Server tree, the Shared tree and the server's Custom services into the server game.
 - A local server starts on `127.0.0.1` with a free port. It runs ServerScriptService. The status line shows its address.
 - The client connects to it and runs GameScriptService.
 - The Explorer shows the running client game and the running server tree. Changes there are live but not saved, and they are not undoable.

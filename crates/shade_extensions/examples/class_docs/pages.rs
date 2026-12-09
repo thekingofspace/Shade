@@ -214,6 +214,7 @@ impl<'a> Renderer<'a> {
                 ServiceScope::Both => "Each scene tree and the server tree has one.",
                 ServiceScope::Shared => "It lives in the shared tree, which is copied into the game and the server when they start.",
                 ServiceScope::Studio => "It exists in Studio's edit tree and is never saved or shipped in a game.",
+                ServiceScope::Custom(_) => "It lives in the Custom tree (custom.shadecustom), which is copied into the runtimes it reaches when they start.",
             };
             lines.push(format!("**Service:** get it with `game:GetService(\"{name}\")`. Services can't be created, reparented, cloned or destroyed."));
             lines.push(format!("**Scope:** {label}: {users}. {place}"));

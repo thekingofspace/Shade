@@ -68,7 +68,7 @@ pub fn apply(context: &mut StudioContext, scan: ClassScan) {
     }
     context.state.class_sync.fingerprint = Some(scan.fingerprint);
     let previous = custom::current();
-    let deleted: Vec<(String, String)> = previous.classes.iter().filter(|class| !scan.files.contains(&class.class_path)).map(|class| (class.name.to_string(), class.class_path.clone())).collect();
+    let deleted = deleted_classes(&previous.classes.iter().map(|class| (class.name.to_string(), class.class_path.clone())).collect::<Vec<_>>(), &scan.files);
     let orphans: Vec<(String, String, String)> = previous
         .classes
         .iter()
@@ -81,9 +81,11 @@ pub fn apply(context: &mut StudioContext, scan: ClassScan) {
         .collect();
     let count = built.classes.len();
     let diagnostics = custom::install(built);
+    adopt_custom_services(context);
     shade_core::instance::game::ensure_scene_services(&context.state.edit_game, None);
     shade_core::instance::game::ensure_shared_services(&context.state.shared_tree);
     shade_core::instance::game::ensure_server_services(&context.state.server_tree);
+    shade_core::instance::game::ensure_custom_services(&context.state.custom_tree);
     if !deleted.is_empty() {
         remove_deleted(context, &deleted);
     }
@@ -100,28 +102,72 @@ pub fn apply(context: &mut StudioContext, scan: ClassScan) {
     load_icons(context);
 }
 
-fn remove_deleted(context: &mut StudioContext, deleted: &[(String, String)]) {
-    let names: Vec<&str> = deleted.iter().map(|(name, _)| name.as_str()).collect();
-    let roots = [context.state.edit_game.clone(), context.state.shared_tree.clone(), context.state.server_tree.clone()];
-    let doomed: Vec<shade_core::instance::Instance> = roots
+fn deleted_classes(previous: &[(String, String)], files: &[String]) -> Vec<(String, String)> {
+    let file_name = |name: &str| format!("{name}.{}", custom::CLASS_EXTENSION);
+    previous
+        .iter()
+        .filter(|(name, path)| !files.contains(path) && !files.iter().any(|file| file.rsplit('/').next() == Some(file_name(name).as_str())))
+        .cloned()
+        .collect()
+}
+
+fn adopt_custom_services(context: &mut StudioContext) {
+    let others = [context.state.shared_tree.clone(), context.state.server_tree.clone(), context.state.edit_game.clone()];
+    let edits = settle_into_custom(context, &others);
+    if !edits.is_empty() {
+        crate::ui::record_group(context, "move services into the Custom panel", edits);
+        context.state.mark_dirty();
+    }
+}
+
+pub fn settle_into_custom(context: &mut StudioContext, others: &[shade_core::instance::Instance]) -> Vec<crate::history::Edit> {
+    let moves = shade_core::instance::game::settle_custom_services(&context.state.custom_tree, others);
+    for line in shade_core::instance::game::describe_settled(&moves) {
+        context.output.info(line);
+    }
+    let mut edits = Vec::new();
+    for moved in moves {
+        if !moved.adopted {
+            let tree = context.state.script_tree(&moved.from);
+            context.state.script_trees.insert(moved.instance.ptr_id(), tree);
+            context.state.detach_script_files(&moved.instance);
+        }
+        edits.push(crate::history::Edit::parent(&moved.instance, Some(moved.from), moved.index));
+    }
+    edits
+}
+
+fn doomed_instances(trees: &[shade_core::instance::Instance], custom: &shade_core::instance::Instance, names: &[&str]) -> Vec<shade_core::instance::Instance> {
+    let doomed: Vec<shade_core::instance::Instance> = trees
         .iter()
         .flat_map(|root| root.descendants())
         .filter(|instance| names.contains(&instance.class_name()))
         .collect();
+    doomed
+        .iter()
+        .filter(|instance| !instance.ancestors().any(|ancestor| doomed.contains(&ancestor)))
+        .filter(|instance| !instance.is_identity_locked() || (instance.is_service() && instance.parent().as_ref() == Some(custom)))
+        .filter(|instance| instance.parent().is_some())
+        .cloned()
+        .collect()
+}
+
+fn detach(instance: &shade_core::instance::Instance) -> Option<crate::history::Edit> {
+    let parent = instance.parent();
+    let index = instance.child_index();
+    let detached = if instance.is_service() { instance.move_service(None, None) } else { instance.set_parent(None) };
+    detached.ok().map(|_| crate::history::Edit::parent(instance, parent, index))
+}
+
+fn remove_deleted(context: &mut StudioContext, deleted: &[(String, String)]) {
+    let names: Vec<&str> = deleted.iter().map(|(name, _)| name.as_str()).collect();
+    let doomed = doomed_instances(&context.state.trees(), &context.state.custom_tree, &names);
     let mut edits = Vec::new();
     for instance in &doomed {
-        if instance.ancestors().any(|ancestor| doomed.contains(&ancestor)) {
-            continue;
-        }
-        let parent = instance.parent();
-        if instance.is_identity_locked() || parent.is_none() {
-            continue;
-        }
         context.state.remember_script_tree(instance);
-        let index = instance.child_index();
-        if instance.set_parent(None).is_ok() {
+        if let Some(edit) = detach(instance) {
             context.state.detach_script_files(instance);
-            edits.push(crate::history::Edit::parent(instance, parent, index));
+            edits.push(edit);
         }
     }
     for (name, path) in deleted {
@@ -187,8 +233,84 @@ pub fn rasterize(path: &Path) -> Result<egui::ColorImage, String> {
 }
 
 #[cfg(test)]
+pub(crate) static CUSTOM_CLASSES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+pub(crate) fn install_classes(declarations: &[(&str, &str)]) {
+    let classes = declarations
+        .iter()
+        .map(|(name, text)| custom::ClassSource {
+            name: name.to_string(),
+            class_path: format!("classes/{name}.{}", custom::CLASS_EXTENSION),
+            declaration: Ok(text.to_string()),
+            unit_path: format!("classes/{name}/{}", custom::UNIT_FILE),
+            unit: None,
+            icon_path: None,
+        })
+        .collect::<Vec<_>>();
+    custom::install(custom::build(custom::Sources::from(classes)));
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use shade_core::instance::{CustomReach, Instance, ServiceScope, Variant, game};
+
+    #[test]
+    fn custom_panel_services_survive_updates_and_leave_only_with_their_class_file() {
+        let _classes = CUSTOM_CLASSES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        install_classes(&[("StudioRoster", "class StudioRoster\nservice custom\nproperty Size: number = 1\n")]);
+        let custom = game::new_custom_tree();
+        let roster = game::get_service(&custom, "StudioRoster").unwrap();
+        roster.set_property("Size", Variant::Number(5.0)).unwrap();
+        let teams = Instance::new("Folder").unwrap();
+        teams.set_name("Teams").unwrap();
+        teams.set_parent(Some(&roster)).unwrap();
+        let part = Instance::new("Part").unwrap();
+        part.set_parent(Some(&teams)).unwrap();
+        let path = String::from("classes/StudioRoster.class");
+        let previous = [(String::from("StudioRoster"), path.clone())];
+        let intact = |scope: ServiceScope| {
+            assert_eq!(custom.children(), [roster.clone()]);
+            assert_eq!(roster.class().meta.scope, scope);
+            assert_eq!(roster.get_property("Size").unwrap(), Variant::Number(5.0));
+            assert_eq!(part.parent().as_ref(), Some(&teams));
+            assert_eq!(teams.parent().as_ref(), Some(&roster));
+        };
+
+        install_classes(&[("StudioRoster", "class StudioRoster\nservice custom server\nproperty Size: number = 1\nproperty Label: string\n")]);
+        game::ensure_custom_services(&custom);
+        intact(ServiceScope::Custom(CustomReach::Server));
+        assert!(roster.get_property("Label").is_ok(), "a changed class migrates the instance in place");
+        assert!(deleted_classes(&previous, std::slice::from_ref(&path)).is_empty());
+
+        install_classes(&[("StudioRoster", "class StudioRoster\nservice custom server\nproperty Size: nonsense\n")]);
+        game::ensure_custom_services(&custom);
+        intact(ServiceScope::Custom(CustomReach::Server));
+        assert!(deleted_classes(&previous, std::slice::from_ref(&path)).is_empty(), "a class file with an error is not deleted");
+        assert!(deleted_classes(&previous, &[String::from("classes/People/StudioRoster.class")]).is_empty(), "a class file moved to another folder is not deleted");
+
+        let deleted = deleted_classes(&previous, &[]);
+        assert_eq!(deleted, previous);
+        install_classes(&[]);
+        let scene = game::new_scene_game(None);
+        let trees = [scene, game::new_shared_tree(), game::new_server_game(), custom.clone()];
+        let doomed = doomed_instances(&trees, &custom, &["StudioRoster"]);
+        assert_eq!(doomed, [roster.clone()]);
+        let edit = detach(&roster).expect("the service leaves the Custom tree");
+        assert!(custom.children().is_empty() && roster.parent().is_none());
+        assert_eq!(part.parent().as_ref(), Some(&teams), "children go with the service");
+        let mut history = crate::history::History::default();
+        history.record(crate::history::Edit::Group { label: String::from("delete class instances"), edits: vec![edit] });
+        let (undone, attached) = history.undo().unwrap();
+        assert!(undone.is_ok(), "{undone:?}");
+        assert_eq!(attached.len(), 1);
+        assert_eq!(roster.parent().as_ref(), Some(&custom));
+        assert_eq!(teams.parent().as_ref(), Some(&roster));
+        let (redone, _) = history.redo().unwrap();
+        assert!(redone.is_ok(), "{redone:?}");
+        assert!(custom.children().is_empty());
+    }
 
     #[test]
     fn extension_icons_fall_back_to_the_engine_source() {

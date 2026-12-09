@@ -17,6 +17,7 @@ pub enum ScriptTree {
     Scene,
     Shared,
     Server,
+    Custom,
 }
 
 #[derive(Serialize, Deserialize)]

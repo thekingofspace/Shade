@@ -2827,12 +2827,12 @@ fn game_storage_is_saved_in_scenes_and_never_on_the_server() {
     assert!(game::get_service(&server, "GameStorage").is_none(), "the server tree has no storage services");
     let bytes = shade_core::project::encode_scene(scene.instance()).unwrap();
     let loaded = shade_core::project::decode_server(&bytes).unwrap();
-    let composed = game::compose_server_game(&loaded, &game::new_shared_tree(), None);
+    let composed = game::compose_server_game(&loaded, &game::new_shared_tree(), &game::new_custom_tree(), None);
     assert!(game::get_service(&composed, "GameStorage").is_none(), "an old server file's GameStorage is dropped");
     for service in ["FileStorage", "RenderedStorage", "GameStorage"] {
         assert!(game::get_service(&composed, service).is_none(), "{service} is not on the server");
     }
-    let client = game::compose_client_game(scene.instance(), &game::new_shared_tree(), None);
+    let client = game::compose_client_game(scene.instance(), &game::new_shared_tree(), &game::new_custom_tree(), None);
     let storage = game::get_service(&client, "GameStorage").unwrap();
     assert!(storage.find_first_child("Crate", false).is_some());
 }
@@ -3402,6 +3402,10 @@ fn class_fixture() -> &'static PathBuf {
                 ("classes/Services/TestService/unit.luau", TEST_SERVICE_UNIT),
                 ("classes/Services/TestServerOnly.class", "class TestServerOnly\nservice server\n"),
                 ("classes/Services/TestSharedService.class", "class TestSharedService\nservice shared\nproperty Motd: string = \"hi\"\n"),
+                ("classes/Services/TestPlayers.class", "class TestPlayers\nservice custom\nproperty MaxPlayers: number = 8\nmethod Count(): number\n"),
+                ("classes/Services/TestPlayers/unit.luau", "function class.Constructed(self)\n\tself.Data.Seen = #self:GetChildren()\nend\n\nfunction class.Count(self)\n\treturn #self:GetChildren()\nend\n"),
+                ("classes/Services/TestServerRegistry.class", "class TestServerRegistry\nservice custom server\n"),
+                ("classes/Services/TestClientHud.class", "class TestClientHud\nservice custom client\n"),
                 ("classes/TestItem.class", "class TestItem\ninternal\nproperty Power: number = 1\n"),
                 ("classes/TestSubItem.class", "class TestSubItem\ninherits TestItem\n"),
                 ("classes/Traits/TestLiving.trait", "trait TestLiving\nproperty readonly Alive: boolean = true\nmethod Kill()\n"),
@@ -3799,6 +3803,46 @@ fn custom_class_guide_example_runs_as_documented() {
 }
 
 #[test]
+fn custom_panel_guide_example_runs_as_documented() {
+    use shade_core::datatypes::Color3;
+    use shade_core::instance::{Instance, Variant, game};
+    let _classes = exclusive_classes();
+    let document = include_str!("../../../docs/pages/shade-script.md");
+    let section = &document[document.find("#### Example: a Players service").unwrap()..];
+    let root = std::env::temp_dir().join(format!("shade-custom-guide-{}", uuid::Uuid::new_v4()));
+    let files: Vec<(&str, String)> = ["classes/Players.class", "classes/Players/unit.luau"].into_iter().map(|path| (path, documented_block(section, &format!("`{path}`:")))).collect();
+    write_classes(&root, &files.iter().map(|(path, contents)| (*path, contents.as_str())).collect::<Vec<_>>());
+    let diagnostics = shade_core::custom::load_project(&root);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let custom = game::new_custom_tree();
+    let players = game::get_service(&custom, "Players").unwrap();
+    let add = |class: &str, name: &str, parent: &Instance| -> Instance {
+        let instance = Instance::new(class).unwrap();
+        instance.set_name(name).unwrap();
+        instance.set_parent(Some(parent)).unwrap();
+        instance
+    };
+    let teams = add("Folder", "Teams", &players);
+    add("Folder", "Red", &teams).set_attribute("Color", Variant::Color3(Color3::new(1.0, 0.0, 0.0))).unwrap();
+    add("Folder", "Blue", &teams).set_attribute("Color", Variant::Color3(Color3::new(0.0, 0.0, 1.0))).unwrap();
+    add("Model", "Template", &players);
+    let roster = add("ModuleScript", "Roster", &players);
+    roster.set_property("SourcePath", Variant::String(String::from("scripts/Custom/Players/Roster.luau"))).unwrap();
+    let client = game::compose_client_game(&game::new_scene_game(None), &game::new_shared_tree(), &custom, None);
+    let harness = Harness::build(client.cast::<DataModel>().unwrap(), NetworkRole::Client);
+    std::fs::create_dir_all(harness.root.join("scripts/Custom/Players")).unwrap();
+    harness.write("scripts/Custom/Players/Roster.luau", &documented_block(section, "(its file is `scripts/Custom/Players/Roster.luau`):"));
+    harness.run(&documented_block(section, "A Script in GameScriptService can then use it:"));
+    harness.pump_until(|harness| harness.printed().len() >= 2 || !harness.lines(OutputLevel::Error).is_empty());
+    assert!(harness.lines(OutputLevel::Error).is_empty(), "{:?}", harness.lines(OutputLevel::Error));
+    let printed = harness.printed();
+    assert!(printed[0].starts_with("8 2 Red 1, 0, 0"), "{}", printed[0]);
+    assert_eq!(printed[1], "true true");
+    shade_core::custom::clear();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn custom_enums_behave_like_built_in_enums() {
     let _classes = shared_classes();
     let harness = Harness::new();
@@ -3992,8 +4036,10 @@ fn custom_services_load_in_their_trees_and_save_with_them() {
     assert_eq!(names(&scene), ["TestService"]);
     assert_eq!(names(&server), ["TestServerOnly", "TestService"]);
     assert_eq!(names(&shared), ["TestSharedService"]);
-    assert_eq!(names(&game::compose_client_game(&scene, &shared, None)), ["TestService", "TestSharedService"]);
-    assert_eq!(names(&game::compose_server_game(&server, &shared, None)), ["TestServerOnly", "TestService", "TestSharedService"]);
+    let custom = game::new_custom_tree();
+    assert_eq!(names(&custom), ["TestClientHud", "TestPlayers", "TestServerRegistry"]);
+    assert_eq!(names(&game::compose_client_game(&scene, &shared, &custom, None)), ["TestClientHud", "TestPlayers", "TestService", "TestSharedService"]);
+    assert_eq!(names(&game::compose_server_game(&server, &shared, &custom, None)), ["TestPlayers", "TestServerOnly", "TestServerRegistry", "TestService", "TestSharedService"]);
     let service = game::get_service(&scene, "TestService").unwrap();
     assert!(service.is_service() && service.set_parent(None).is_err() && service.destroy().is_err() && service.clone_instance().is_err());
     service.set_property("Counter", Variant::Number(7.0)).unwrap();
@@ -4009,6 +4055,159 @@ fn custom_services_load_in_their_trees_and_save_with_them() {
     assert_eq!(names(&shade_core::project::decode_server(&server_bytes).unwrap()), ["TestServerOnly", "TestService"]);
     let creatable: Vec<&str> = shade_core::instance::creatable_classes().iter().map(|class| class.name).collect();
     assert!(!creatable.contains(&"TestService") && !creatable.contains(&"TestItem") && !creatable.contains(&"TestSubItem") && creatable.contains(&"TestLoot"));
+}
+
+#[test]
+fn custom_panel_services_save_compose_per_scope_and_stay_in_memory() {
+    use shade_core::datatypes::Vector3;
+    use shade_core::instance::{Instance, Variant, game};
+    let _classes = shared_classes();
+    let names = |tree: &Instance| -> Vec<String> {
+        let mut found: Vec<String> = tree.children().iter().map(|child| child.class_name().to_string()).filter(|name| name.starts_with("Test")).collect();
+        found.sort();
+        found
+    };
+    let add = |class: &str, name: &str, parent: &Instance| -> Instance {
+        let instance = Instance::new(class).unwrap();
+        instance.set_name(name).unwrap();
+        instance.set_parent(Some(parent)).unwrap();
+        instance
+    };
+    let custom = game::new_custom_tree();
+    assert_eq!(custom.name(), game::CUSTOM_NAME);
+    game::ensure_custom_services(&custom);
+    assert_eq!(names(&custom), ["TestClientHud", "TestPlayers", "TestServerRegistry"], "ensure creates one instance per `service custom` class and never duplicates it");
+    for tree in [game::new_scene_game(None), game::new_shared_tree(), game::new_server_game()] {
+        assert!(names(&tree).iter().all(|name| !["TestClientHud", "TestPlayers", "TestServerRegistry"].contains(&name.as_str())), "custom-panel services live only in the Custom tree");
+    }
+    let players = game::get_service(&custom, "TestPlayers").unwrap();
+    assert!(game::is_custom_panel_service(&players) && players.set_parent(None).is_err());
+    players.set_property("MaxPlayers", Variant::Number(12.0)).unwrap();
+    let spawns = add("Folder", "Spawns", &players);
+    let spawn = add("Part", "SpawnA", &spawns);
+    spawn.set_property("Position", Variant::Vector3(Vector3::new(4.0, 5.0, 6.0))).unwrap();
+    let roster = add("ModuleScript", "Roster", &players);
+    roster.set_property("SourcePath", Variant::String(String::from("scripts/Custom/TestPlayers/Roster.luau"))).unwrap();
+    add("ServerScript", "Tick", &players);
+    add("Folder", "Teams", &players);
+    let loose = Instance::new("Folder").unwrap();
+    loose.set_name("Loose").unwrap();
+    loose.set_parent(Some(&custom)).unwrap();
+    assert_eq!(shade_core::layout::desired_script_path(&roster, "Main").as_deref(), Some("scripts/Custom/TestPlayers/Roster.luau"));
+
+    let root = std::env::temp_dir().join(format!("shade-custom-tree-{}", uuid::Uuid::new_v4()));
+    let project = shade_core::project::Project::create(&root, "Custom").unwrap();
+    assert!(!project.custom_path().exists(), "projects without custom-panel services get no custom file");
+    project.write_custom(&custom).unwrap();
+    let text = std::fs::read_to_string(project.custom_path()).unwrap();
+    assert!(text.contains("\"TestPlayers\"") && text.contains("\"Spawns\""), "the custom file is editable JSON");
+    let loaded = project.load_custom().unwrap();
+    assert_eq!(shade_core::project::snapshot_scene(&loaded).unwrap(), shade_core::project::snapshot_scene(&custom).unwrap(), "uuids, child order and values survive a save and load");
+    let order: Vec<String> = game::get_service(&loaded, "TestPlayers").unwrap().children().iter().map(Instance::name).collect();
+    assert_eq!(order, ["Spawns", "Roster", "Tick", "Teams"]);
+    assert!(loaded.find_first_child("Loose", false).is_some(), "children that aren't custom-panel services are kept");
+    for server in [false, true] {
+        let packed = shade_core::project::compile_custom_tree_file(&std::fs::read(project.custom_path()).unwrap(), server).unwrap().unwrap();
+        assert!(shade_core::binary::is_binary(&packed));
+        let tree = shade_core::project::parse_tree_file(&packed).unwrap();
+        let mut kept: Vec<&str> = tree.children.iter().map(|child| child.class.as_str()).collect();
+        kept.sort();
+        let expected: &[&str] = if server { &["TestPlayers", "TestServerRegistry"] } else { &["TestClientHud", "TestPlayers"] };
+        assert_eq!(kept, expected, "server: {server}");
+        let players = tree.children.iter().find(|child| child.class == "TestPlayers").unwrap();
+        assert_eq!(players.children.iter().any(|child| child.name == "Tick"), server, "client builds drop server-only scripts");
+        let compiled = shade_core::project::decode_custom(&packed).unwrap();
+        assert_eq!(game::get_service(&compiled, "TestPlayers").unwrap().find_first_child("Spawns", false).unwrap().children().len(), 1);
+    }
+    std::fs::remove_file(project.custom_path()).unwrap();
+
+    let shared = game::new_shared_tree();
+    let client = game::compose_client_game(&game::new_scene_game(None), &shared, &loaded, None);
+    let server = game::compose_server_game(&game::new_server_game(), &shared, &loaded, None);
+    let boot = game::compose_boot_game(&shared, &loaded, None);
+    assert_eq!(names(&client), ["TestClientHud", "TestPlayers", "TestService", "TestSharedService"]);
+    assert_eq!(names(&server), ["TestPlayers", "TestServerOnly", "TestServerRegistry", "TestService", "TestSharedService"]);
+    assert!(names(&boot).contains(&String::from("TestPlayers")) && names(&boot).contains(&String::from("TestClientHud")));
+    assert!(client.find_first_child("Loose", false).is_none() && server.find_first_child("Loose", false).is_none());
+    let client_players = game::get_service(&client, "TestPlayers").unwrap();
+    assert!(client_players != game::get_service(&loaded, "TestPlayers").unwrap(), "each game gets its own copy");
+    assert!(client_players.find_first_child("Tick", false).is_none() && game::get_service(&server, "TestPlayers").unwrap().find_first_child("Tick", false).is_some());
+    let client_spawn = client_players.find_first_child("Spawns", false).unwrap().find_first_child("SpawnA", false).unwrap();
+    assert!(game::in_inert_storage(&client_spawn), "custom-panel services hold live instances that don't simulate, play or run behaviours");
+    assert!(!game::live_descendants(&client).contains(&client_spawn));
+    let again = game::compose_client_game(&game::new_scene_game(None), &shared, &loaded, None);
+    assert!(game::get_service(&again, "TestPlayers").unwrap() != client_players, "a new scene gets a fresh copy");
+
+    let harness = Harness::build(client.cast::<DataModel>().unwrap(), NetworkRole::Client);
+    std::fs::create_dir_all(harness.root.join("scripts/Custom/TestPlayers")).unwrap();
+    harness.write("scripts/Custom/TestPlayers/Roster.luau", "return { ok = true }");
+    harness.run(
+        r#"
+        local players = game:GetService("TestPlayers")
+        local spawns = players:FindFirstChild("Spawns")
+        local spawn = spawns:FindFirstChild("SpawnA")
+        local same = true
+        for _ = 1, 500 do
+            local service = game:GetService("TestPlayers")
+            same = same
+                and rawequal(service, players)
+                and rawequal(service.Spawns, spawns)
+                and rawequal(service:FindFirstChild("Spawns"), spawns)
+                and rawequal(service:GetChildren()[1], spawns)
+                and rawequal(spawns.SpawnA, spawn)
+                and spawn.Position == Vector3.new(4, 5, 6)
+        end
+        print(same, players.MaxPlayers, #players:GetChildren(), players:Count(), players.Data.Seen)
+        print(require(players.Roster).ok, game:FindService("TestServerRegistry"), game:GetService("TestClientHud").Parent == game)
+        spawn.Changed:BindAction("watch", function(property)
+            print("changed", property, spawn.Name)
+        end)
+        spawn.Name = "SpawnB"
+        local copy = spawns:Clone()
+        print(copy.SpawnB.Position == spawn.Position, copy ~= spawns, rawequal(players.Spawns, spawns))
+        "#,
+    );
+    harness.expect_printed(&["true 12 3 3 3", "true nil true", "true true true", "changed Name SpawnB"]);
+    let server_harness = Harness::build(server.cast::<DataModel>().unwrap(), NetworkRole::Server);
+    server_harness.run(
+        r#"
+        local players = game:GetService("TestPlayers")
+        print(rawequal(players, game:GetService("TestPlayers")), players.MaxPlayers, players.Tick.ClassName, game:GetService("TestServerRegistry").ClassName, game:FindService("TestClientHud"))
+        "#,
+    );
+    server_harness.expect_printed(&["true 12 ServerScript TestServerRegistry nil"]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn stray_custom_panel_services_move_into_the_custom_tree() {
+    use shade_core::instance::{Instance, game};
+    let _classes = shared_classes();
+    let custom = game::new_custom_tree();
+    let shared = game::new_shared_tree();
+    let scene = game::new_scene_game(None);
+    let stray = game::get_service(&custom, "TestPlayers").unwrap();
+    stray.move_service(Some(&shared), None).unwrap();
+    let child = Instance::new("Folder").unwrap();
+    child.set_parent(Some(&stray)).unwrap();
+    let small = game::get_service(&game::new_custom_tree(), "TestPlayers").unwrap();
+    small.move_service(Some(&scene), None).unwrap();
+    assert!(game::get_service(&custom, "TestPlayers").is_none());
+    let bytes = shade_core::project::encode_scene(&shared).unwrap();
+    let reloaded = shade_core::project::decode_shared(&bytes).unwrap();
+    assert!(game::get_service(&reloaded, "TestPlayers").is_some(), "decoding keeps a stray so Studio can move it into the Custom tree");
+    let moves = game::settle_custom_services(&custom, &[shared.clone(), scene.clone()]);
+    assert_eq!(moves.len(), 2);
+    assert!(moves[0].adopted && moves[0].instance == stray && moves[0].from == shared, "the copy with the most content is adopted");
+    assert!(!moves[1].adopted && moves[1].instance == small && small.parent().is_none());
+    assert_eq!(game::get_service(&custom, "TestPlayers").unwrap(), stray);
+    assert_eq!(child.parent().as_ref(), Some(&stray));
+    assert!(game::get_service(&shared, "TestPlayers").is_none() && game::get_service(&scene, "TestPlayers").is_none());
+    assert_eq!(game::describe_settled(&moves).len(), 2);
+    assert!(stray.move_service(Some(&custom), None).is_ok(), "moving onto its own parent is fine");
+    let other = game::get_service(&game::new_custom_tree(), "TestPlayers").unwrap();
+    assert!(other.move_service(Some(&custom), None).is_err(), "a root never gets a second copy of a service");
+    assert!(child.move_service(Some(&custom), None).is_err(), "only services move with move_service");
 }
 
 #[test]
