@@ -54,7 +54,7 @@ Locked parts can't be picked or box-selected in Studio's viewport. It has no eff
 
 ### CanCollide
 
-Whether physics pushes other parts out of this one. A part with `false` still detects touches.
+Whether physics pushes other parts out of this one. A part with `false` still detects touches while `CanTouch` is on. With both off the part has no physics collider at all: nothing collides with or touches it, but raycasts and the mouse still find it while `CanQuery` is on, and an unanchored part still adds its mass to its assembly.
 
 ### CanTouch
 

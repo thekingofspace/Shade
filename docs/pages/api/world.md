@@ -27,7 +27,7 @@ Collision groups decide which parts collide. Groups are registered on [PhysicsSe
 | CastShadow | `boolean` | `true` | Whether the part casts shadows. |
 | Anchored | `boolean` | `false` | An anchored part is fixed in place and holds its whole assembly still. |
 | Locked | `boolean` | `false` | Locked parts can't be picked or box-selected in Studio's viewport. It has no effect in a running game. |
-| CanCollide | `boolean` | `true` | Whether physics pushes other parts out of this one. A part with `false` still detects touches. |
+| CanCollide | `boolean` | `true` | Whether physics pushes other parts out of this one. A part with `false` still detects touches while `CanTouch` is on. With both off the part has no physics collider at all: nothing collides with or touches it, but raycasts and the mouse still find it while `CanQuery` is on, and an unanchored part still adds its mass to its assembly. |
 | CanTouch | `boolean` | `true` | Whether this part fires `Touched` and `TouchEnded`. |
 | CanQuery | `boolean` | `true` | Whether `Workspace:Raycast`, the mouse's `Hit`/`Target`, InputSinkDetectors and the overlap queries (`GetPartBoundsInBox`, `GetPartBoundsInRadius`, `GetPartsInPart`) can find this part. Studio can still select it. |
 | CollisionGroup | `string` | `"Default"` | Name of the part's collision group. Names use letters, digits, spaces, `-` and `_`, up to 50 characters, with no spaces at the ends. An empty string sets `"Default"`. A name that isn't registered acts like `Default`. |

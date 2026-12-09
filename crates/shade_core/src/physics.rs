@@ -231,7 +231,7 @@ fn part_hash(part: &BasePart, stamps: &mut HashMap<usize, PartStamp>) -> u64 {
             (child.downgrade(), child.revision())
         })
         .collect();
-    let volatile = part.read(|state| !state.mesh_id.is_empty());
+    let volatile = part.read(|state| !state.mesh_id.is_empty() && shape_matters(state));
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     hash_part(part, &mut hasher);
     let hash = hasher.finish();
@@ -313,6 +313,14 @@ pub fn assemblies(parts: &[BasePart], welds: &[Weld]) -> Vec<Vec<usize>> {
     groups
 }
 
+fn needs_collider(state: &BasePartState) -> bool {
+    state.can_collide || state.can_touch
+}
+
+fn shape_matters(state: &BasePartState) -> bool {
+    needs_collider(state) || !state.anchored
+}
+
 fn hash_part(part: &BasePart, hasher: &mut impl Hasher) {
     part.ptr_id().hash(hasher);
     part.parent().map(|parent| parent.ptr_id()).hash(hasher);
@@ -320,7 +328,7 @@ fn hash_part(part: &BasePart, hasher: &mut impl Hasher) {
     let mesh = part.read(|state| {
         (state.anchored, state.can_collide, state.can_touch, state.shape as u8, &state.collision_group).hash(hasher);
         [state.size.x, state.size.y, state.size.z].map(f32::to_bits).hash(hasher);
-        (!state.mesh_id.is_empty()).then(|| (state.mesh_id.clone(), mesh_collider_ready(state, detail)))
+        (!state.mesh_id.is_empty() && shape_matters(state)).then(|| (state.mesh_id.clone(), mesh_collider_ready(state, detail)))
     });
     if let Some((mesh_id, ready)) = mesh {
         crate::mesh::registered_mesh(&mesh_id).map(|data| std::sync::Arc::as_ptr(&data) as usize).hash(hasher);
@@ -490,7 +498,10 @@ fn apply_rebuilt(commands: &mut Commands, world: &mut PhysicsWorld, rebuilt: ass
         };
         let entity = match spare.remove(&assembly.key).or_else(|| world.bodies.remove(&assembly.key)) {
             Some(entity) => entity,
-            None => spawn_assembly(commands, assembly.members.clone(), groups),
+            None => match spawn_assembly(commands, &assembly.members, groups) {
+                Some(entity) => entity,
+                None => continue,
+            },
         };
         for member in &assembly.members {
             world.member_bodies.insert(member.ptr_id(), entity);
@@ -510,8 +521,11 @@ fn apply_rebuilt(commands: &mut Commands, world: &mut PhysicsWorld, rebuilt: ass
     crate::memory::shrink_map(&mut world.member_bodies);
 }
 
-fn spawn_assembly(commands: &mut Commands, members: Vec<BasePart>, groups: &crate::instance::collision::CollisionGroups) -> Entity {
+fn spawn_assembly(commands: &mut Commands, members: &[BasePart], groups: &crate::instance::collision::CollisionGroups) -> Option<Entity> {
     let anchored = members.iter().any(BasePart::anchored);
+    if anchored && !members.iter().any(|member| member.class_name() != "Union" && member.read(needs_collider)) {
+        return None;
+    }
     let root = members.iter().find(|member| member.anchored()).unwrap_or(&members[0]).clone();
     let (root_cframe, velocity) = root.read(|state| (state.cframe, state.velocity));
     let inverse = root_cframe.inverse();
@@ -545,23 +559,31 @@ fn spawn_assembly(commands: &mut Commands, members: Vec<BasePart>, groups: &crat
     }
     let single = offsets.len() == 1;
     let mut collides = false;
+    let mut passive = MassProperties3d::ZERO;
     for ((member, offset), object) in offsets.iter().zip(&objects) {
         if member.class_name() == "Union" {
             continue;
         }
         let state = member.read(Clone::clone);
+        let wanted = needs_collider(&state);
+        if !wanted && anchored {
+            continue;
+        }
         let (collider, extra) = collider_with_detail(&state, crate::nanite::collision_detail(member.instance()));
+        let rotation = Quat::from_mat3(&offset.rotation).normalize() * extra;
+        if !state.can_collide && !anchored {
+            passive += member_mass(&collider, object.as_ref(), Isometry3d::new(offset.position, rotation));
+        }
+        if !wanted {
+            continue;
+        }
         let (memberships, filters) = groups.masks(&state.collision_group);
         let layers = CollisionLayers::new(LayerMask(memberships), LayerMask(filters));
         let on_body = single && extra == Quat::IDENTITY && state.can_collide && object.as_ref().is_none_or(|object| object.mass <= 0.0);
         let target = if on_body {
             body
         } else {
-            let transform = Transform {
-                translation: offset.position,
-                rotation: Quat::from_mat3(&offset.rotation).normalize() * extra,
-                scale: Vec3::ONE,
-            };
+            let transform = Transform { translation: offset.position, rotation, scale: Vec3::ONE };
             commands.spawn((transform, ChildOf(body))).id()
         };
         let mut entity = commands.entity(target);
@@ -575,7 +597,7 @@ fn spawn_assembly(commands: &mut Commands, members: Vec<BasePart>, groups: &crat
         }
         if let Some(object) = object {
             entity.insert((Restitution::new(object.bounciness), Friction::new(object.friction)));
-            if object.mass > 0.0 {
+            if object.mass > 0.0 && state.can_collide {
                 entity.insert(Mass(object.mass));
             }
         }
@@ -585,8 +607,12 @@ fn spawn_assembly(commands: &mut Commands, members: Vec<BasePart>, groups: &crat
             entity.insert(Sensor);
         }
     }
-    if !collides && !anchored {
-        commands.entity(body).insert((Mass(1.0), AngularInertia::new(Vec3::ONE)));
+    if !anchored {
+        if passive.mass > 0.0 {
+            commands.entity(body).insert(passive.to_bundle());
+        } else if !collides {
+            commands.entity(body).insert((Mass(1.0), AngularInertia::new(Vec3::ONE)));
+        }
     }
     let floaters = offsets
         .iter()
@@ -597,7 +623,15 @@ fn spawn_assembly(commands: &mut Commands, members: Vec<BasePart>, groups: &crat
         })
         .collect();
     commands.entity(body).insert(AssemblyBody { root, members: offsets, dynamic: !anchored, written: root_cframe, written_velocity: velocity, written_force: force, wind_factor, floaters, seen: None });
-    body
+    Some(body)
+}
+
+fn member_mass(collider: &Collider, object: Option<&crate::instance::physics_object::PhysicsObjectState>, placement: Isometry3d) -> MassProperties3d {
+    let mut properties = collider.mass_properties(1.0);
+    if let Some(object) = object.filter(|object| object.mass > 0.0) {
+        properties.set_mass(object.mass, true);
+    }
+    properties.transformed_by(placement)
 }
 
 pub fn pull_from_physics(settings: Res<SimulationSettings>, world: Res<PhysicsWorld>, mut bodies: Query<(&mut AssemblyBody, &Transform, &LinearVelocity)>) {
@@ -944,6 +978,8 @@ mod tests {
     use super::*;
     use crate::instance::{ClassHandle, DataModel, Part};
 
+    static SIMULATION: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
     #[test]
     fn welds_and_children_form_assemblies() {
         let game = DataModel::new(None);
@@ -970,6 +1006,7 @@ mod tests {
         use bevy::time::TimeUpdateStrategy;
         use std::time::Duration;
 
+        let _serial = SIMULATION.lock();
         let game = DataModel::new(None);
         let workspace = game.workspace().unwrap();
         let floor = Part::new();
@@ -1064,11 +1101,255 @@ mod tests {
         assert!(touches.load(std::sync::atomic::Ordering::SeqCst) >= 1, "landing on the floor fires Touched");
     }
 
+    fn physics_app(game: &DataModel) -> App {
+        use bevy::time::TimeUpdateStrategy;
+        use std::time::Duration;
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TransformPlugin, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .add_plugins(ShadePhysicsPlugin)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 60.0)))
+            .insert_resource(SimulationSettings { enabled: true })
+            .insert_resource(ActiveGame(Some(game.instance().clone())))
+            .add_systems(Update, (pull_from_physics, dispatch_touches, push_to_physics, sync_assemblies).chain());
+        app.finish();
+        app.cleanup();
+        app
+    }
+
+    fn collider_of(app: &mut App, part: &Instance) -> Option<(bool, bool)> {
+        let world = app.world_mut();
+        let mut query = world.query::<(&PartCollider, Has<Sensor>, Has<CollisionEventsEnabled>)>();
+        query.iter(world).find(|(collider, _, _)| collider.0.ptr_id() == part.ptr_id()).map(|(_, sensor, events)| (sensor, events))
+    }
+
+    fn body_entity(app: &mut App, part: &Instance) -> Option<Entity> {
+        let world = app.world_mut();
+        let mut query = world.query::<(Entity, &AssemblyBody)>();
+        query.iter(world).find(|(_, body)| body.members.iter().any(|(member, _)| member.ptr_id() == part.ptr_id())).map(|(entity, _)| entity)
+    }
+
+    fn set_flag(part: &Part, name: &str, value: bool) {
+        part.instance().set_property(name, crate::instance::Variant::Bool(value)).unwrap();
+    }
+
+    #[test]
+    fn parts_that_neither_collide_nor_touch_get_no_collider() {
+        let _serial = SIMULATION.lock();
+        let game = DataModel::new(None);
+        let workspace = game.workspace().unwrap();
+        let ghost = Part::new();
+        ghost.set_size(Vector3::new(4.0, 4.0, 4.0));
+        ghost.set_position(Vector3::new(0.0, 2.0, 0.0));
+        ghost.set_anchored(true);
+        set_flag(&ghost, "CanCollide", false);
+        set_flag(&ghost, "CanTouch", false);
+        ghost.set_parent(Some(workspace.instance())).unwrap();
+        let wall = Part::new();
+        wall.set_position(Vector3::new(30.0, 2.0, 0.0));
+        wall.set_anchored(true);
+        wall.set_parent(Some(workspace.instance())).unwrap();
+        let mut app = physics_app(&game);
+        let frames = |app: &mut App| {
+            for _ in 0..2 {
+                app.update();
+            }
+        };
+        frames(&mut app);
+        assert_eq!(collider_of(&mut app, ghost.instance()), None, "a part that neither collides nor touches has no collider");
+        assert_eq!(body_entity(&mut app, ghost.instance()), None, "an anchored assembly without colliders has no body");
+        let wall_body = body_entity(&mut app, wall.instance());
+        assert!(wall_body.is_some());
+        let hit = crate::raycast::raycast(game.instance(), Vector3::new(0.0, 20.0, 0.0), Vector3::new(0.0, -40.0, 0.0), &crate::raycast::RayFilter::default());
+        assert_eq!(hit.map(|hit| hit.part.ptr_id()), Some(ghost.ptr_id()), "raycasts still hit a queryable part without a collider");
+        set_flag(&ghost, "CanCollide", true);
+        frames(&mut app);
+        assert_eq!(collider_of(&mut app, ghost.instance()), Some((false, false)), "CanCollide brings back a solid collider");
+        set_flag(&ghost, "CanCollide", false);
+        frames(&mut app);
+        assert_eq!(collider_of(&mut app, ghost.instance()), None);
+        set_flag(&ghost, "CanTouch", true);
+        frames(&mut app);
+        assert_eq!(collider_of(&mut app, ghost.instance()), Some((true, true)), "CanTouch alone gives a sensor that reports touches");
+        set_flag(&ghost, "CanTouch", false);
+        frames(&mut app);
+        assert_eq!(collider_of(&mut app, ghost.instance()), None);
+        assert_eq!(body_entity(&mut app, wall.instance()), wall_body, "toggling one part never rebuilds other bodies");
+        let world = app.world_mut();
+        assert_eq!(world.query::<&Collider>().iter(world).count(), 1, "only the wall has a collider");
+    }
+
+    #[test]
+    fn touch_only_parts_fire_touched_and_ghosts_pass_unnoticed() {
+        let _serial = SIMULATION.lock();
+        let game = DataModel::new(None);
+        let workspace = game.workspace().unwrap();
+        let floor = Part::new();
+        floor.set_size(Vector3::new(64.0, 2.0, 64.0));
+        floor.set_position(Vector3::new(0.0, -1.0, 0.0));
+        floor.set_anchored(true);
+        floor.set_parent(Some(workspace.instance())).unwrap();
+        let sensor = Part::new();
+        sensor.set_size(Vector3::new(2.0, 2.0, 2.0));
+        sensor.set_position(Vector3::new(-6.0, 6.0, 0.0));
+        set_flag(&sensor, "CanCollide", false);
+        sensor.set_parent(Some(workspace.instance())).unwrap();
+        let ghost = Part::new();
+        ghost.set_size(Vector3::new(2.0, 2.0, 2.0));
+        ghost.set_position(Vector3::new(6.0, 6.0, 0.0));
+        set_flag(&ghost, "CanCollide", false);
+        set_flag(&ghost, "CanTouch", false);
+        ghost.set_parent(Some(workspace.instance())).unwrap();
+        let touched = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<usize>::new()));
+        let sink = touched.clone();
+        let _floor_binding = touch_signal(floor.instance(), "Touched").unwrap().bind_native(None, move |args| {
+            if let Some(crate::instance::Variant::Instance(Some(other))) = args.first() {
+                sink.lock().push(other.ptr_id());
+            }
+        });
+        let sensor_touches = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = sensor_touches.clone();
+        let _sensor_binding = touch_signal(sensor.instance(), "Touched").unwrap().bind_native(None, move |_| {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        let mut app = physics_app(&game);
+        for _ in 0..90 {
+            app.update();
+        }
+        assert!(sensor.position().y < -4.0, "a part that doesn't collide falls through the floor, got {}", sensor.position());
+        assert!(ghost.position().y < -4.0, "so does a ghost, got {}", ghost.position());
+        assert!(sensor_touches.load(std::sync::atomic::Ordering::SeqCst) >= 1, "a CanTouch part fires Touched while passing through");
+        let touched = touched.lock();
+        assert!(touched.contains(&sensor.ptr_id()), "the floor is touched by the sensor part");
+        assert!(!touched.contains(&ghost.ptr_id()), "a part without CanCollide and CanTouch never touches anything");
+        assert_eq!(collider_of(&mut app, ghost.instance()), None);
+    }
+
+    #[test]
+    fn non_colliding_members_keep_their_mass_and_inertia() {
+        let _serial = SIMULATION.lock();
+        let game = DataModel::new(None);
+        let workspace = game.workspace().unwrap();
+        workspace.instance().set_property("Gravity", crate::instance::Variant::Number(0.0)).unwrap();
+        let build = |x: f32, solid: bool| {
+            let root = Part::new();
+            root.set_size(Vector3::new(2.0, 2.0, 2.0));
+            root.set_position(Vector3::new(x, 0.0, 0.0));
+            root.set_parent(Some(workspace.instance())).unwrap();
+            let arm = Part::new();
+            arm.set_size(Vector3::new(4.0, 1.0, 2.0));
+            arm.set_cframe(CFrame::new(Vector3::new(x + 3.0, 1.0, 0.5)) * CFrame::from_euler_angles_yxz(0.3, 0.7, 0.2));
+            if !solid {
+                set_flag(&arm, "CanCollide", false);
+                set_flag(&arm, "CanTouch", false);
+            }
+            arm.set_parent(Some(workspace.instance())).unwrap();
+            let weld = Weld::new();
+            weld.attach(&root, &arm);
+            weld.set_parent(Some(workspace.instance())).unwrap();
+            let lone = Part::new();
+            lone.set_size(Vector3::new(1.0, 3.0, 2.0));
+            lone.set_position(Vector3::new(x, 20.0, 0.0));
+            if !solid {
+                set_flag(&lone, "CanCollide", false);
+                set_flag(&lone, "CanTouch", false);
+            }
+            lone.set_parent(Some(workspace.instance())).unwrap();
+            (root, lone)
+        };
+        let (solid_root, solid_lone) = build(-40.0, true);
+        let (ghost_root, ghost_lone) = build(40.0, false);
+        let mut app = physics_app(&game);
+        for _ in 0..3 {
+            app.update();
+        }
+        let properties = |app: &mut App, part: &Part| {
+            let entity = body_entity(app, part.instance()).expect("dynamic assemblies have a body");
+            let world = app.world_mut();
+            let mut query = world.query::<(&ComputedMass, &ComputedCenterOfMass, &ComputedAngularInertia)>();
+            let (mass, center, inertia) = query.get(world, entity).expect("mass properties");
+            let tensor = inertia.tensor();
+            (mass.value(), center.0, [tensor.mul_vec3(Vec3::X), tensor.mul_vec3(Vec3::Y), tensor.mul_vec3(Vec3::Z)])
+        };
+        for (solid, ghost, expected) in [(&solid_root, &ghost_root, 16.0), (&solid_lone, &ghost_lone, 6.0)] {
+            let (solid_mass, solid_center, solid_inertia) = properties(&mut app, solid);
+            let (ghost_mass, ghost_center, ghost_inertia) = properties(&mut app, ghost);
+            assert!((solid_mass - expected).abs() < 1e-3, "density 1 gives mass {expected}, got {solid_mass}");
+            assert!((ghost_mass - solid_mass).abs() < 1e-3, "mass {ghost_mass} vs {solid_mass}");
+            assert!(ghost_center.abs_diff_eq(solid_center, 1e-3), "center of mass {ghost_center} vs {solid_center}");
+            for (ghost_column, solid_column) in ghost_inertia.iter().zip(&solid_inertia) {
+                assert!(ghost_column.abs_diff_eq(*solid_column, 1e-2), "inertia {ghost_inertia:?} vs {solid_inertia:?}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn non_colliding_parts_benchmark() {
+        use std::time::Instant;
+
+        let _serial = SIMULATION.lock();
+        let count: usize = std::env::var("SHADE_BENCH_PARTS").ok().and_then(|value| value.parse().ok()).unwrap_or(4000);
+        let resident = || std::fs::read_to_string("/proc/self/statm").ok().and_then(|text| text.split_whitespace().nth(1).and_then(|pages| pages.parse::<f64>().ok())).map_or(0.0, |pages| pages * 4096.0 / 1048576.0);
+        let game = DataModel::new(None);
+        let workspace = game.workspace().unwrap();
+        let floor = Part::new();
+        floor.set_size(Vector3::new(400.0, 2.0, 400.0));
+        floor.set_position(Vector3::new(0.0, -1.0, 0.0));
+        floor.set_anchored(true);
+        floor.set_parent(Some(workspace.instance())).unwrap();
+        for index in 0..count {
+            let part = Part::new();
+            part.set_size(Vector3::new(2.0, 2.0, 2.0));
+            part.set_position(Vector3::new((index % 64) as f32 * 3.0 - 96.0, 4.0 + (index % 7) as f32, (index / 64) as f32 * 3.0 - 96.0));
+            part.set_anchored(true);
+            part.instance().set_property("CanCollide", crate::instance::Variant::Bool(false)).unwrap();
+            part.instance().set_property("CanTouch", crate::instance::Variant::Bool(false)).unwrap();
+            part.set_parent(Some(workspace.instance())).unwrap();
+        }
+        for index in 0..64 {
+            let part = Part::new();
+            part.set_size(Vector3::new(2.0, 2.0, 2.0));
+            part.set_position(Vector3::new((index % 8) as f32 * 6.0 - 24.0, 30.0 + (index / 8) as f32 * 3.0, 0.0));
+            part.set_parent(Some(workspace.instance())).unwrap();
+        }
+        let before = resident();
+        let mut app = physics_app(&game);
+        let start = Instant::now();
+        app.update();
+        app.update();
+        let first = start.elapsed();
+        for _ in 0..30 {
+            app.update();
+        }
+        let frames = 300;
+        let mut samples = Vec::with_capacity(frames);
+        for _ in 0..frames {
+            let frame = Instant::now();
+            app.update();
+            samples.push(frame.elapsed().as_secs_f64() * 1000.0);
+        }
+        samples.sort_by(f64::total_cmp);
+        let world = app.world_mut();
+        let colliders = world.query::<&Collider>().iter(world).count();
+        let bodies = world.query::<&RigidBody>().iter(world).count();
+        let entities = world.entities().count_spawned();
+        eprintln!(
+            "BENCH parts={count} first_two_frames_ms={:.1} median_frame_ms={:.3} p90_frame_ms={:.3} colliders={colliders} bodies={bodies} entities={entities} rss_growth_mb={:.1}",
+            first.as_secs_f64() * 1000.0,
+            samples[frames / 2],
+            samples[frames * 9 / 10],
+            resident() - before
+        );
+    }
+
     #[test]
     fn wind_pushes_physics_objects_and_bounciness_applies() {
         use bevy::time::TimeUpdateStrategy;
         use std::time::Duration;
 
+        let _serial = SIMULATION.lock();
         let game = DataModel::new(None);
         let workspace = game.workspace().unwrap();
         let floor = Part::new();
@@ -1114,6 +1395,7 @@ mod tests {
         use bevy::time::TimeUpdateStrategy;
         use std::time::Duration;
 
+        let _serial = SIMULATION.lock();
         let game = DataModel::new(None);
         let workspace = game.workspace().unwrap();
         let service = game.instance().find_first_child_of_class("VoxelService").unwrap();
