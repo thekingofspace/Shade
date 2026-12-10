@@ -1935,6 +1935,9 @@ pub fn render_parts(
     }
     renderer.parts.upload(&mut buffers);
     renderer.tints.0.upload(&mut buffers);
+    if !renderer.batches.busy() {
+        return;
+    }
     let used = renderer.batches.clips();
     let stale: Vec<Option<LayerKey>> = renderer.batch_materials.keys().filter(|clip| !used.contains(clip)).copied().collect();
     for clip in stale {
