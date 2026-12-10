@@ -6,6 +6,7 @@ pub struct LightEffectsPlugin;
 
 impl Plugin for LightEffectsPlugin {
     fn build(&self, app: &mut App) {
+        fog_volumes::override_fog_shader(app);
         app.init_resource::<fog_volumes::FogVolumeRenderer>()
             .add_plugins((lens_flare::LensFlarePlugin, post_extras::PostExtrasPlugin, reflection_probes::ReflectionProbePlugin))
             .add_systems(
