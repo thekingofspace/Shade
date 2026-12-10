@@ -1,7 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use bevy::platform::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
-use super::{PartStamp, hash_weld, part_hash};
+use super::{Check, PartStamp, hash_weld, part_hash};
 use crate::instance::ClassHandle;
 use crate::instance::collision::CollisionGroups;
 use crate::instance::structure::{Drained, Moved, StructureFeed};
@@ -12,12 +12,14 @@ struct Tracked {
     order: u64,
     hash: u64,
     assembly: Option<u64>,
+    volatile: bool,
 }
 
 struct TrackedWeld {
     weld: Weld,
     order: u64,
     ends: Option<(usize, usize)>,
+    revision: u64,
 }
 
 pub struct Assembly {
@@ -52,7 +54,32 @@ pub struct AssemblyIndex {
     assemblies: HashMap<u64, Assembly>,
     stamps: HashMap<usize, PartStamp>,
     volatile: HashSet<usize>,
+    generations: (u64, u64),
     weld_list: Option<Vec<Weld>>,
+    framed_welds: HashMap<usize, (Weld, u64)>,
+    framed_list: Option<Vec<Weld>>,
+}
+
+const VIEWPORT_FRAME: &str = "ViewportFrame";
+
+fn viewports_exist() -> bool {
+    crate::instance::any_live(&[VIEWPORT_FRAME])
+}
+
+fn in_viewport(instance: &Instance) -> bool {
+    instance.ancestors().any(|ancestor| ancestor.is_a(VIEWPORT_FRAME))
+}
+
+fn framed_descendants(workspace: &Instance) -> HashSet<usize> {
+    let frames = workspace.cached_class_matching("physics_viewport_frames", &[VIEWPORT_FRAME], |instance| instance.is_a(VIEWPORT_FRAME));
+    frames.iter().flat_map(|frame| frame.cached_descendants().iter().map(Instance::ptr_id).collect::<Vec<_>>()).collect()
+}
+
+fn release_feeds(part: &Instance, weld_end: bool) {
+    crate::instance::changes::unwatch(part, crate::instance::changes::BODIES);
+    if !weld_end {
+        crate::instance::changes::unwatch(part, crate::instance::changes::PHYSICS);
+    }
 }
 
 fn settings_key(groups: &CollisionGroups) -> (u64, u64) {
@@ -98,6 +125,25 @@ impl AssemblyIndex {
         self.stamps.clear();
         self.volatile.clear();
         self.weld_list = None;
+        self.framed_welds.clear();
+        self.framed_list = None;
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.next_id
+    }
+
+    pub fn tracks(&self, part: usize) -> bool {
+        self.parts.contains_key(&part)
+    }
+
+    pub fn framed_welds(&mut self) -> &[Weld] {
+        if self.framed_list.is_none() {
+            let mut welds: Vec<&(Weld, u64)> = self.framed_welds.values().collect();
+            welds.sort_unstable_by_key(|(_, order)| *order);
+            self.framed_list = Some(welds.into_iter().map(|(weld, _)| weld.clone()).collect());
+        }
+        self.framed_list.as_deref().unwrap_or_default()
     }
 
     pub fn assembly(&self, id: u64) -> Option<&Assembly> {
@@ -121,6 +167,18 @@ impl AssemblyIndex {
         self.weld_list.as_deref().unwrap_or_default()
     }
 
+    pub fn moving_welds(&mut self) -> Vec<Weld> {
+        self.welds();
+        let list = self.weld_list.as_deref().unwrap_or_default();
+        list.iter()
+            .filter(|weld| match self.welds.get(&weld.ptr_id()) {
+                Some(tracked) => tracked.revision != weld.revision() || tracked.ends.is_some_and(|(_, part1)| self.anchored(part1)),
+                None => true,
+            })
+            .cloned()
+            .collect()
+    }
+
     pub fn sync(&mut self, game: &Instance, groups: &CollisionGroups, changed: &[Instance]) -> Rebuilt {
         let rewatched = self.feed.watch(Some(game));
         let drained = self.feed.drain();
@@ -140,23 +198,32 @@ impl AssemblyIndex {
         {
             self.apply_moves(game, workspace, &moves, &mut dirty);
         }
+        let generations = (crate::mesh::mesh_generation(), super::collider_generation());
+        let mut recheck = generations.0 != self.generations.0;
         for instance in changed {
             let key = instance.ptr_id();
             if self.parts.contains_key(&key) {
-                self.rehash(key, &mut dirty);
+                self.rehash(key, &mut dirty, Check::Loose);
             } else if self.welds.contains_key(&key) {
                 self.refresh_weld(key, &mut dirty);
-            } else if let Some(parent) = instance.parent().filter(|parent| self.parts.contains_key(&parent.ptr_id())) {
-                self.rehash(parent.ptr_id(), &mut dirty);
-            } else if let Some(welds) = self.touching.get(&key).cloned() {
-                for weld in welds {
-                    self.refresh_weld(weld, &mut dirty);
+            } else {
+                recheck |= crate::instance::nanite::is_nanite_group(instance);
+                if let Some(parent) = instance.parent().filter(|parent| self.parts.contains_key(&parent.ptr_id())) {
+                    self.rehash(parent.ptr_id(), &mut dirty, Check::Loose);
+                } else if let Some(welds) = self.touching.get(&key).cloned() {
+                    for weld in welds {
+                        self.refresh_weld(weld, &mut dirty);
+                    }
                 }
             }
         }
-        let volatile: Vec<usize> = self.volatile.iter().copied().collect();
-        for key in volatile {
-            self.rehash(key, &mut dirty);
+        if recheck || generations.1 != self.generations.1 {
+            self.generations = generations;
+            let stamps = &self.stamps;
+            let volatile: Vec<usize> = self.volatile.iter().copied().filter(|key| recheck || !stamps.get(key).and_then(|stamp| stamp.mesh.as_ref()).is_some_and(|mesh| mesh.inputs.ready)).collect();
+            for key in volatile {
+                self.rehash(key, &mut dirty, Check::Loose);
+            }
         }
         if dirty.parts.is_empty() && dirty.assemblies.is_empty() {
             return Rebuilt::default();
@@ -167,33 +234,60 @@ impl AssemblyIndex {
     fn rescan(&mut self, workspace: Option<&Instance>, groups: &CollisionGroups) -> Rebuilt {
         let mut parts: Vec<BasePart> = Vec::new();
         let mut welds: Vec<Weld> = Vec::new();
+        let mut framed_welds: Vec<Weld> = Vec::new();
         if let Some(workspace) = workspace {
+            let framed = framed_descendants(workspace);
             for descendant in workspace.cached_descendants().iter() {
+                let inside = !framed.contains(&descendant.ptr_id());
                 if let Some(part) = descendant.cast::<BasePart>() {
-                    parts.push(part);
+                    if inside {
+                        parts.push(part);
+                    }
                 } else if let Some(weld) = descendant.cast::<Weld>() {
-                    welds.push(weld);
+                    if inside {
+                        welds.push(weld);
+                    } else {
+                        framed_welds.push(weld);
+                    }
                 }
             }
         }
-        let previous: HashMap<usize, u64> = self.parts.iter().map(|(key, tracked)| (*key, tracked.order)).chain(self.welds.iter().map(|(key, weld)| (*key, weld.order))).collect();
+        let previous: HashMap<usize, u64> = self
+            .parts
+            .iter()
+            .map(|(key, tracked)| (*key, tracked.order))
+            .chain(self.welds.iter().map(|(key, weld)| (*key, weld.order)))
+            .chain(self.framed_welds.iter().map(|(key, (_, order))| (*key, *order)))
+            .collect();
         let mut rebuilt = Rebuilt { dissolved: self.assemblies.drain().map(|(_, assembly)| assembly).collect(), formed: Vec::new() };
-        self.parts.clear();
+        let old_parts = std::mem::take(&mut self.parts);
         self.welds.clear();
         self.touching.clear();
         self.volatile.clear();
         self.weld_list = None;
+        self.framed_welds.clear();
+        self.framed_list = None;
         let live: HashSet<usize> = parts.iter().map(|part| part.ptr_id()).collect();
         self.stamps.retain(|key, _| live.contains(key));
         for part in parts {
             let key = part.ptr_id();
             let order = previous.get(&key).copied().unwrap_or_else(|| self.allocate_order());
-            self.track(part, order);
+            self.track(part, order, Check::Exact);
         }
         for weld in welds {
             let key = weld.ptr_id();
             let order = previous.get(&key).copied().unwrap_or_else(|| self.allocate_order());
             self.track_weld(weld, order);
+        }
+        for weld in framed_welds {
+            let key = weld.ptr_id();
+            let order = previous.get(&key).copied().unwrap_or_else(|| self.allocate_order());
+            self.framed_welds.insert(key, (weld, order));
+        }
+        for (key, tracked) in old_parts {
+            if !self.parts.contains_key(&key) {
+                release_feeds(tracked.part.instance(), self.touching.contains_key(&key));
+            }
         }
         let seeds: Vec<usize> = self.parts.keys().copied().collect();
         self.form_all(seeds, groups, &mut rebuilt);
@@ -205,16 +299,16 @@ impl AssemblyIndex {
         self.next_order
     }
 
-    fn track(&mut self, part: BasePart, order: u64) {
+    fn track(&mut self, part: BasePart, order: u64, check: Check) {
         let key = part.ptr_id();
-        let hash = part_hash(&part, &mut self.stamps);
-        if self.stamps.get(&key).is_some_and(|stamp| stamp.volatile) {
+        let (hash, volatile) = part_hash(&part, &mut self.stamps, check);
+        if volatile {
             self.volatile.insert(key);
         } else {
             self.volatile.remove(&key);
         }
         let assembly = self.parts.get(&key).and_then(|tracked| tracked.assembly);
-        self.parts.insert(key, Tracked { part, order, hash, assembly });
+        self.parts.insert(key, Tracked { part, order, hash, assembly, volatile });
     }
 
     fn untrack(&mut self, key: usize, dirty: &mut Dirty) {
@@ -222,6 +316,7 @@ impl AssemblyIndex {
         self.volatile.remove(&key);
         if let Some(tracked) = self.parts.remove(&key) {
             dirty.assemblies.extend(tracked.assembly);
+            release_feeds(tracked.part.instance(), self.touching.contains_key(&key));
         }
     }
 
@@ -229,9 +324,10 @@ impl AssemblyIndex {
         let key = weld.ptr_id();
         crate::instance::changes::watch(weld.instance(), crate::instance::changes::PHYSICS);
         watch_ends(&weld);
+        let revision = weld.revision();
         let ends = weld_ends(&weld);
         self.link(key, ends);
-        self.welds.insert(key, TrackedWeld { weld, order, ends });
+        self.welds.insert(key, TrackedWeld { weld, order, ends, revision });
         self.weld_list = None;
         ends
     }
@@ -256,21 +352,34 @@ impl AssemblyIndex {
         }
     }
 
-    fn rehash(&mut self, key: usize, dirty: &mut Dirty) {
+    fn rehash(&mut self, key: usize, dirty: &mut Dirty, check: Check) {
         let Some(tracked) = self.parts.get(&key) else {
             return;
         };
-        let (part, order, previous) = (tracked.part.clone(), tracked.order, tracked.hash);
-        self.track(part, order);
-        if self.parts.get(&key).is_some_and(|tracked| tracked.hash != previous) {
+        let part = tracked.part.clone();
+        let (hash, volatile) = part_hash(&part, &mut self.stamps, check);
+        let Some(tracked) = self.parts.get_mut(&key) else {
+            return;
+        };
+        if tracked.hash != hash {
+            tracked.hash = hash;
             dirty.parts.push(key);
+        }
+        if tracked.volatile != volatile {
+            tracked.volatile = volatile;
+            if volatile {
+                self.volatile.insert(key);
+            } else {
+                self.volatile.remove(&key);
+            }
         }
     }
 
     fn refresh_weld(&mut self, key: usize, dirty: &mut Dirty) {
-        let Some(weld) = self.welds.get(&key) else {
+        let Some(weld) = self.welds.get_mut(&key) else {
             return;
         };
+        weld.revision = weld.weld.revision();
         let ends = weld_ends(&weld.weld);
         let previous = weld.ends;
         dirty.parts.extend(ends_of(previous));
@@ -287,27 +396,30 @@ impl AssemblyIndex {
 
     fn apply_moves(&mut self, game: &Instance, workspace: &Instance, moves: &[Moved], dirty: &mut Dirty) {
         let attached = workspace.parent().as_ref() == Some(game);
+        let viewports = viewports_exist();
         for root in crate::instance::structure::roots(moves) {
             let inside = attached && (root == *workspace || root.is_descendant_of(workspace));
-            let mut stack = vec![root];
-            while let Some(node) = stack.pop() {
+            let framed = inside && viewports && in_viewport(&root);
+            let mut stack = vec![(root, framed)];
+            while let Some((node, framed)) = stack.pop() {
                 let key = node.ptr_id();
+                let simulated = inside && !framed;
                 if let Some(part) = node.cast::<BasePart>() {
                     self.mark_partners(key, dirty);
-                    if inside {
+                    if simulated {
                         let order = self.parts.get(&key).map(|tracked| tracked.order).unwrap_or_else(|| self.allocate_order());
-                        self.track(part, order);
+                        self.track(part, order, Check::Fresh);
                         dirty.parts.push(key);
                     } else if self.parts.contains_key(&key) {
                         self.untrack(key, dirty);
                     }
                 } else if let Some(weld) = node.cast::<Weld>() {
-                    if inside {
+                    if simulated {
                         if self.welds.contains_key(&key) {
                             self.refresh_weld(key, dirty);
                         } else {
-                            let order = self.allocate_order();
-                            let ends = self.track_weld(weld, order);
+                            let order = self.framed_welds.get(&key).map(|(_, order)| *order).unwrap_or_else(|| self.allocate_order());
+                            let ends = self.track_weld(weld.clone(), order);
                             dirty.parts.extend(ends_of(ends));
                         }
                     } else if let Some(removed) = self.welds.remove(&key) {
@@ -315,8 +427,23 @@ impl AssemblyIndex {
                         self.unlink(key, removed.ends);
                         self.weld_list = None;
                     }
+                    if inside && framed {
+                        if !self.framed_welds.contains_key(&key) {
+                            let order = self.allocate_order();
+                            self.framed_welds.insert(key, (weld, order));
+                            self.framed_list = None;
+                        }
+                    } else if self.framed_welds.remove(&key).is_some() {
+                        self.framed_list = None;
+                    }
                 }
-                stack.extend(node.children());
+                let framed = framed || viewports && node.is_a(VIEWPORT_FRAME);
+                stack.extend(node.children().into_iter().map(|child| (child, framed)));
+            }
+        }
+        for parent in crate::instance::structure::parents(moves) {
+            if self.parts.contains_key(&parent.ptr_id()) {
+                self.rehash(parent.ptr_id(), dirty, Check::Fresh);
             }
         }
     }
@@ -370,7 +497,8 @@ impl AssemblyIndex {
                 continue;
             }
             let mut component: Vec<usize> = Vec::new();
-            let mut visited: HashSet<usize> = HashSet::from([start]);
+            let mut visited: HashSet<usize> = HashSet::default();
+            visited.insert(start);
             let mut stack = vec![start];
             while let Some(key) = stack.pop() {
                 component.push(key);

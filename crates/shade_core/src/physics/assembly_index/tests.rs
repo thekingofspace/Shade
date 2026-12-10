@@ -1,4 +1,5 @@
 use super::*;
+use crate::datatypes::Vector3;
 use crate::instance::{ClassHandle, DataModel, Folder, Part};
 
 struct Lcg(u64);
@@ -79,7 +80,7 @@ fn random_edits(seed: u64) {
     let mut welds: Vec<Weld> = Vec::new();
     let mut random = Lcg(seed);
     for step in 0..700 {
-        match random.next(9) {
+        match random.next(10) {
             0 | 1 => {
                 let part = Part::new();
                 part.set_anchored(random.next(5) == 0);
@@ -137,6 +138,15 @@ fn random_edits(seed: u64) {
                     part.set_anchored(!part.anchored());
                     touched.push(part.instance().clone());
                 }
+            }
+            9 if !parts.is_empty() => {
+                let part = parts[random.next(parts.len())].clone();
+                if random.next(3) == 0 {
+                    part.set_size(Vector3::new(1.0 + random.next(4) as f32, 2.0, 2.0));
+                } else {
+                    part.set_position(Vector3::new(random.next(50) as f32, random.next(50) as f32, 0.0));
+                }
+                touched.push(part.instance().clone());
             }
             _ if !folders.is_empty() => {
                 let folder = folders[random.next(folders.len())].clone();
