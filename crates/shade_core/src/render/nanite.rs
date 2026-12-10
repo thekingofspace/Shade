@@ -120,7 +120,7 @@ impl LodMeshes {
         let frame = self.frame;
         let mut dropped = Vec::new();
         self.entries.retain(|key, entry| {
-            let keep = frame.saturating_sub(entry.last_used) < LOD_EVICT_FRAMES;
+            let keep = frame.saturating_sub(entry.last_used) < LOD_EVICT_FRAMES || super::parts::held_elsewhere(&entry.handle, 1);
             if !keep {
                 meshes.remove(&entry.handle);
                 dropped.push(key.clone());

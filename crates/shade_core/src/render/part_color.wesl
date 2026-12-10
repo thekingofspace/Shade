@@ -59,6 +59,9 @@ fn shade_overlap_uv(in: VertexOutput) -> vec2<f32> {
     return uv;
 }
 
+@if(SHADE_PART_DATA && SCREEN_SPACE_AMBIENT_OCCLUSION)
+var<private> shade_occlusion_base: vec3<f32>;
+
 fn srgb_channel(value: f32) -> f32 {
     if value <= 0.04045 {
         return value / 12.92;
@@ -85,7 +88,7 @@ fn shade_uv_scale(instance_index: u32) -> vec2<f32> {
 
 @if(!MESHLET_MESH_MATERIAL_PASS)
 fn shade_place_vertex(in: ptr<function, VertexOutput>) {
-    let place = shade_place_decode(get_tag((*in).instance_index));
+    let place = shade_place_decode(shade_part_tag(get_tag((*in).instance_index)));
     if (place.enabled) {
 @if(VERTEX_UVS_A) {
         (*in).uv = shade_place_uv((*in).uv, place, shade_uv_scale((*in).instance_index));
@@ -152,7 +155,7 @@ fn shade_triplanar(in: VertexOutput, world_normal: vec3<f32>, uv_transform: mat3
     var weights = pow(abs(n), vec3<f32>(6.0));
     weights = weights / max(weights.x + weights.y + weights.z, 0.00001);
     t.weights = weights;
-    let place = shade_place_decode(get_tag(in.instance_index));
+    let place = shade_place_decode(shade_part_tag(get_tag(in.instance_index)));
     t.quarter = place.quarter;
     t.uv_x = shade_triplanar_uv(0u, p, t.signs, uv_transform, place);
     t.uv_y = shade_triplanar_uv(1u, p, t.signs, uv_transform, place);
@@ -331,6 +334,8 @@ fn shade_apply_triplanar(in: VertexOutput, pbr_input: ptr<function, pbr_types::P
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
         let ambient = textureLoad(screen_space_ambient_occlusion_texture, vec2<i32>(in.position.xy - view.viewport.xy), 0i).r;
         occlusion = min(occlusion, ssao_multibounce(ambient, (*pbr_input).material.base_color.rgb));
+@if(SHADE_PART_DATA)
+        shade_occlusion_base = (*pbr_input).material.base_color.rgb;
 }
         (*pbr_input).diffuse_occlusion = occlusion;
     }
@@ -424,6 +429,8 @@ fn shade_apply_organic(in: VertexOutput, pbr_input: ptr<function, pbr_types::Pbr
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
         let ambient = textureLoad(screen_space_ambient_occlusion_texture, vec2<i32>(in.position.xy - view.viewport.xy), 0i).r;
         occlusion = min(occlusion, ssao_multibounce(ambient, (*pbr_input).material.base_color.rgb));
+@if(SHADE_PART_DATA)
+        shade_occlusion_base = (*pbr_input).material.base_color.rgb;
 }
         (*pbr_input).diffuse_occlusion = occlusion;
     }
@@ -481,6 +488,9 @@ fn fragment(
 
     var pbr_input = pbr_input_from_standard_material(in, is_front);
 
+@if(SHADE_PART_DATA && SCREEN_SPACE_AMBIENT_OCCLUSION && !MESHLET_MESH_MATERIAL_PASS)
+    shade_occlusion_base = pbr_input.material.base_color.rgb;
+
 @if(SHADE_TRIPLANAR && !MESHLET_MESH_MATERIAL_PASS)
     shade_apply_triplanar(in, &pbr_input);
 
@@ -491,6 +501,20 @@ fn fragment(
     let tag = get_tag(in.instance_index);
     if (tag & 0x80000000u) != 0u {
         pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * tag_color(tag), pbr_input.material.base_color.a);
+    }
+}
+
+@if(SHADE_PART_DATA && !MESHLET_MESH_MATERIAL_PASS) {
+    let shade_entry = shade_part_entry(get_tag(in.instance_index));
+    let shade_packed = u32(shade_entry.data.z) | (u32(shade_entry.data.w) << 16u);
+    if (shade_packed & 0x80000000u) != 0u {
+        pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * tag_color(shade_packed), pbr_input.material.base_color.a * shade_entry.color.a);
+    } else {
+        pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * shade_entry.color.rgb, pbr_input.material.base_color.a * shade_entry.color.a);
+@if(SCREEN_SPACE_AMBIENT_OCCLUSION && !PREPASS_PIPELINE) {
+        let shade_ssao = textureLoad(screen_space_ambient_occlusion_texture, vec2<i32>(in.position.xy - view.viewport.xy), 0i).r;
+        pbr_input.diffuse_occlusion = min(pbr_input.diffuse_occlusion, ssao_multibounce(shade_ssao, shade_occlusion_base * shade_entry.color.rgb));
+}
     }
 }
 
@@ -520,7 +544,7 @@ fn fragment(
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
 
 @if(!PREPASS_PIPELINE && !MESHLET_MESH_MATERIAL_PASS) {
-    let glow_tag = get_tag(in.instance_index);
+    let glow_tag = shade_part_tag(get_tag(in.instance_index));
     let alpha_bits = pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
     if (glow_tag & 0xC0000000u) == 0x40000000u
         && (alpha_bits == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_OPAQUE || alpha_bits == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MASK) {

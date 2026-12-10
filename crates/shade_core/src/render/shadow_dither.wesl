@@ -22,7 +22,7 @@ import bevy_pbr::render::pbr_bindings::material_indices;
 
 @if(!MESHLET_MESH_MATERIAL_PASS)
 fn shade_place_prepass(in: ptr<function, prepass_io::VertexOutput>, uv_transform: mat3x3<f32>) {
-    let place = shade_place_decode(mesh[(*in).instance_index].tag);
+    let place = shade_place_decode(shade_part_tag(mesh[(*in).instance_index].tag));
     if (place.enabled) {
 @if(VERTEX_UVS_A) {
         (*in).uv = shade_place_uv((*in).uv, place, shade_place_scale(uv_transform));
@@ -71,9 +71,9 @@ fn shade_prepass_organic(in: prepass_io::VertexOutput, uv_transform: mat3x3<f32>
     }
 }
 @if(MAY_DISCARD && STANDARD_MATERIAL_BASE_COLOR_UV_B)
-    pbr_prepass_functions::prepass_sample_color_and_alpha_discard(in);
+    shade_prepass_discard(in);
 @elif(MAY_DISCARD)
-    pbr_prepass_functions::prepass_alpha_discard(flags, alpha_cutoff, color);
+    pbr_prepass_functions::prepass_alpha_discard(flags, alpha_cutoff, vec4<f32>(color.rgb, color.a * shade_part_alpha(mesh[in.instance_index].tag)));
     return hex;
 }
 
@@ -117,7 +117,7 @@ fn fragment(
 @if(SHADE_ORGANIC && !SHADE_TRIPLANAR && !MESHLET_MESH_MATERIAL_PASS)
     let shade_hex = shade_prepass_organic(in, uv_transform);
 @elif(!MESHLET_MESH_MATERIAL_PASS)
-    pbr_prepass_functions::prepass_sample_color_and_alpha_discard(in);
+    shade_prepass_discard(in);
 
     var out: prepass_io::FragmentOutput;
 
@@ -246,11 +246,13 @@ fn fragment(vertex_output: prepass_io::VertexOutput) {
 @if(SHADE_ORGANIC && !SHADE_TRIPLANAR && !MESHLET_MESH_MATERIAL_PASS)
     _ = shade_prepass_organic(in, uv_transform);
 @else
-    pbr_prepass_functions::prepass_sample_color_and_alpha_discard(in);
+    shade_prepass_discard(in);
 @if(BINDLESS)
-    let alpha = pbr_bindings::material_array[material_indices[slot].material].base_color.a;
+    var alpha = pbr_bindings::material_array[material_indices[slot].material].base_color.a;
 @if(!BINDLESS)
-    let alpha = pbr_bindings::material.base_color.a;
+    var alpha = pbr_bindings::material.base_color.a;
+@if(SHADE_PART_DATA)
+    alpha = alpha * shade_part_alpha(mesh[in.instance_index].tag);
 @if(BINDLESS)
     let transmission = pbr_bindings::material_array[material_indices[slot].material].specular_transmission;
 @if(!BINDLESS)
@@ -264,6 +266,51 @@ fn shade_overlap_prepass_uv(in: prepass_io::VertexOutput) -> vec2<f32> {
 @if(VERTEX_UVS_A)
     uv = in.uv;
     return uv;
+}
+
+fn shade_prepass_discard(in: prepass_io::VertexOutput) {
+@if(!SHADE_PART_DATA)
+    pbr_prepass_functions::prepass_sample_color_and_alpha_discard(in);
+@if(SHADE_PART_DATA && MAY_DISCARD) {
+@if(BINDLESS)
+    let slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+@if(BINDLESS)
+    var output_color: vec4<f32> = pbr_bindings::material_array[material_indices[slot].material].base_color;
+@if(BINDLESS)
+    let flags = pbr_bindings::material_array[material_indices[slot].material].flags;
+@if(BINDLESS)
+    let alpha_cutoff = pbr_bindings::material_array[material_indices[slot].material].alpha_cutoff;
+@if(BINDLESS)
+    let uv_transform = pbr_bindings::material_array[material_indices[slot].material].uv_transform;
+@if(!BINDLESS)
+    var output_color: vec4<f32> = pbr_bindings::material.base_color;
+@if(!BINDLESS)
+    let flags = pbr_bindings::material.flags;
+@if(!BINDLESS)
+    let alpha_cutoff = pbr_bindings::material.alpha_cutoff;
+@if(!BINDLESS)
+    let uv_transform = pbr_bindings::material.uv_transform;
+@if(VERTEX_UVS) {
+@if(STANDARD_MATERIAL_BASE_COLOR_UV_B)
+    var uv = in.uv_b;
+@else
+    var uv = in.uv;
+    uv = (uv_transform * vec3(uv, 1.0)).xy;
+    if (flags & pbr_types::STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
+@if(BINDLESS)
+        let texture = bindless_textures_2d[material_indices[slot].base_color_texture];
+@else
+        let texture = pbr_bindings::base_color_texture;
+@if(BINDLESS)
+        let sampler_ = bindless_samplers_filtering[material_indices[slot].base_color_sampler];
+@else
+        let sampler_ = pbr_bindings::base_color_sampler;
+        output_color = output_color * textureSampleBias(texture, sampler_, uv, view.mip_bias);
+    }
+}
+    output_color.a = output_color.a * shade_part_alpha(mesh[in.instance_index].tag);
+    pbr_prepass_functions::prepass_alpha_discard(flags, alpha_cutoff, output_color);
+}
 }
 
 fn shade_shadow_dither(position: vec4<f32>, alpha: f32) {

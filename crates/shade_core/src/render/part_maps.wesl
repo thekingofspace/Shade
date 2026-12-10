@@ -1,4 +1,43 @@
 
+@if(SHADE_PART_DATA)
+struct ShadePartData {
+    color: vec4<f32>,
+    data: vec4<f32>,
+};
+
+@if(SHADE_PART_DATA)
+@group(constants::MATERIAL_BIND_GROUP) @binding(102) var<storage, read> shade_part_data: array<ShadePartData>;
+
+fn shade_part_tag(tag: u32) -> u32 {
+    var classic = tag;
+@if(SHADE_PART_DATA) {
+    classic = 0u;
+    if (tag < arrayLength(&shade_part_data)) {
+        let data = shade_part_data[tag].data;
+        classic = u32(data.x) | (u32(data.y) << 16u);
+    }
+}
+    return classic;
+}
+
+@if(SHADE_PART_DATA)
+fn shade_part_entry(tag: u32) -> ShadePartData {
+    var entry: ShadePartData;
+    entry.color = vec4<f32>(1.0);
+    entry.data = vec4<f32>(0.0);
+    if (tag < arrayLength(&shade_part_data)) {
+        entry = shade_part_data[tag];
+    }
+    return entry;
+}
+
+fn shade_part_alpha(tag: u32) -> f32 {
+    var alpha = 1.0;
+@if(SHADE_PART_DATA)
+    alpha = shade_part_entry(tag).color.a;
+    return alpha;
+}
+
 struct ShadePlace {
     offset: vec2<f32>,
     quarter: u32,

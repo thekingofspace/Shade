@@ -217,6 +217,8 @@ struct Batch {
 pub(super) struct Batches {
     geometry: Option<Arc<ShapeGeometry>>,
     batches: HashMap<BatchKey, Batch>,
+    active: HashSet<BatchKey>,
+    pruned: bool,
 }
 
 impl Batches {
@@ -232,10 +234,15 @@ impl Batches {
         self.batches.is_empty()
     }
 
+    pub(super) fn busy(&mut self) -> bool {
+        !self.active.is_empty() || std::mem::take(&mut self.pruned)
+    }
+
     pub(super) fn join(&mut self, key: BatchKey, part: usize, member: Member) -> Membership {
         let batch = self.batches.entry(key).or_default();
         batch.members.insert(part, member);
         batch.dirty = true;
+        self.active.insert(key);
         Membership::Joining
     }
 
@@ -247,6 +254,7 @@ impl Batches {
             Membership::Drawn | Membership::Leaving => {
                 batch.leaving.insert(part);
                 batch.dirty = true;
+                self.active.insert(key);
                 Some(Membership::Leaving)
             }
         }
@@ -261,6 +269,7 @@ impl Batches {
         };
         *slot = member;
         batch.dirty = true;
+        self.active.insert(key);
         true
     }
 
@@ -271,6 +280,7 @@ impl Batches {
             if batch.drawn.contains(&part) {
                 batch.dirty = true;
             }
+            self.active.insert(key);
         }
     }
 
@@ -284,7 +294,13 @@ impl Batches {
             return transitions;
         };
         let mut finished = Vec::new();
-        for (key, batch) in &mut self.batches {
+        let mut settled = Vec::new();
+        for key in self.active.iter().copied().collect::<Vec<_>>() {
+            let Some(batch) = self.batches.get_mut(&key) else {
+                settled.push(key);
+                continue;
+            };
+            let key = &key;
             let ready = batch.build.as_ref().and_then(|build| build.result.lock().take());
             let material = materials(key.clip);
             if let Some(result) = ready
@@ -316,10 +332,17 @@ impl Batches {
             }
             if batch.entities.iter().all(Option::is_none) && batch.members.is_empty() && batch.leaving.is_empty() && batch.drawn.is_empty() && batch.build.is_none() && !batch.dirty {
                 finished.push(*key);
+            } else if batch.build.is_none() && !batch.dirty {
+                settled.push(*key);
             }
         }
+        self.pruned |= !finished.is_empty();
         for key in finished {
             self.batches.remove(&key);
+            self.active.remove(&key);
+        }
+        for key in settled {
+            self.active.remove(&key);
         }
         transitions
     }
