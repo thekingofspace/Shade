@@ -325,7 +325,9 @@ pub struct StudioState {
     pub environment: Environment,
     pub models: HashSet<String>,
     pub selection: Option<Instance>,
-    pub selected: Vec<Instance>,
+    selected: Vec<Instance>,
+    selected_set: HashSet<Instance>,
+    selection_memo: std::sync::Mutex<Option<SelectionMemo>>,
     pub modelling: crate::modelling::ModellingState,
     pub shader_editors: Vec<crate::shader_editor::ShaderEditor>,
     pub sound_graph_editors: Vec<crate::sound_graph_editor::SoundGraphEditor>,
@@ -386,9 +388,23 @@ pub struct StudioState {
     pub events_rx: Receiver<StudioEvent>,
 }
 
+pub struct SelectionMemo {
+    structure: u64,
+    selection: Option<Instance>,
+    items: Vec<Instance>,
+}
+
 impl StudioState {
+    fn set_selected(&mut self, items: Vec<Instance>) {
+        self.selected_set = items.iter().cloned().collect();
+        self.selected = items;
+        if let Ok(memo) = self.selection_memo.get_mut() {
+            *memo = None;
+        }
+    }
+
     pub fn select(&mut self, instance: Option<Instance>) {
-        self.selected = instance.iter().cloned().collect();
+        self.set_selected(instance.iter().cloned().collect());
         self.selection = instance;
     }
 
@@ -401,7 +417,7 @@ impl StudioState {
             items.push(instance.clone());
             self.selection = Some(instance);
         }
-        self.selected = items;
+        self.set_selected(items);
     }
 
     pub fn select_many(&mut self, instances: Vec<Instance>, additive: bool) {
@@ -413,22 +429,33 @@ impl StudioState {
             }
         }
         self.selection = items.last().cloned();
-        self.selected = items;
+        self.set_selected(items);
     }
 
     pub fn selected_instances(&self) -> Vec<Instance> {
+        let structure = shade_core::instance::structure_revision();
+        if let Ok(memo) = self.selection_memo.lock()
+            && let Some(memo) = memo.as_ref()
+            && memo.structure == structure
+            && memo.selection == self.selection
+        {
+            return memo.items.clone();
+        }
         let live = |instance: &&Instance| !instance.is_destroyed() && (instance.parent().is_some() || instance.is_data_model());
         let mut items: Vec<Instance> = self.selected.iter().filter(live).cloned().collect();
         if let Some(primary) = self.selection.as_ref().filter(live)
-            && !items.contains(primary)
+            && !self.selected_set.contains(primary)
         {
             items.push(primary.clone());
+        }
+        if let Ok(mut memo) = self.selection_memo.lock() {
+            *memo = Some(SelectionMemo { structure, selection: self.selection.clone(), items: items.clone() });
         }
         items
     }
 
     pub fn is_selected(&self, instance: &Instance) -> bool {
-        self.selection.as_ref() == Some(instance) || self.selected.contains(instance)
+        self.selection.as_ref() == Some(instance) || self.selected_set.contains(instance)
     }
 
     pub fn new(loaded: LoadedProject) -> Self {
@@ -461,6 +488,8 @@ impl StudioState {
             models: loaded.models,
             selection: None,
             selected: Vec::new(),
+            selected_set: HashSet::new(),
+            selection_memo: Default::default(),
             modelling: crate::modelling::ModellingState::default(),
             shader_editors: Vec::new(),
             sound_graph_editors: Vec::new(),
