@@ -125,7 +125,9 @@ pub fn set_part_cframe(instance: &Instance, cframe: CFrame) -> Result<(), Instan
     let previous = instance
         .with_state_mut(|state: &mut BasePartState| std::mem::replace(&mut state.cframe, cframe))
         .ok_or_else(|| InstanceError::InvalidValue(format!("{} is not a BasePart", instance.class_name())))?;
-    move_attached(instance, cframe * previous.inverse());
+    if instance.child_count() > 0 {
+        move_attached(instance, cframe * previous.inverse());
+    }
     Ok(())
 }
 
@@ -1192,7 +1194,9 @@ impl BasePart {
             return;
         };
         let previous = self.update(|state| std::mem::replace(&mut state.cframe, cframe));
-        move_attached(self.instance(), cframe * previous.inverse());
+        if self.instance().child_count() > 0 {
+            move_attached(self.instance(), cframe * previous.inverse());
+        }
     }
 
     pub fn position(&self) -> Vector3 {
