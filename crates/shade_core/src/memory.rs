@@ -36,7 +36,8 @@ pub fn meshes_in_use(games: &[crate::instance::Instance]) -> std::collections::H
         let Some(workspace) = crate::instance::game::get_service(game, "Workspace") else {
             continue;
         };
-        for instance in workspace.descendants() {
+        let parts = workspace.cached_class_matching("mesh_parts", &[crate::instance::parts::MESH_PART.name], |instance| instance.is_a(crate::instance::parts::MESH_PART.name));
+        for instance in parts.iter() {
             if let Some(mesh_id) = instance.with_state(|state: &crate::instance::parts::BasePartState| (!state.mesh_id.is_empty()).then(|| state.mesh_id.clone())).flatten() {
                 found.insert(mesh_id);
             }
