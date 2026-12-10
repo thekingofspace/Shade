@@ -155,23 +155,31 @@ pub struct InstanceSignals {
     attributes: Mutex<HashMap<String, GameBindableInput>>,
     properties: Mutex<HashMap<String, GameBindableInput>>,
     custom: Mutex<HashMap<String, GameBindableInput>>,
+    property_signals: std::sync::atomic::AtomicBool,
+    changed_bound: std::sync::atomic::AtomicBool,
 }
 
 impl InstanceSignals {
     pub const NAMES: [&'static str; 5] = ["Destroying", "ChildAdded", "ChildRemoved", "Changed", "AttributeChanged"];
 
-    fn new() -> Self {
+    fn new(owner: std::sync::Weak<InstanceInner>) -> Self {
         Self {
             destroying: GameBindableInput::new("Destroying"),
             child_added: GameBindableInput::new("ChildAdded"),
             child_removed: GameBindableInput::new("ChildRemoved"),
-            changed: GameBindableInput::new("Changed"),
+            changed: GameBindableInput::watched("Changed", owner),
             child_renamed: GameBindableInput::new("ChildRenamed"),
             attribute_changed: GameBindableInput::new("AttributeChanged"),
             attributes: Mutex::new(HashMap::new()),
             properties: Mutex::new(HashMap::new()),
             custom: Mutex::new(HashMap::new()),
+            property_signals: std::sync::atomic::AtomicBool::new(false),
+            changed_bound: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    fn has_changed_bindings(&self) -> bool {
+        self.changed_bound.load(std::sync::atomic::Ordering::Acquire) && self.changed.has_bindings()
     }
 
     pub fn by_name(&self, name: &str) -> Option<&GameBindableInput> {
@@ -186,15 +194,20 @@ impl InstanceSignals {
     }
 
     pub fn property(&self, name: &str) -> GameBindableInput {
-        self.properties.lock().entry(name.to_string()).or_insert_with(|| GameBindableInput::new("PropertyChangedSignal")).clone()
+        let mut properties = self.properties.lock();
+        self.property_signals.store(true, std::sync::atomic::Ordering::Release);
+        properties.entry(name.to_string()).or_insert_with(|| GameBindableInput::new("PropertyChangedSignal")).clone()
     }
 
     fn property_signal(&self, name: &str) -> Option<GameBindableInput> {
+        if !self.property_signals.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
         self.properties.lock().get(name).filter(|signal| signal.has_bindings()).cloned()
     }
 
     fn wants_changes(&self) -> bool {
-        self.changed.has_bindings() || self.properties.lock().values().any(GameBindableInput::has_bindings)
+        self.has_changed_bindings() || (self.property_signals.load(std::sync::atomic::Ordering::Acquire) && self.properties.lock().values().any(GameBindableInput::has_bindings))
     }
 
     pub fn named(&self, name: &str) -> GameBindableInput {
@@ -359,6 +372,12 @@ impl Drop for DataWrite<'_> {
     }
 }
 
+impl crate::signal::BindWatcher for InstanceInner {
+    fn bound(&self) {
+        self.signals.changed_bound.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
 impl InstanceInner {
     fn class(&self) -> &'static ClassDescriptor {
         unsafe { &*self.class.load(std::sync::atomic::Ordering::Acquire) }
@@ -520,7 +539,7 @@ impl Instance {
     ) -> Instance {
         LIVE_INSTANCES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         class.meta.count_live(true);
-        let instance = Instance(Arc::new(InstanceInner {
+        let instance = Instance(Arc::new_cyclic(|owner| InstanceInner {
             class: std::sync::atomic::AtomicPtr::new(std::ptr::from_ref(class).cast_mut()),
             uuid,
             seed,
@@ -538,7 +557,7 @@ impl Instance {
                 behaviour_expose: String::new(),
                 deny_external_editing: true,
             }),
-            signals: InstanceSignals::new(),
+            signals: InstanceSignals::new(owner.clone()),
             revision: std::sync::atomic::AtomicU64::new(0),
             subtree: std::sync::atomic::AtomicU64::new(0),
             watch: std::sync::atomic::AtomicU8::new(0),
@@ -1372,7 +1391,7 @@ impl Instance {
     }
 
     fn fire_changed(&self, property: &str) {
-        if self.signals().changed.has_bindings() {
+        if self.signals().has_changed_bindings() {
             self.signals().changed.fire(vec![Variant::String(property.to_string())]);
         }
         if let Some(signal) = self.signals().property_signal(property) {

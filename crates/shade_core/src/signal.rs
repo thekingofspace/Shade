@@ -82,9 +82,15 @@ impl Drop for SignalState {
     }
 }
 
+pub trait BindWatcher: Send + Sync {
+    fn bound(&self);
+}
+
 struct SignalInner {
     name: &'static str,
     state: Mutex<SignalState>,
+    bound: std::sync::atomic::AtomicBool,
+    watcher: Option<Weak<dyn BindWatcher>>,
 }
 
 pub type ArgsBuilder = Arc<dyn Fn(&mlua::Lua) -> mlua::Result<MultiValue> + Send + Sync>;
@@ -129,7 +135,11 @@ pub struct Binding {
 
 impl GameBindableInput {
     pub fn new(name: &'static str) -> Self {
-        Self(Arc::new(SignalInner { name, state: Mutex::new(SignalState::default()) }))
+        Self(Arc::new(SignalInner { name, state: Mutex::new(SignalState::default()), bound: std::sync::atomic::AtomicBool::new(false), watcher: None }))
+    }
+
+    pub(crate) fn watched(name: &'static str, watcher: Weak<dyn BindWatcher>) -> Self {
+        Self(Arc::new(SignalInner { name, state: Mutex::new(SignalState::default()), bound: std::sync::atomic::AtomicBool::new(false), watcher: Some(watcher) }))
     }
 
     pub fn name(&self) -> &'static str {
@@ -145,6 +155,9 @@ impl GameBindableInput {
     }
 
     fn insert(&self, id: Option<String>, handler: Handler, once: bool) -> Binding {
+        if let Some(watcher) = self.0.watcher.as_ref().and_then(Weak::upgrade) {
+            watcher.bound();
+        }
         let mut removed = Vec::new();
         let binding = {
             let mut state = self.0.state.lock();
@@ -158,6 +171,7 @@ impl GameBindableInput {
             let key = state.next_key;
             state.next_key += 1;
             state.slots.push(Slot { key, id, handler, once });
+            self.0.bound.store(true, std::sync::atomic::Ordering::Release);
             Binding { signal: Arc::downgrade(&self.0), key }
         };
         retire(removed);
@@ -219,6 +233,9 @@ impl GameBindableInput {
     }
 
     pub fn has_bindings(&self) -> bool {
+        if !self.0.bound.load(std::sync::atomic::Ordering::Acquire) {
+            return false;
+        }
         self.0.state.lock().slots.iter().any(|slot| slot.handler.live())
     }
 
@@ -280,8 +297,8 @@ fn dispatch(signal: &SignalInner, args: SignalArgs, only: Option<u64>) {
     let mut foreign: Option<SignalArgs> = None;
     for handler in handlers {
         let args = match (&origin, handler.state()) {
-            (Some(origin), Some(state)) if origin != state => foreign.get_or_insert_with(|| crate::scripting::message::portable_args(origin, &args)).clone(),
-            _ => args.clone(),
+            (Some(origin), Some(state)) if origin != state => &*foreign.get_or_insert_with(|| crate::scripting::message::portable_args(origin, &args)),
+            _ => &args,
         };
         match handler {
             Handler::Native(handler) => handler(&args.to_variants()),
