@@ -247,9 +247,7 @@ pub fn compose_server_game(server_tree: &Instance, shared: &Instance, custom: &I
 }
 
 pub fn get_service(game: &Instance, class_name: &str) -> Option<Instance> {
-    game.children()
-        .into_iter()
-        .find(|child| child.is_service() && child.class_name() == class_name)
+    game.0.data.read().children.iter().find(|child| child.is_service() && child.class_name() == class_name).cloned()
 }
 
 pub fn is_inert_service(instance: &Instance) -> bool {

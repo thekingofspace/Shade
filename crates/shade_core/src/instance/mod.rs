@@ -956,21 +956,51 @@ impl Instance {
         names.join(".")
     }
 
+    fn name_is(&self, name: &str) -> bool {
+        self.0.data.read().name == name
+    }
+
+    fn find_descendant(&self, matches: impl Fn(&Instance) -> bool) -> Option<Instance> {
+        let mut stack: Vec<Instance> = self.children().into_iter().rev().collect();
+        while let Some(next) = stack.pop() {
+            if matches(&next) {
+                return Some(next);
+            }
+            stack.extend(next.children().into_iter().rev());
+        }
+        None
+    }
+
+    fn find_named_child(&self, name: &str) -> Option<Option<Instance>> {
+        let data = self.0.data.read();
+        for child in &data.children {
+            let named = child.0.data.try_read()?.name == name;
+            if named {
+                return Some(Some(child.clone()));
+            }
+        }
+        Some(None)
+    }
+
     pub fn find_first_child(&self, name: &str, recursive: bool) -> Option<Instance> {
         if recursive {
-            self.descendants().into_iter().find(|child| child.name() == name)
-        } else {
-            self.children().into_iter().find(|child| child.name() == name)
+            return self.find_descendant(|child| child.name_is(name));
+        }
+        match self.find_named_child(name) {
+            Some(found) => found,
+            None => self.children().into_iter().find(|child| child.name_is(name)),
         }
     }
 
     pub fn find_first_child_of_class(&self, class_name: &str) -> Option<Instance> {
-        self.children().into_iter().find(|child| child.class_name() == class_name)
+        self.0.data.read().children.iter().find(|child| child.class_name() == class_name).cloned()
     }
 
     pub fn find_first_child_which_is_a(&self, class_name: &str, recursive: bool) -> Option<Instance> {
-        let candidates = if recursive { self.descendants() } else { self.children() };
-        candidates.into_iter().find(|child| child.is_a(class_name))
+        if recursive {
+            return self.find_descendant(|child| child.is_a(class_name));
+        }
+        self.0.data.read().children.iter().find(|child| child.is_a(class_name)).cloned()
     }
 
     pub fn find_first_ancestor(&self, name: &str) -> Option<Instance> {
