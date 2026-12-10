@@ -240,7 +240,7 @@ impl Plugin for EnvironmentPlugin {
 }
 
 
-pub fn sun_cascades(distance: f32) -> bevy::light::CascadeShadowConfig {
+pub fn sun_cascades(distance: f32, detail: super::quality::Detail) -> bevy::light::CascadeShadowConfig {
     let distance = if distance.is_finite() {
         distance.clamp(crate::instance::lighting::MIN_SHADOW_DRAW_DISTANCE, crate::instance::lighting::MAX_SHADOW_DRAW_DISTANCE)
     } else {
@@ -249,6 +249,7 @@ pub fn sun_cascades(distance: f32) -> bevy::light::CascadeShadowConfig {
     bevy::light::CascadeShadowConfigBuilder {
         maximum_distance: distance,
         first_cascade_far_bound: (distance / 15.0).max(10.0).min(distance * 0.5),
+        num_cascades: super::quality::sun_cascade_count(detail),
         ..default()
     }
     .build()
@@ -352,7 +353,10 @@ fn looking_from(direction: Vec3) -> Transform {
 const DAY_EV100: f32 = 9.7;
 const NIGHT_EV100: f32 = 7.9;
 
-type AtmosphereCamera<'a> = (Entity, Has<AtmosphereSettings>);
+#[derive(Component, Clone, Copy, PartialEq)]
+pub struct AtmosphereDetail(super::quality::Detail);
+
+type AtmosphereCamera<'a> = (Entity, Has<AtmosphereSettings>, Option<&'a AtmosphereDetail>);
 
 pub fn apply_atmosphere(
     mut commands: Commands,
@@ -386,12 +390,15 @@ pub fn apply_atmosphere(
             commands.entity(planet).despawn();
         }
     }
-    for (camera, has_atmosphere) in &cameras {
+    let detail = AtmosphereDetail(environment.quality.atmosphere_detail);
+    for (camera, has_atmosphere, applied) in &cameras {
         let mut camera = commands.entity(camera);
         if physical && !has_atmosphere {
-            camera.insert((AtmosphereSettings::default(), AtmosphereEnvironmentMapLight { intensity: ENVIRONMENT_INTENSITY, ..default() }));
+            camera.insert((super::quality::atmosphere_settings(detail.0), detail, AtmosphereEnvironmentMapLight { intensity: ENVIRONMENT_INTENSITY, ..default() }));
+        } else if physical && applied != Some(&detail) {
+            camera.insert((super::quality::atmosphere_settings(detail.0), detail));
         } else if !physical && has_atmosphere {
-            camera.remove::<(AtmosphereSettings, AtmosphereEnvironmentMapLight)>();
+            camera.remove::<(AtmosphereSettings, AtmosphereDetail, AtmosphereEnvironmentMapLight)>();
         }
     }
     let disk = physical && environment.has_time && !environment.fog_mode() && environment.sun.y > -0.05;
@@ -409,6 +416,7 @@ pub fn apply_sun(
     environment: Res<Environment>,
     mut suns: Query<(Entity, &mut DirectionalLight, &mut Transform, Option<&mut bevy::light::CascadeShadowConfig>), With<SunLight>>,
     mut cameras: Query<(&mut Tonemapping, &mut AmbientLight, &mut bevy::camera::Exposure), super::hooks::GameViews>,
+    mut shadow_map: ResMut<bevy::light::DirectionalLightShadowMap>,
     mut commands: Commands,
 ) {
     let realistic = environment.technology == LightingTechnology::Realistic;
@@ -431,7 +439,11 @@ pub fn apply_sun(
         let cool = Color3::new(time.moon_color.r * 0.85, time.moon_color.g * 0.9, time.moon_color.b);
         (environment.moon, MOONLIGHT_LUX * time.moon_brightness * strength, cool)
     };
-    let cascades = sun_cascades(environment.manager.shadow_draw_distance);
+    let cascades = sun_cascades(environment.manager.shadow_draw_distance, environment.quality.shadow_detail);
+    let map_size = super::quality::sun_shadow_map(environment.quality.shadow_detail);
+    if shadow_map.size != map_size {
+        shadow_map.size = map_size;
+    }
     for (entity, mut light, mut transform, config) in &mut suns {
         match config {
             Some(mut config) => {
@@ -779,7 +791,7 @@ mod shadow_distance_tests {
 
     #[test]
     fn default_shadow_distance_matches_the_old_cascades() {
-        let config = sun_cascades(crate::instance::lighting::DEFAULT_SHADOW_DRAW_DISTANCE);
+        let config = sun_cascades(crate::instance::lighting::DEFAULT_SHADOW_DRAW_DISTANCE, super::super::quality::Detail::Full);
         let old = bevy::light::CascadeShadowConfigBuilder::default().build();
         assert_eq!(config.bounds, old.bounds);
         assert_eq!(config.minimum_distance, old.minimum_distance);
@@ -787,11 +799,12 @@ mod shadow_distance_tests {
 
     #[test]
     fn far_shadow_distance_stretches_every_cascade() {
-        let config = sun_cascades(1200.0);
+        let config = sun_cascades(1200.0, super::super::quality::Detail::Full);
         assert!((config.bounds.last().copied().unwrap() - 1200.0).abs() < 1.0, "{:?}", config.bounds);
         assert!((config.bounds[0] - 80.0).abs() < 0.01, "{:?}", config.bounds);
-        let clamped = sun_cascades(f32::NAN);
-        assert_eq!(clamped.bounds, sun_cascades(150.0).bounds);
-        assert!(sun_cascades(1.0e9).bounds.last().copied().unwrap() <= crate::instance::lighting::MAX_SHADOW_DRAW_DISTANCE + 1.0);
+        let full = super::super::quality::Detail::Full;
+        let clamped = sun_cascades(f32::NAN, full);
+        assert_eq!(clamped.bounds, sun_cascades(150.0, full).bounds);
+        assert!(sun_cascades(1.0e9, full).bounds.last().copied().unwrap() <= crate::instance::lighting::MAX_SHADOW_DRAW_DISTANCE + 1.0);
     }
 }

@@ -12,6 +12,7 @@ use crate::instance::{BasePart, ClassHandle, Instance, Light};
 
 pub const LUMENS_PER_BRIGHTNESS: f32 = 1_500_000.0;
 const MAX_SPOT_ANGLE: f32 = std::f32::consts::FRAC_PI_2 - 0.01;
+const SHADOW_KEEP_MARGIN: f32 = 8.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum LightKind {
@@ -31,6 +32,7 @@ struct Spawned {
 #[derive(Resource, Default)]
 pub struct LightRenderer {
     lights: HashMap<usize, Spawned>,
+    shadowed: HashSet<usize>,
 }
 
 impl LightRenderer {
@@ -134,6 +136,39 @@ fn spawn(commands: &mut Commands, resolved: &Resolved) -> Entity {
     entity.id()
 }
 
+fn shadow_views(kind: LightKind) -> usize {
+    match kind {
+        LightKind::Point => 6,
+        LightKind::Spot | LightKind::Rect => 1,
+    }
+}
+
+fn limit_shadows(resolved: &mut [(usize, Resolved)], budget: usize, camera: Vec3, shadowed: &mut HashSet<usize>) {
+    let mut ranked: Vec<(f32, usize)> = resolved
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, light))| light.shadows)
+        .map(|(index, (key, light))| {
+            let reach = (light.transform.translation.distance(camera) - light.range).max(0.0);
+            let kept = if shadowed.contains(key) { SHADOW_KEEP_MARGIN } else { 0.0 };
+            (reach - kept, index)
+        })
+        .collect();
+    ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    shadowed.clear();
+    let mut used = 0;
+    for (_, index) in ranked {
+        let (key, light) = &mut resolved[index];
+        let views = shadow_views(light.kind);
+        if used + views <= budget {
+            used += views;
+            shadowed.insert(*key);
+        } else {
+            light.shadows = false;
+        }
+    }
+}
+
 fn collect(game: &Instance) -> Vec<(Light, BasePart)> {
     let Some(workspace) = game.find_first_child_of_class("Workspace") else {
         return Vec::new();
@@ -163,14 +198,25 @@ pub fn render_lights(
     environment: Res<Environment>,
     mut renderer: ResMut<LightRenderer>,
     mut lights: Query<LightComponents, With<PartLightVisual>>,
+    mut shadow_map: ResMut<bevy::light::PointLightShadowMap>,
+    cameras: Query<&GlobalTransform, With<super::GameCamera>>,
 ) {
+    let map_size = super::quality::light_shadow_map(environment.quality.shadow_detail);
+    if shadow_map.size != map_size {
+        shadow_map.size = map_size;
+    }
     let found = game.0.as_ref().map(collect).unwrap_or_default();
     let mut seen = HashSet::with_capacity(found.len());
-    for (light, part) in found {
-        let Some(resolved) = resolve(&light, &part, &environment.manager) else {
-            continue;
-        };
-        let key = light.ptr_id();
+    let mut resolved_lights: Vec<(usize, Resolved)> =
+        found.iter().filter_map(|(light, part)| resolve(light, part, &environment.manager).map(|resolved| (light.ptr_id(), resolved))).collect();
+    match environment.quality.light_shadow_views {
+        Some(budget) => {
+            let camera = cameras.iter().next().map(GlobalTransform::translation).unwrap_or_default();
+            limit_shadows(&mut resolved_lights, budget, camera, &mut renderer.shadowed);
+        }
+        None => renderer.shadowed.clear(),
+    }
+    for (key, resolved) in resolved_lights {
         seen.insert(key);
         let stale = renderer.lights.get(&key).is_some_and(|spawned| spawned.kind != resolved.kind);
         if stale && let Some(spawned) = renderer.lights.remove(&key) {
@@ -268,4 +314,61 @@ pub fn part_glow(part: &Instance, manager: &LightManagerState) -> Option<(crate:
         let (enabled, color, brightness) = light.read(|state| (state.enabled, state.color, state.brightness));
         enabled.then_some((color, brightness * manager.brightness))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn light(kind: LightKind, position: Vec3) -> Resolved {
+        Resolved {
+            kind,
+            transform: Transform::from_translation(position),
+            color: Color::WHITE,
+            intensity: 1.0,
+            range: 10.0,
+            radius: 0.0,
+            shadows: true,
+            near: 0.1,
+            angle: 0.5,
+            width: 1.0,
+            height: 1.0,
+            volumetric: false,
+        }
+    }
+
+    fn casting(lights: &[(usize, Resolved)]) -> Vec<usize> {
+        lights.iter().filter(|(_, light)| light.shadows).map(|(key, _)| *key).collect()
+    }
+
+    fn reset(lights: &mut [(usize, Resolved)]) {
+        for (_, light) in lights {
+            light.shadows = true;
+        }
+    }
+
+    #[test]
+    fn shadow_budget_keeps_the_nearest_lights_and_holds_them() {
+        let mut lights = vec![
+            (1, light(LightKind::Point, Vec3::new(100.0, 0.0, 0.0))),
+            (2, light(LightKind::Spot, Vec3::new(20.0, 0.0, 0.0))),
+            (3, light(LightKind::Point, Vec3::new(30.0, 0.0, 0.0))),
+            (4, light(LightKind::Spot, Vec3::new(200.0, 0.0, 0.0))),
+        ];
+        let mut shadowed = HashSet::new();
+        limit_shadows(&mut lights, 7, Vec3::ZERO, &mut shadowed);
+        assert_eq!(casting(&lights), vec![2, 3], "a spot (1 view) and the nearer point light (6 views) fit in 7");
+        assert_eq!(shadowed, HashSet::from([2, 3]));
+        reset(&mut lights);
+        lights[0].1.transform.translation.x = 27.0;
+        limit_shadows(&mut lights, 7, Vec3::ZERO, &mut shadowed);
+        assert_eq!(casting(&lights), vec![2, 3], "a light that already casts keeps its slot against a slightly nearer one");
+        reset(&mut lights);
+        lights[0].1.transform.translation.x = 12.0;
+        limit_shadows(&mut lights, 7, Vec3::ZERO, &mut shadowed);
+        assert_eq!(casting(&lights), vec![1, 2]);
+        reset(&mut lights);
+        limit_shadows(&mut lights, 0, Vec3::ZERO, &mut shadowed);
+        assert!(casting(&lights).is_empty() && shadowed.is_empty());
+    }
 }

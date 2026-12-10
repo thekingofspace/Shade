@@ -20,7 +20,9 @@ TIMINGS frame=6.920 main_cpu=3.480 gpu=2.075 | main_opaque_pass_3d=0.448 ssao=0.
 SHADE_FRAME_TIMINGS=1 ./MyGame
 ```
 
-The variable adds GPU timestamp queries, which cost a little themselves, so leave it off in normal play.
+A second line, `RENDERCPU render_cpu=... submit_cpu=...`, gives the median time of the render thread per frame and the part of it spent recording and submitting GPU commands. The render thread runs alongside the main thread, so when `render_cpu` is close to `frame`, preparing draws (not the GPU) is the limit; many shadow-casting lights or many distinct materials show up there.
+
+The variable adds GPU timestamp queries, which cost a little themselves (a lot in scenes with hundreds of passes, such as dozens of shadow-casting point lights), so leave it off in normal play. `SHADE_FRAME_TIMINGS=cpu` prints the same lines without GPU timing, for measuring CPU costs alone.
 
 ## Switches
 
@@ -59,7 +61,7 @@ manager.TrailsEnabled = false
 
 ## Graphics quality
 
-`RunService.GraphicsQuality` (`Automatic`, `Low`, `Medium`, `High`, `Ultra`) is a preset for a game's graphics settings menu. It only ever lowers what the game turns on and never changes the LightManager or PostProcessing properties, so setting it back to `Automatic` restores the game's look. `Low` turns off part-light shadows, ambient occlusion, glow, transmission, organic and triplanar mapping, FogVolumes, volumetric clouds, reflection probes, screen-space reflections, depth of field and motion blur; `Medium` and `High` cap them instead. See [RunService](api/services/RunService.md#graphics-quality) for the full table.
+`RunService.GraphicsQuality` (`Automatic`, `Low`, `Medium`, `High`, `Ultra`) is a preset for a game's graphics settings menu. It only ever lowers what the game turns on and never changes the LightManager or PostProcessing properties, so setting it back to `Automatic` restores the game's look. `Low` turns off part-light shadows, ambient occlusion, glow, transmission, organic and triplanar mapping, FogVolumes, volumetric clouds, reflection probes, screen-space reflections, depth of field and motion blur; `Medium` and `High` cap them instead. The lower presets also use fewer ambient occlusion samples, smaller shadow maps and a cheaper sky, and they cap how many part lights cast shadows (each shadow-casting point light renders the scene six more times, so dozens of them can cost more than everything else together). See [RunService](api/services/RunService.md#graphics-quality) for the full table.
 
 ```lua
 local RunService = game:GetService("RunService")
