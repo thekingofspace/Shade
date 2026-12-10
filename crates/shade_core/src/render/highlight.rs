@@ -241,7 +241,7 @@ pub fn render_highlights(
     mut composites: ResMut<Assets<HighlightCompositeMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    parts: Query<(&PartVisual, &Mesh3d, &Transform, &Visibility, Option<&super::batches::BatchedPart>), Without<HighlightVisual>>,
+    parts: Query<(&PartVisual, &Mesh3d, &Transform, &Visibility, Option<&super::batches::BatchedPart>, Option<&RenderLayers>), Without<HighlightVisual>>,
     mut silhouettes: Query<(&mut Mesh3d, &mut Transform, &mut Visibility, &mut MeshMaterial3d<HighlightMaskMaterial>), (With<HighlightVisual>, Without<HighlightComposite>, Without<PartVisual>, Without<super::GameCamera>)>,
     game_cameras: Query<(Entity, &Camera, &Transform, &Projection, Has<DepthPrepass>), (With<super::GameCamera>, Without<HighlightVisual>, Without<HighlightComposite>)>,
     mut pass_entities: Query<(&mut Transform, &mut Projection, &mut Camera, &mut RenderTarget), (Without<super::GameCamera>, Without<HighlightVisual>, Without<HighlightComposite>, Without<PartVisual>)>,
@@ -251,7 +251,10 @@ pub fn render_highlights(
     let highlights = game.0.as_ref().map(targets).unwrap_or_default();
     let visual = |part: &Instance| {
         let entity = part_renderer.visual_entity(part.ptr_id())?;
-        let (_, mesh, transform, visibility, batched) = parts.get(entity).ok()?;
+        let (_, mesh, transform, visibility, batched, layers) = parts.get(entity).ok()?;
+        if layers.is_some_and(|layers| layers.iter().any(|layer| layer >= super::viewport_frames::FIRST_LAYER)) {
+            return None;
+        }
         Some((mesh.0.clone(), *transform, *visibility != Visibility::Hidden || batched.is_some()))
     };
     let mut uniform = CompositeUniform::default();

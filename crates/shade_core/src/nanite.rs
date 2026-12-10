@@ -523,8 +523,12 @@ impl Table {
         let descendants = instance.cached_descendants();
         let nested = !instance.cached_matching(NANITE_GROUP_NAME, is_nanite_group).is_empty();
         let mut found: Vec<(usize, IVec3, f32, Member)> = Vec::new();
+        let framed = !instance.cached_class_matching("viewport-frames", &["ViewportFrame"], |instance| instance.class_name() == "ViewportFrame").is_empty();
         for descendant in descendants.iter() {
             if descendant.class_name() == "Union" || !descendant.is_a("BasePart") {
+                continue;
+            }
+            if framed && descendant.ancestors().take_while(|ancestor| ancestor != instance).any(|ancestor| ancestor.class_name() == "ViewportFrame") {
                 continue;
             }
             if nested && innermost_group(descendant).as_ref() != Some(instance) {

@@ -592,3 +592,30 @@ fn rays_pass_through_hidden_base_and_hit_the_cut_out() {
     let void = raycast(game.instance(), Vector3::new(-20.0, 12.0, 0.0), ruin_ray, &RayFilter::default());
     assert!(void.is_none(), "an empty cut-out leaves a void");
 }
+
+#[test]
+fn parts_inside_viewport_frames_are_never_hit() {
+    let game = DataModel::new(None);
+    let workspace = game.workspace().unwrap();
+    let sign = Part::new();
+    sign.set_size(Vector3::new(4.0, 4.0, 1.0));
+    sign.set_position(Vector3::new(0.0, 0.0, 20.0));
+    sign.set_parent(Some(workspace.instance())).unwrap();
+    let surface = Instance::new("SurfaceGui").unwrap();
+    surface.set_parent(Some(sign.instance())).unwrap();
+    let frame = Instance::new("ViewportFrame").unwrap();
+    frame.set_parent(Some(&surface)).unwrap();
+    let inner = Part::new();
+    inner.set_size(Vector3::new(2.0, 2.0, 2.0));
+    inner.set_position(Vector3::new(0.0, 0.0, 0.0));
+    inner.set_parent(Some(&frame)).unwrap();
+    let down = Vector3::new(0.0, -20.0, 0.0);
+    assert!(raycast(game.instance(), Vector3::new(0.0, 10.0, 0.0), down, &RayFilter::default()).is_none());
+    assert!(parts_near(game.instance(), bevy::math::Vec3::ZERO, 5.0).iter().all(|part| part.instance() != inner.instance()));
+    assert!(workspace_parts(game.instance()).iter().all(|part| part.instance() != inner.instance()));
+    inner.set_parent(Some(workspace.instance())).unwrap();
+    let hit = raycast(game.instance(), Vector3::new(0.0, 10.0, 0.0), down, &RayFilter::default()).expect("the part is hittable outside the frame");
+    assert_eq!(hit.part.instance(), inner.instance());
+    inner.set_parent(Some(&frame)).unwrap();
+    assert!(raycast(game.instance(), Vector3::new(0.0, 10.0, 0.0), down, &RayFilter::default()).is_none());
+}
