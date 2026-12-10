@@ -267,6 +267,9 @@ pub fn studio_ui(
             measured.properties_height = height;
         }
     }
+    if !layout.show_explorer {
+        explorer::forget(&ctx);
+    }
     store_layout(&mut context.settings, &layout, measured);
     let viewport = root.available_rect_before_wrap();
     viewport_area(&mut root, &mut context, viewport, &mut actions);
