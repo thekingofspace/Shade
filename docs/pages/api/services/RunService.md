@@ -27,8 +27,11 @@ The display and window properties are runtime-only: they are not saved with the 
 
 | Feature | Low | Medium | High |
 | --- | --- | --- | --- |
-| Part-light shadows | off | as set | as set |
-| Ambient occlusion (Realistic) | off | as set | as set |
+| Part-light shadows | off | the nearest lights, up to 24 shadow views | the nearest lights, up to 60 shadow views |
+| Part-light shadow map size | — | 512 | 1024 (as Ultra) |
+| Sun shadows (Realistic) | 1024 map, 2 cascades | 1024 map, 4 cascades | as set (2048, 4 cascades) |
+| Ambient occlusion (Realistic) | off | low (4 samples) | medium (8 samples) |
+| Sky and haze detail (Realistic) | reduced | reduced | as set |
 | Glow, transmission, triplanar mapping | off | as set | as set |
 | Organic patterns | off | off | as set |
 | FogVolumes and light beams | off | at most 24 steps | at most 48 steps |
@@ -38,6 +41,8 @@ The display and window properties are runtime-only: they are not saved with the 
 | Screen-space reflections | off | off | at most `Medium` |
 | Depth of field | off | as set | as set |
 | Motion blur | off | off | as set |
+
+A point light casting shadows takes 6 shadow views and a spot or surface light takes 1. When a game has more shadow-casting lights than the budget allows, the ones whose light reaches closest to the camera keep their shadows; a light that already casts keeps it until another comes clearly closer, so shadows don't flicker as the camera moves.
 
 Lens flares, light textures, sky lighting, post volumes and trails are cheap and stay as set; switch them off with their LightManager switches if needed. On a slow GPU, combine the preset with `RenderScale`. The [Performance](../../performance.md) guide lists what each feature costs.
 

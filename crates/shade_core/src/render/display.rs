@@ -227,6 +227,7 @@ const TRANSMISSION_STEPS: usize = 2;
 #[derive(Component, Clone, Copy, PartialEq)]
 pub struct AppliedVisuals {
     occlusion: bool,
+    occlusion_detail: super::quality::Detail,
     mode: AntiAliasingMode,
     sharpening: f32,
 }
@@ -268,6 +269,7 @@ pub fn apply_anti_aliasing(
     let mode = if mode == AntiAliasingMode::MSAA && reflections { AntiAliasingMode::FXAA } else { mode };
     let desired = AppliedVisuals {
         occlusion: realistic && mode != AntiAliasingMode::MSAA && environment.quality.ambient_occlusion,
+        occlusion_detail: environment.quality.occlusion_detail,
         mode,
         sharpening: settings.sharpening,
     };
@@ -305,7 +307,7 @@ pub fn apply_anti_aliasing(
             quality: if mode == AntiAliasingMode::TAA { ScreenSpaceTransmissionQuality::High } else { ScreenSpaceTransmissionQuality::Medium },
         });
         if desired.occlusion {
-            entity.insert(ScreenSpaceAmbientOcclusion::default());
+            entity.insert(ScreenSpaceAmbientOcclusion { quality_level: super::quality::occlusion_quality(desired.occlusion_detail), ..default() });
         }
         match mode {
             AntiAliasingMode::FXAA => {

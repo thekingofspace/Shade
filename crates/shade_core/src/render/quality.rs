@@ -1,5 +1,16 @@
+use bevy::math::UVec2;
+use bevy::pbr::{AtmosphereSettings, ScreenSpaceAmbientOcclusionQualityLevel};
+
 use crate::enums::{CloudQuality, GraphicsQuality, ReflectionQuality};
 use crate::instance::lighting::{LightManagerState, PostProcessingState};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Detail {
+    #[default]
+    Full,
+    Reduced,
+    Minimal,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Limits {
@@ -7,11 +18,24 @@ pub struct Limits {
     pub cloud_quality: Option<CloudQuality>,
     pub medium_steps: Option<i32>,
     pub ambient_occlusion: bool,
+    pub occlusion_detail: Detail,
+    pub atmosphere_detail: Detail,
+    pub shadow_detail: Detail,
+    pub light_shadow_views: Option<usize>,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { level: GraphicsQuality::Automatic, cloud_quality: None, medium_steps: None, ambient_occlusion: true }
+        Self {
+            level: GraphicsQuality::Automatic,
+            cloud_quality: None,
+            medium_steps: None,
+            ambient_occlusion: true,
+            occlusion_detail: Detail::Full,
+            atmosphere_detail: Detail::Full,
+            shadow_detail: Detail::Full,
+            light_shadow_views: None,
+        }
     }
 }
 
@@ -29,6 +53,10 @@ struct Preset {
     reflections: Option<ReflectionQuality>,
     depth_of_field: bool,
     motion_blur: bool,
+    occlusion_detail: Detail,
+    atmosphere_detail: Detail,
+    shadow_detail: Detail,
+    light_shadow_views: Option<usize>,
 }
 
 fn preset(level: GraphicsQuality) -> Option<Preset> {
@@ -48,6 +76,10 @@ fn preset(level: GraphicsQuality) -> Option<Preset> {
             reflections: None,
             depth_of_field: false,
             motion_blur: false,
+            occlusion_detail: Detail::Minimal,
+            atmosphere_detail: Detail::Reduced,
+            shadow_detail: Detail::Minimal,
+            light_shadow_views: Some(0),
         }),
         GraphicsQuality::Medium => Some(Preset {
             shadows: true,
@@ -63,6 +95,10 @@ fn preset(level: GraphicsQuality) -> Option<Preset> {
             reflections: None,
             depth_of_field: true,
             motion_blur: false,
+            occlusion_detail: Detail::Minimal,
+            atmosphere_detail: Detail::Reduced,
+            shadow_detail: Detail::Reduced,
+            light_shadow_views: Some(24),
         }),
         GraphicsQuality::High => Some(Preset {
             shadows: true,
@@ -78,6 +114,10 @@ fn preset(level: GraphicsQuality) -> Option<Preset> {
             reflections: Some(ReflectionQuality::Medium),
             depth_of_field: true,
             motion_blur: true,
+            occlusion_detail: Detail::Reduced,
+            atmosphere_detail: Detail::Full,
+            shadow_detail: Detail::Full,
+            light_shadow_views: Some(60),
         }),
     }
 }
@@ -134,11 +174,65 @@ pub fn apply(level: GraphicsQuality, manager: &mut LightManagerState, post: Opti
         post.depth_of_field &= preset.depth_of_field;
         post.motion_blur &= preset.motion_blur;
     }
-    Limits { level, cloud_quality: preset.clouds, medium_steps: Some(preset.medium_steps), ambient_occlusion: preset.ambient_occlusion }
+    Limits {
+        level,
+        cloud_quality: preset.clouds,
+        medium_steps: Some(preset.medium_steps),
+        ambient_occlusion: preset.ambient_occlusion,
+        occlusion_detail: preset.occlusion_detail,
+        atmosphere_detail: preset.atmosphere_detail,
+        shadow_detail: preset.shadow_detail,
+        light_shadow_views: preset.light_shadow_views,
+    }
 }
 
 pub fn cap_medium_steps(steps: i32, limits: &Limits) -> i32 {
     limits.medium_steps.map_or(steps, |cap| steps.min(cap))
+}
+
+pub fn occlusion_quality(detail: Detail) -> ScreenSpaceAmbientOcclusionQualityLevel {
+    match detail {
+        Detail::Full => ScreenSpaceAmbientOcclusionQualityLevel::High,
+        Detail::Reduced => ScreenSpaceAmbientOcclusionQualityLevel::Medium,
+        Detail::Minimal => ScreenSpaceAmbientOcclusionQualityLevel::Low,
+    }
+}
+
+pub fn atmosphere_settings(detail: Detail) -> AtmosphereSettings {
+    let full = AtmosphereSettings::default();
+    match detail {
+        Detail::Full => full,
+        Detail::Reduced | Detail::Minimal => AtmosphereSettings {
+            transmittance_lut_samples: 30,
+            multiscattering_lut_dirs: 32,
+            multiscattering_lut_samples: 16,
+            sky_view_lut_size: UVec2::new(320, 160),
+            sky_view_lut_samples: 12,
+            aerial_view_lut_samples: 8,
+            ..full
+        },
+    }
+}
+
+pub fn sun_shadow_map(detail: Detail) -> usize {
+    match detail {
+        Detail::Full => 2048,
+        Detail::Reduced | Detail::Minimal => 1024,
+    }
+}
+
+pub fn sun_cascade_count(detail: Detail) -> usize {
+    match detail {
+        Detail::Full | Detail::Reduced => 4,
+        Detail::Minimal => 2,
+    }
+}
+
+pub fn light_shadow_map(detail: Detail) -> usize {
+    match detail {
+        Detail::Full => 1024,
+        Detail::Reduced | Detail::Minimal => 512,
+    }
 }
 
 #[cfg(test)]
@@ -233,6 +327,7 @@ mod tests {
             assert_eq!((manager, post), everything_on());
             assert_eq!(limits.cloud_quality, None);
             assert!(limits.ambient_occlusion);
+            assert_eq!(limits, Limits { level, ..Limits::default() }, "every detail stays full");
         }
     }
 
@@ -245,6 +340,8 @@ mod tests {
         assert!(!manager.volumetrics_enabled && !manager.sun_volumetric && !manager.volumetric_clouds_enabled && !manager.reflection_probes_enabled);
         assert!(!post.screen_space_reflections && !post.depth_of_field && !post.motion_blur);
         assert!(!limits.ambient_occlusion);
+        assert_eq!((limits.atmosphere_detail, limits.shadow_detail), (Detail::Reduced, Detail::Minimal));
+        assert_eq!(sun_cascade_count(limits.shadow_detail), 2);
         assert!(manager.lens_flares_enabled && manager.trails_enabled, "cheap effects stay as set");
     }
 
