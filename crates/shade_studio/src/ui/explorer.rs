@@ -41,6 +41,7 @@ struct Row {
     open: bool,
     line: usize,
     end: usize,
+    revision: u64,
 }
 
 #[derive(Default)]
@@ -50,6 +51,7 @@ struct Tree {
     lines: Vec<Line>,
     rows: Vec<Row>,
     collapsed: HashMap<Instance, (u64, bool)>,
+    open_rows: HashMap<Instance, usize>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -114,14 +116,13 @@ fn current_tree(ctx: &egui::Context, state: &StudioState) -> Arc<Tree> {
     {
         return tree.clone();
     }
-    let empty = HashMap::new();
-    let known = previous.as_ref().filter(|tree| tree.generation == generation).map_or(&empty, |tree| &tree.collapsed);
+    let known = previous.as_deref().filter(|tree| tree.generation == generation);
     let tree = Arc::new(build(ctx, state, roots, generation, known));
     ctx.data_mut(|data| data.insert_temp(tree_id(), tree.clone()));
     tree
 }
 
-fn build(ctx: &egui::Context, state: &StudioState, roots: Vec<(Instance, u64)>, generation: u64, known: &HashMap<Instance, (u64, bool)>) -> Tree {
+fn build(ctx: &egui::Context, state: &StudioState, roots: Vec<(Instance, u64)>, generation: u64, known: Option<&Tree>) -> Tree {
     let mut tree = Tree { roots, generation, ..Tree::default() };
     tree.lines.push(Line::Section(Section::Game));
     let mut services: Vec<Instance> = state
@@ -166,9 +167,9 @@ fn shown_children(instance: &Instance) -> Vec<Instance> {
     instance.children().into_iter().filter(|child| !child.class().hidden()).collect()
 }
 
-fn has_shown_child(instance: &Instance, known: &HashMap<Instance, (u64, bool)>, collapsed: &mut HashMap<Instance, (u64, bool)>) -> bool {
+fn has_shown_child(instance: &Instance, known: Option<&Tree>, collapsed: &mut HashMap<Instance, (u64, bool)>) -> bool {
     let revision = instance.subtree_revision();
-    let shown = match known.get(instance) {
+    let shown = match known.and_then(|known| known.collapsed.get(instance)) {
         Some((seen, shown)) if *seen == revision => *shown,
         _ => instance.children().iter().any(|child| !child.class().hidden()),
     };
@@ -176,11 +177,44 @@ fn has_shown_child(instance: &Instance, known: &HashMap<Instance, (u64, bool)>, 
     shown
 }
 
-fn flatten(ctx: &egui::Context, state: &StudioState, instance: &Instance, depth: usize, tree: &mut Tree, known: &HashMap<Instance, (u64, bool)>) {
+fn reusable(ctx: &egui::Context, known: &Tree, at: usize) -> bool {
+    known.rows[at + 1..known.rows[at].end].iter().filter(|row| row.expandable).all(|row| {
+        CollapsingState::load_with_default_open(ctx, collapse_id(&row.instance), default_open(&row.instance, row.depth)).is_open() == row.open
+    })
+}
+
+fn copy_rows(known: &Tree, at: usize, depth: usize, tree: &mut Tree) {
+    let first = tree.rows.len();
+    for row in &known.rows[at + 1..known.rows[at].end] {
+        let index = tree.rows.len();
+        let line = tree.lines.len();
+        tree.lines.push(Line::Row(index));
+        if row.open {
+            tree.open_rows.insert(row.instance.clone(), index);
+        }
+        if row.expandable
+            && !row.open
+            && let Some(memo) = known.collapsed.get(&row.instance)
+        {
+            tree.collapsed.insert(row.instance.clone(), *memo);
+        }
+        tree.rows.push(Row {
+            instance: row.instance.clone(),
+            depth: row.depth - known.rows[at].depth + depth,
+            expandable: row.expandable,
+            open: row.open,
+            line,
+            end: row.end + first - (at + 1),
+            revision: row.revision,
+        });
+    }
+}
+
+fn flatten(ctx: &egui::Context, state: &StudioState, instance: &Instance, depth: usize, tree: &mut Tree, known: Option<&Tree>) {
     let index = tree.rows.len();
     let line = tree.lines.len();
     tree.lines.push(Line::Row(index));
-    let leaf = Row { instance: instance.clone(), depth, expandable: false, open: false, line, end: index + 1 };
+    let leaf = Row { instance: instance.clone(), depth, expandable: false, open: false, line, end: index + 1, revision: 0 };
     if instance.child_count() == 0 || instance.class_name() == "Union" {
         tree.rows.push(leaf);
         return;
@@ -190,6 +224,21 @@ fn flatten(ctx: &egui::Context, state: &StudioState, instance: &Instance, depth:
         collapsing.set_open(true);
     }
     let open = collapsing.is_open();
+    let revision = if open { instance.subtree_revision() } else { 0 };
+    if open
+        && state.reveal.is_none()
+        && let Some(known) = known
+        && let Some(&at) = known.open_rows.get(instance)
+        && known.rows[at].revision == revision
+        && reusable(ctx, known, at)
+    {
+        collapsing.store(ctx);
+        tree.open_rows.insert(instance.clone(), index);
+        tree.rows.push(Row { expandable: true, open, revision, ..leaf });
+        copy_rows(known, at, depth, tree);
+        tree.rows[index].end = tree.rows.len();
+        return;
+    }
     let children = if open { shown_children(instance) } else { Vec::new() };
     let expandable = if open { !children.is_empty() } else { has_shown_child(instance, known, &mut tree.collapsed) };
     if !expandable {
@@ -197,7 +246,10 @@ fn flatten(ctx: &egui::Context, state: &StudioState, instance: &Instance, depth:
         return;
     }
     collapsing.store(ctx);
-    tree.rows.push(Row { expandable: true, open, ..leaf });
+    if open {
+        tree.open_rows.insert(instance.clone(), index);
+    }
+    tree.rows.push(Row { expandable: true, open, revision, ..leaf });
     if open {
         for child in children {
             flatten(ctx, state, &child, depth + 1, tree, known);
