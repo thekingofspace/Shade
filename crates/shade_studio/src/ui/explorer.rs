@@ -1,4 +1,8 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use bevy_egui::egui;
+use bevy_egui::egui::collapsing_header::{CollapsingState, paint_default_icon};
 use shade_core::instance::{ClassExt, Instance};
 
 use super::icons::{self, Icon};
@@ -8,21 +12,56 @@ use crate::state::StudioState;
 const INDENT: f32 = 10.0;
 const ADD_BUTTON_MARGIN: f32 = 6.0;
 const LIST_END_PADDING: f32 = 48.0;
+const SECTION_GAP: f32 = 4.0;
+const OVERSCAN_ROWS: f32 = 4.0;
+const VLINE_INSET: f32 = 2.0;
 
 fn visible(instance: &Instance) -> bool {
     !instance.class().hidden() && !instance.parent().is_some_and(|parent| parent.class_name() == "Union")
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Game,
+    Shared,
+    Server,
+    Custom,
+}
+
+#[derive(Clone, Copy)]
+enum Line {
+    Section(Section),
+    Row(usize),
+}
+
 struct Row {
     instance: Instance,
+    depth: usize,
     expandable: bool,
     open: bool,
+    line: usize,
+    end: usize,
+    revision: u64,
+}
+
+#[derive(Default)]
+struct Tree {
+    roots: Vec<(Instance, u64)>,
+    generation: u64,
+    lines: Vec<Line>,
+    rows: Vec<Row>,
+    collapsed: HashMap<Instance, (u64, bool)>,
+    open_rows: HashMap<Instance, usize>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Metrics {
+    row: f32,
+    section: f32,
 }
 
 #[derive(Default)]
 struct Walk {
-    order: Vec<Instance>,
-    rows: Vec<Row>,
     range_to: Option<Instance>,
 }
 
@@ -34,6 +73,191 @@ fn add_child_popup_id(instance: &Instance) -> egui::Id {
     egui::Id::new(("explorer_add_child", instance.uuid()))
 }
 
+fn tree_id() -> egui::Id {
+    egui::Id::new("explorer_tree")
+}
+
+fn metrics_id() -> egui::Id {
+    egui::Id::new("explorer_metrics")
+}
+
+fn default_open(instance: &Instance, depth: usize) -> bool {
+    depth == 0 && instance.class_name() == "Workspace"
+}
+
+fn roots(state: &StudioState) -> Vec<(Instance, u64)> {
+    let mut roots = vec![state.displayed_game(), state.displayed_shared()];
+    roots.extend(state.displayed_server());
+    roots.push(state.displayed_custom());
+    roots
+        .into_iter()
+        .map(|root| {
+            let revision = root.subtree_revision();
+            (root, revision)
+        })
+        .collect()
+}
+
+fn still_valid(ctx: &egui::Context, state: &StudioState, tree: &Tree, roots: &[(Instance, u64)], generation: u64) -> bool {
+    state.reveal.is_none()
+        && tree.generation == generation
+        && tree.roots == roots
+        && tree.rows.iter().filter(|row| row.expandable).all(|row| {
+            CollapsingState::load_with_default_open(ctx, collapse_id(&row.instance), default_open(&row.instance, row.depth)).is_open() == row.open
+        })
+}
+
+fn current_tree(ctx: &egui::Context, state: &StudioState) -> Arc<Tree> {
+    let roots = roots(state);
+    let generation = shade_core::custom::generation();
+    let previous = ctx.data(|data| data.get_temp::<Arc<Tree>>(tree_id()));
+    if let Some(tree) = &previous
+        && still_valid(ctx, state, tree, &roots, generation)
+    {
+        return tree.clone();
+    }
+    let known = previous.as_deref().filter(|tree| tree.generation == generation);
+    let tree = Arc::new(build(ctx, state, roots, generation, known));
+    ctx.data_mut(|data| data.insert_temp(tree_id(), tree.clone()));
+    tree
+}
+
+fn build(ctx: &egui::Context, state: &StudioState, roots: Vec<(Instance, u64)>, generation: u64, known: Option<&Tree>) -> Tree {
+    let mut tree = Tree { roots, generation, ..Tree::default() };
+    tree.lines.push(Line::Section(Section::Game));
+    let mut services: Vec<Instance> = state
+        .displayed_game()
+        .children()
+        .into_iter()
+        .filter(|service| visible(service) && !service.class().meta.scope.in_shared() && !shade_core::instance::game::is_custom_panel_service(service))
+        .collect();
+    if let Some(input) = services.iter().position(|service| service.class_name() == "UserInputService") {
+        let input = services.remove(input);
+        let after = services.iter().position(|service| service.class_name() == "SoundService").map(|index| index + 1).unwrap_or(services.len());
+        services.insert(after, input);
+    }
+    for service in services {
+        flatten(ctx, state, &service, 0, &mut tree, known);
+    }
+    tree.lines.push(Line::Section(Section::Shared));
+    for service in state.displayed_shared().children() {
+        if visible(&service) && service.is_service() && service.class().meta.scope.in_shared() {
+            flatten(ctx, state, &service, 0, &mut tree, known);
+        }
+    }
+    if let Some(server) = state.displayed_server() {
+        tree.lines.push(Line::Section(Section::Server));
+        for service in server.children() {
+            if visible(&service) && service.class().meta.scope == shade_core::instance::ServiceScope::Server {
+                flatten(ctx, state, &service, 0, &mut tree, known);
+            }
+        }
+    }
+    let custom = state.custom_panel();
+    if !custom.is_empty() {
+        tree.lines.push(Line::Section(Section::Custom));
+        for service in custom {
+            flatten(ctx, state, &service, 0, &mut tree, known);
+        }
+    }
+    tree
+}
+
+fn shown_children(instance: &Instance) -> Vec<Instance> {
+    instance.children().into_iter().filter(|child| !child.class().hidden()).collect()
+}
+
+fn has_shown_child(instance: &Instance, known: Option<&Tree>, collapsed: &mut HashMap<Instance, (u64, bool)>) -> bool {
+    let revision = instance.subtree_revision();
+    let shown = match known.and_then(|known| known.collapsed.get(instance)) {
+        Some((seen, shown)) if *seen == revision => *shown,
+        _ => instance.children().iter().any(|child| !child.class().hidden()),
+    };
+    collapsed.insert(instance.clone(), (revision, shown));
+    shown
+}
+
+fn reusable(ctx: &egui::Context, known: &Tree, at: usize) -> bool {
+    known.rows[at + 1..known.rows[at].end].iter().filter(|row| row.expandable).all(|row| {
+        CollapsingState::load_with_default_open(ctx, collapse_id(&row.instance), default_open(&row.instance, row.depth)).is_open() == row.open
+    })
+}
+
+fn copy_rows(known: &Tree, at: usize, depth: usize, tree: &mut Tree) {
+    let first = tree.rows.len();
+    for row in &known.rows[at + 1..known.rows[at].end] {
+        let index = tree.rows.len();
+        let line = tree.lines.len();
+        tree.lines.push(Line::Row(index));
+        if row.open {
+            tree.open_rows.insert(row.instance.clone(), index);
+        }
+        if row.expandable
+            && !row.open
+            && let Some(memo) = known.collapsed.get(&row.instance)
+        {
+            tree.collapsed.insert(row.instance.clone(), *memo);
+        }
+        tree.rows.push(Row {
+            instance: row.instance.clone(),
+            depth: row.depth - known.rows[at].depth + depth,
+            expandable: row.expandable,
+            open: row.open,
+            line,
+            end: row.end + first - (at + 1),
+            revision: row.revision,
+        });
+    }
+}
+
+fn flatten(ctx: &egui::Context, state: &StudioState, instance: &Instance, depth: usize, tree: &mut Tree, known: Option<&Tree>) {
+    let index = tree.rows.len();
+    let line = tree.lines.len();
+    tree.lines.push(Line::Row(index));
+    let leaf = Row { instance: instance.clone(), depth, expandable: false, open: false, line, end: index + 1, revision: 0 };
+    if instance.child_count() == 0 || instance.class_name() == "Union" {
+        tree.rows.push(leaf);
+        return;
+    }
+    let mut collapsing = CollapsingState::load_with_default_open(ctx, collapse_id(instance), default_open(instance, depth));
+    if state.reveal.as_ref().is_some_and(|target| target.is_descendant_of(instance)) && !collapsing.is_open() {
+        collapsing.set_open(true);
+    }
+    let open = collapsing.is_open();
+    let revision = if open { instance.subtree_revision() } else { 0 };
+    if open
+        && state.reveal.is_none()
+        && let Some(known) = known
+        && let Some(&at) = known.open_rows.get(instance)
+        && known.rows[at].revision == revision
+        && reusable(ctx, known, at)
+    {
+        collapsing.store(ctx);
+        tree.open_rows.insert(instance.clone(), index);
+        tree.rows.push(Row { expandable: true, open, revision, ..leaf });
+        copy_rows(known, at, depth, tree);
+        tree.rows[index].end = tree.rows.len();
+        return;
+    }
+    let children = if open { shown_children(instance) } else { Vec::new() };
+    let expandable = if open { !children.is_empty() } else { has_shown_child(instance, known, &mut tree.collapsed) };
+    if !expandable {
+        tree.rows.push(leaf);
+        return;
+    }
+    collapsing.store(ctx);
+    if open {
+        tree.open_rows.insert(instance.clone(), index);
+    }
+    tree.rows.push(Row { expandable: true, open, revision, ..leaf });
+    if open {
+        for child in children {
+            flatten(ctx, state, &child, depth + 1, tree, known);
+        }
+    }
+    tree.rows[index].end = tree.rows.len();
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
     Up,
@@ -42,8 +266,8 @@ enum Step {
     Right,
 }
 
-fn navigate(ui: &egui::Ui, state: &StudioState, walk: &Walk, actions: &mut Vec<Action>) {
-    if walk.rows.is_empty() {
+fn navigate(ui: &egui::Ui, state: &StudioState, rows: &[Row], actions: &mut Vec<Action>) {
+    if rows.is_empty() {
         return;
     }
     let shift = ui.input(|input| input.modifiers.shift);
@@ -57,14 +281,14 @@ fn navigate(ui: &egui::Ui, state: &StudioState, walk: &Walk, actions: &mut Vec<A
     let Some(step) = step else {
         return;
     };
-    let current = state.selection.as_ref().and_then(|selected| walk.rows.iter().position(|row| &row.instance == selected));
-    let last = walk.rows.len() - 1;
+    let current = state.selection.as_ref().and_then(|selected| rows.iter().position(|row| &row.instance == selected));
+    let last = rows.len() - 1;
     let target = match (step, current) {
         (Step::Up | Step::Down, None) => Some(0),
         (Step::Down, Some(index)) => Some((index + 1).min(last)),
         (Step::Up, Some(index)) => Some(index.saturating_sub(1)),
         (Step::Right, Some(index)) => {
-            let row = &walk.rows[index];
+            let row = &rows[index];
             if row.expandable && !row.open {
                 set_open(ui.ctx(), &row.instance, true);
                 None
@@ -75,12 +299,12 @@ fn navigate(ui: &egui::Ui, state: &StudioState, walk: &Walk, actions: &mut Vec<A
             }
         }
         (Step::Left, Some(index)) => {
-            let row = &walk.rows[index];
+            let row = &rows[index];
             if row.expandable && row.open {
                 set_open(ui.ctx(), &row.instance, false);
                 None
             } else {
-                row.instance.parent().and_then(|parent| walk.rows.iter().position(|candidate| candidate.instance == parent))
+                row.instance.parent().and_then(|parent| rows.iter().position(|candidate| candidate.instance == parent))
             }
         }
         (Step::Left | Step::Right, None) => None,
@@ -88,7 +312,7 @@ fn navigate(ui: &egui::Ui, state: &StudioState, walk: &Walk, actions: &mut Vec<A
     let Some(target) = target.filter(|target| Some(*target) != current) else {
         return;
     };
-    let instance = walk.rows[target].instance.clone();
+    let instance = rows[target].instance.clone();
     if shift && matches!(step, Step::Up | Step::Down) {
         actions.push(Action::SelectMany(vec![instance.clone()], true));
     } else {
@@ -98,9 +322,46 @@ fn navigate(ui: &egui::Ui, state: &StudioState, walk: &Walk, actions: &mut Vec<A
 }
 
 fn set_open(ctx: &egui::Context, instance: &Instance, open: bool) {
-    let mut collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ctx, collapse_id(instance), !open);
+    let mut collapsing = CollapsingState::load_with_default_open(ctx, collapse_id(instance), !open);
     collapsing.set_open(open);
     collapsing.store(ctx);
+}
+
+struct Layout {
+    tops: Vec<f32>,
+    total: f32,
+    metrics: Metrics,
+    spacing: f32,
+}
+
+impl Layout {
+    fn new(tree: &Tree, metrics: Metrics, spacing: f32) -> Self {
+        let mut tops = Vec::with_capacity(tree.lines.len());
+        let mut y = 0.0;
+        for (index, line) in tree.lines.iter().enumerate() {
+            if matches!(line, Line::Section(_)) && index > 0 {
+                y += SECTION_GAP;
+            }
+            tops.push(y);
+            y += Self::height_of(metrics, line) + spacing;
+        }
+        Self { tops, total: y, metrics, spacing }
+    }
+
+    fn height_of(metrics: Metrics, line: &Line) -> f32 {
+        match line {
+            Line::Section(_) => metrics.section,
+            Line::Row(_) => metrics.row,
+        }
+    }
+
+    fn end(&self, tree: &Tree, index: usize) -> f32 {
+        self.tops[index] + Self::height_of(self.metrics, &tree.lines[index]) + self.spacing
+    }
+}
+
+pub fn forget(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove::<Arc<Tree>>(tree_id()));
 }
 
 pub fn explorer_panel(ui: &mut egui::Ui, state: &StudioState, actions: &mut Vec<Action>) {
@@ -120,47 +381,82 @@ pub fn explorer_panel(ui: &mut egui::Ui, state: &StudioState, actions: &mut Vec<
     {
         ui.memory_mut(|memory| memory.surrender_focus(focused));
     }
+    let tree = current_tree(ui.ctx(), state);
     let mut walk = Walk::default();
-    let scroll = egui::ScrollArea::vertical().id_salt("explorer_scroll").auto_shrink([false, false]).show(ui, |ui| {
+    let measured = ui.data(|data| data.get_temp::<Metrics>(metrics_id()));
+    let scroll = egui::ScrollArea::vertical().id_salt("explorer_scroll").auto_shrink([false, false]).show_viewport(ui, |ui, viewport| {
         ui.spacing_mut().indent = INDENT;
         ui.spacing_mut().item_spacing.y = 1.0;
-        section(ui, Icon::Game, &state.scene, true);
-        let mut services: Vec<Instance> = state
-            .displayed_game()
-            .children()
-            .into_iter()
-            .filter(|service| visible(service) && !service.class().meta.scope.in_shared() && !shade_core::instance::game::is_custom_panel_service(service))
-            .collect();
-        if let Some(input) = services.iter().position(|service| service.class_name() == "UserInputService") {
-            let input = services.remove(input);
-            let after = services.iter().position(|service| service.class_name() == "SoundService").map(|index| index + 1).unwrap_or(services.len());
-            services.insert(after, input);
-        }
-        for service in services {
-            node(ui, state, &service, actions, &mut walk, 0);
-        }
-        section(ui, Icon::Shared, "Shared", false);
-        for service in state.displayed_shared().children() {
-            if visible(&service) && service.is_service() && service.class().meta.scope.in_shared() {
-                node(ui, state, &service, actions, &mut walk, 0);
+        let fallback = ui.spacing().interact_size.y;
+        let metrics = measured.unwrap_or(Metrics { row: fallback, section: fallback });
+        let layout = Layout::new(&tree, metrics, ui.spacing().item_spacing.y);
+        let origin = ui.cursor().min;
+        let margin = metrics.row * OVERSCAN_ROWS;
+        let first = layout.tops.partition_point(|top| *top + metrics.row.max(metrics.section) < viewport.min.y - margin);
+        let last = layout.tops.partition_point(|top| *top <= viewport.max.y + margin).max(first);
+        let mut seen = metrics;
+        let mut seen_row = false;
+        let mut seen_section = false;
+        if first < last {
+            if layout.tops[first] > 0.0 {
+                ui.add_space(layout.tops[first]);
             }
-        }
-        if let Some(server) = state.displayed_server() {
-            section(ui, Icon::Server, "Server", false);
-            for service in server.children() {
-                if visible(&service) && service.class().meta.scope == shade_core::instance::ServiceScope::Server {
-                    node(ui, state, &service, actions, &mut walk, 0);
+            for index in first..last {
+                match tree.lines[index] {
+                    Line::Section(section) => {
+                        if index > first {
+                            ui.add_space(SECTION_GAP);
+                        }
+                        let height = section_line(ui, state, section).rect.height();
+                        if !seen_section {
+                            seen.section = height;
+                            seen_section = true;
+                        }
+                    }
+                    Line::Row(row) => {
+                        let row = &tree.rows[row];
+                        let renaming = state.renaming.as_ref().is_some_and(|(renaming, _)| renaming == &row.instance);
+                        let height = draw_row(ui, state, row, actions, &mut walk).rect.height();
+                        if !seen_row && !renaming {
+                            seen.row = height;
+                            seen_row = true;
+                        }
+                    }
                 }
             }
-        }
-        let custom = state.custom_panel();
-        if !custom.is_empty() {
-            section(ui, Icon::Extension, "Custom", false);
-            for service in custom {
-                node(ui, state, &service, actions, &mut walk, 0);
-            }
+            ui.add_space(layout.total - layout.end(&tree, last - 1));
+        } else {
+            ui.add_space(layout.total);
         }
         ui.add_space(LIST_END_PADDING);
+        if ui.visuals().indent_has_left_vline {
+            let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+            for (index, row) in tree.rows.iter().enumerate() {
+                if !row.open || row.end <= index + 1 {
+                    continue;
+                }
+                let top_line = tree.rows[index + 1].line;
+                let bottom_line = tree.rows[row.end - 1].line;
+                if top_line >= last || bottom_line < first {
+                    continue;
+                }
+                let x = origin.x + row.depth as f32 * INDENT + INDENT * 0.5;
+                let top = origin.y + layout.tops[top_line];
+                let bottom = origin.y + layout.tops[bottom_line] + metrics.row - VLINE_INSET;
+                ui.painter().line_segment([egui::pos2(x, top), egui::pos2(x, bottom)], stroke);
+            }
+        }
+        if let Some(target) = &state.reveal
+            && let Some(row) = tree.rows.iter().find(|row| &row.instance == target)
+            && !(first..last).contains(&row.line)
+        {
+            let rect = egui::Rect::from_min_size(origin + egui::vec2(0.0, layout.tops[row.line]), egui::vec2(ui.available_width(), metrics.row));
+            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+        }
+        if (seen_row || seen_section) && seen != metrics {
+            ui.data_mut(|data| data.insert_temp(metrics_id(), seen));
+            ui.ctx().request_repaint();
+        }
     });
     let area = scroll.inner_rect;
     if ui.input(|input| input.pointer.any_pressed()) {
@@ -170,15 +466,15 @@ pub fn explorer_panel(ui: &mut egui::Ui, state: &StudioState, actions: &mut Vec<
     let typing = ui.ctx().text_edit_focused();
     let focused = clicked_focus || (ui.rect_contains_pointer(area) && !typing);
     if focused && !popup_open && state.picking.is_none() && state.renaming.is_none() {
-        navigate(ui, state, &walk, actions);
+        navigate(ui, state, &tree.rows, actions);
     }
     if let Some(target) = walk.range_to {
-        let anchor = state.selection.as_ref().and_then(|anchor| walk.order.iter().position(|item| item == anchor));
-        let end = walk.order.iter().position(|item| item == &target);
+        let anchor = state.selection.as_ref().and_then(|anchor| tree.rows.iter().position(|row| &row.instance == anchor));
+        let end = tree.rows.iter().position(|row| row.instance == target);
         match (anchor, end) {
             (Some(anchor), Some(end)) => {
                 let (low, high) = if anchor <= end { (anchor, end) } else { (end, anchor) };
-                let mut range: Vec<Instance> = walk.order[low..=high].to_vec();
+                let mut range: Vec<Instance> = tree.rows[low..=high].iter().map(|row| row.instance.clone()).collect();
                 if anchor > end {
                     range.reverse();
                 }
@@ -189,43 +485,44 @@ pub fn explorer_panel(ui: &mut egui::Ui, state: &StudioState, actions: &mut Vec<
     }
 }
 
-fn section(ui: &mut egui::Ui, icon: Icon, title: &str, first: bool) {
-    if !first {
-        ui.add_space(4.0);
-    }
+fn section_line(ui: &mut egui::Ui, state: &StudioState, section: Section) -> egui::Response {
+    let (icon, title) = match section {
+        Section::Game => (Icon::Game, state.scene.as_str()),
+        Section::Shared => (Icon::Shared, "Shared"),
+        Section::Server => (Icon::Server, "Server"),
+        Section::Custom => (Icon::Extension, "Custom"),
+    };
     ui.horizontal(|ui| {
         icons::icon(ui, icon, 15.0);
         ui.label(egui::RichText::new(title).strong());
-    });
+    })
+    .response
 }
 
-fn node(ui: &mut egui::Ui, state: &StudioState, instance: &Instance, actions: &mut Vec<Action>, walk: &mut Walk, depth: usize) {
-    let children: Vec<Instance> = instance.children().into_iter().filter(visible).collect();
-    walk.order.push(instance.clone());
-    if children.is_empty() {
-        walk.rows.push(Row { instance: instance.clone(), expandable: false, open: false });
+fn draw_row(ui: &mut egui::Ui, state: &StudioState, row: &Row, actions: &mut Vec<Action>, walk: &mut Walk) -> egui::Response {
+    ui.push_id(("explorer_row", row.instance.ptr_id()), |ui| {
         ui.horizontal(|ui| {
-            ui.add_space(ui.spacing().indent);
-            row(ui, state, instance, actions, walk);
-        });
-        return;
-    }
-    let id = collapse_id(instance);
-    let mut collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, depth == 0 && instance.class_name() == "Workspace");
-    if state.reveal.as_ref().is_some_and(|target| target.is_descendant_of(instance)) && !collapsing.is_open() {
-        collapsing.set_open(true);
-    }
-    walk.rows.push(Row { instance: instance.clone(), expandable: true, open: collapsing.is_open() });
-    collapsing
-        .show_header(ui, |ui| row(ui, state, instance, actions, walk))
-        .body(|ui| {
-            for child in children {
-                node(ui, state, &child, actions, walk, depth + 1);
+            ui.add_space(row.depth as f32 * ui.spacing().indent);
+            if row.expandable {
+                let mut collapsing = CollapsingState::load_with_default_open(ui.ctx(), collapse_id(&row.instance), row.open);
+                let previous = ui.spacing().item_spacing;
+                ui.spacing_mut().item_spacing.x = 0.0;
+                collapsing.show_toggle_button(ui, paint_default_icon);
+                ui.spacing_mut().item_spacing = previous;
+                if collapsing.is_open() != row.open {
+                    collapsing.store(ui.ctx());
+                }
+            } else {
+                ui.add_space(ui.spacing().indent);
             }
-        });
+            row_contents(ui, state, &row.instance, actions, walk);
+        })
+        .response
+    })
+    .inner
 }
 
-fn row(ui: &mut egui::Ui, state: &StudioState, instance: &Instance, actions: &mut Vec<Action>, walk: &mut Walk) {
+fn row_contents(ui: &mut egui::Ui, state: &StudioState, instance: &Instance, actions: &mut Vec<Action>, walk: &mut Walk) {
     if let Some((renaming, name)) = &state.renaming
         && renaming == instance
     {

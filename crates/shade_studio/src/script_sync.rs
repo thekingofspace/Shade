@@ -65,15 +65,12 @@ pub fn tick(context: &mut StudioContext, delta: f32) {
         return;
     }
     sync.timer = INTERVAL;
+    sync.scanning = true;
     let trees = context.state.trees();
-    let services: Vec<(Instance, String)> = trees.iter().flat_map(sync_containers).collect();
-    if services.is_empty() {
-        return;
-    }
-    context.state.script_sync.scanning = true;
     let root = context.state.project.root().to_path_buf();
     let sender = context.state.emitter();
     spawn_blocking(move || {
+        let services: Vec<(Instance, String)> = trees.iter().flat_map(sync_containers).collect();
         let scans = services.into_iter().map(|(service, base)| FolderScan { files: scan(&root, &base), service, base }).collect();
         let _ = sender.send(StudioEvent::ScriptFolders(scans));
     });

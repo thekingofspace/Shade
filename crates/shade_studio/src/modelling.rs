@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use bevy::math::{Mat3, Quat, Vec3};
 use bevy_egui::egui;
 use shade_core::datatypes::{CFrame, Vector3};
@@ -362,13 +364,10 @@ fn top_level_parts(state: &crate::state::StudioState) -> Vec<BasePart> {
     let selected = state.selected_instances();
     let mut parts: Vec<BasePart> = selected.iter().filter_map(BasePart::cast).collect();
     for model in selected.iter().filter_map(Model::cast) {
-        parts.extend(model.top_level_parts());
+        parts.extend(model.parts());
     }
-    parts
-        .iter()
-        .filter(|part| !parts.iter().any(|other| other.instance() != part.instance() && part.is_descendant_of(other.instance())))
-        .cloned()
-        .collect()
+    let members: HashSet<Instance> = parts.iter().map(|part| part.instance().clone()).collect();
+    parts.into_iter().filter(|part| !part.ancestors().any(|ancestor| members.contains(&ancestor))).collect()
 }
 
 fn primary_part(state: &crate::state::StudioState) -> Option<BasePart> {
@@ -419,8 +418,8 @@ fn gizmo(state: &crate::state::StudioState, view: &View) -> Option<Gizmo> {
         return None;
     }
     if let Some(model) = selected_model(state) {
-        let pivot = model.pivot();
-        let (center, size) = model.bounding_box()?;
+        let pivot = state.geometry.pivot(&model);
+        let (center, size) = state.geometry.bounding_box(&model)?;
         let axes = match state.modelling.space {
             Space::World => [Vec3::X, Vec3::Y, Vec3::Z],
             Space::Local => [pivot.rotation.col(0), pivot.rotation.col(1), pivot.rotation.col(2)],
@@ -686,12 +685,12 @@ fn begin_drag(state: &crate::state::StudioState, handle: Handle, gizmo: &Gizmo, 
         regions: region_originals(&model),
         model,
     });
-    let selected: Vec<Instance> = originals.iter().map(|original| original.part.instance().clone()).collect();
+    let selected: HashSet<Instance> = originals.iter().map(|original| original.part.instance().clone()).collect();
     let obstacles = if matches!(handle, Handle::Move { .. }) && state.modelling.snap_parts {
         workspace_parts(&state.displayed_game())
             .into_iter()
             .filter(|part| part.class_name() != "Union")
-            .filter(|part| !selected.iter().any(|chosen| chosen == part.instance() || part.is_descendant_of(chosen)))
+            .filter(|part| !selected.contains(part.instance()) && !part.ancestors().any(|ancestor| selected.contains(&ancestor)))
             .map(|part| part.read(|state| corners(&state.cframe, state.size)))
             .collect()
     } else {
@@ -800,7 +799,7 @@ fn visible_bones(state: &crate::state::StudioState) -> Vec<Bone> {
             push(top);
         }
     }
-    roots.iter().flat_map(|root| root.descendants()).filter_map(|instance| Bone::cast(&instance)).collect()
+    roots.iter().flat_map(|root| root.cached_descendants().iter().filter_map(Bone::cast).collect::<Vec<_>>()).collect()
 }
 
 fn pick_bone(bones: &[(Bone, egui::Pos2)], pointer: egui::Pos2) -> Option<Bone> {
@@ -853,9 +852,10 @@ fn begin_free_drag(state: &crate::state::StudioState, grab: Vec3) -> Option<Drag
         model,
     });
     let excluded = state.selected_instances();
+    let chosen: HashSet<Instance> = excluded.iter().cloned().collect();
     let surfaces = workspace_parts(&state.displayed_game())
         .into_iter()
-        .filter(|part| !excluded.iter().any(|chosen| chosen == part.instance() || part.is_descendant_of(chosen)))
+        .filter(|part| !chosen.contains(part.instance()) && !part.ancestors().any(|ancestor| chosen.contains(&ancestor)))
         .collect();
     Some(Drag {
         handle: Handle::Free,

@@ -9,7 +9,6 @@ use shade_core::instance::{DataModel, Instance};
 use shade_core::shading::CompiledShader;
 use shade_core::layout::{apply_source_paths, execute_moves, plan_script_layout, template_map};
 use shade_core::net::NetworkHub;
-use shade_core::output::OutputEntry;
 use shade_core::project::{MODEL_EXTENSION, Project, ProjectError, ProjectSettings, encode_file_storage, populate_file_storage, write_atomic};
 use shade_core::scripting::ScriptRuntime;
 use shade_core::tasks::spawn_blocking;
@@ -326,7 +325,9 @@ pub struct StudioState {
     pub environment: Environment,
     pub models: HashSet<String>,
     pub selection: Option<Instance>,
-    pub selected: Vec<Instance>,
+    selected: Vec<Instance>,
+    selected_set: HashSet<Instance>,
+    selection_memo: std::sync::Mutex<Option<SelectionMemo>>,
     pub modelling: crate::modelling::ModellingState,
     pub shader_editors: Vec<crate::shader_editor::ShaderEditor>,
     pub sound_graph_editors: Vec<crate::sound_graph_editor::SoundGraphEditor>,
@@ -339,6 +340,7 @@ pub struct StudioState {
     pub script_trees: HashMap<usize, crate::script_files::ScriptTree>,
     pub sourcemap: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     pub sourcemap_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub geometry: crate::geometry::ModelGeometry,
     pub reload: crate::extension_reload::ExtensionReload,
     pub missing_extensions: Vec<String>,
     pub model_hashes: HashMap<String, u64>,
@@ -359,7 +361,7 @@ pub struct StudioState {
     pub compile_job: Option<std::sync::Arc<crate::compile::CompileJob>>,
     pub compile_window: bool,
     pub status: String,
-    pub output_cache: (u64, Vec<OutputEntry>),
+    pub output_log: crate::ui::output::LogCache,
     pub output_filter: OutputFilter,
     pub looking: bool,
     pub game_focus: bool,
@@ -386,9 +388,23 @@ pub struct StudioState {
     pub events_rx: Receiver<StudioEvent>,
 }
 
+pub struct SelectionMemo {
+    structure: u64,
+    selection: Option<Instance>,
+    items: Vec<Instance>,
+}
+
 impl StudioState {
+    fn set_selected(&mut self, items: Vec<Instance>) {
+        self.selected_set = items.iter().cloned().collect();
+        self.selected = items;
+        if let Ok(memo) = self.selection_memo.get_mut() {
+            *memo = None;
+        }
+    }
+
     pub fn select(&mut self, instance: Option<Instance>) {
-        self.selected = instance.iter().cloned().collect();
+        self.set_selected(instance.iter().cloned().collect());
         self.selection = instance;
     }
 
@@ -401,33 +417,45 @@ impl StudioState {
             items.push(instance.clone());
             self.selection = Some(instance);
         }
-        self.selected = items;
+        self.set_selected(items);
     }
 
     pub fn select_many(&mut self, instances: Vec<Instance>, additive: bool) {
         let mut items = if additive { self.selected_instances() } else { Vec::new() };
+        let mut seen: HashSet<Instance> = items.iter().cloned().collect();
         for instance in instances {
-            if !items.contains(&instance) {
+            if seen.insert(instance.clone()) {
                 items.push(instance);
             }
         }
         self.selection = items.last().cloned();
-        self.selected = items;
+        self.set_selected(items);
     }
 
     pub fn selected_instances(&self) -> Vec<Instance> {
+        let structure = shade_core::instance::structure_revision();
+        if let Ok(memo) = self.selection_memo.lock()
+            && let Some(memo) = memo.as_ref()
+            && memo.structure == structure
+            && memo.selection == self.selection
+        {
+            return memo.items.clone();
+        }
         let live = |instance: &&Instance| !instance.is_destroyed() && (instance.parent().is_some() || instance.is_data_model());
         let mut items: Vec<Instance> = self.selected.iter().filter(live).cloned().collect();
         if let Some(primary) = self.selection.as_ref().filter(live)
-            && !items.contains(primary)
+            && !self.selected_set.contains(primary)
         {
             items.push(primary.clone());
+        }
+        if let Ok(mut memo) = self.selection_memo.lock() {
+            *memo = Some(SelectionMemo { structure, selection: self.selection.clone(), items: items.clone() });
         }
         items
     }
 
     pub fn is_selected(&self, instance: &Instance) -> bool {
-        self.selection.as_ref() == Some(instance) || self.selected.contains(instance)
+        self.selection.as_ref() == Some(instance) || self.selected_set.contains(instance)
     }
 
     pub fn new(loaded: LoadedProject) -> Self {
@@ -460,6 +488,8 @@ impl StudioState {
             models: loaded.models,
             selection: None,
             selected: Vec::new(),
+            selected_set: HashSet::new(),
+            selection_memo: Default::default(),
             modelling: crate::modelling::ModellingState::default(),
             shader_editors: Vec::new(),
             sound_graph_editors: Vec::new(),
@@ -472,6 +502,7 @@ impl StudioState {
             script_trees: HashMap::new(),
             sourcemap: Default::default(),
             sourcemap_busy: Default::default(),
+            geometry: Default::default(),
             reload: crate::extension_reload::ExtensionReload::default(),
             missing_extensions: loaded.missing_extensions.clone(),
             model_hashes: HashMap::new(),
@@ -492,7 +523,7 @@ impl StudioState {
             compile_job: None,
             compile_window: false,
             status: String::from("Ready"),
-            output_cache: (u64::MAX, Vec::new()),
+            output_log: Default::default(),
             output_filter: OutputFilter::default(),
             looking: false,
             game_focus: false,

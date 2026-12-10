@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use bevy_egui::egui;
@@ -82,15 +82,251 @@ fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
     haystack.as_bytes().windows(needle.len()).any(|window| window.iter().zip(needle).all(|(a, b)| a.to_ascii_lowercase() == *b))
 }
 
-pub fn output_panel(ui: &mut egui::Ui, context: &mut StudioContext) {
-    let revision = context.output.revision();
-    let grew = context.state.output_cache.0 != revision;
-    if grew {
-        context.state.output_cache = (revision, context.output.snapshot());
-        if context.state.output_cache.1.is_empty() {
-            context.state.output_open.clear();
+#[derive(Clone, PartialEq)]
+struct GroupKey {
+    info: bool,
+    warnings: bool,
+    errors: bool,
+    hidden: Vec<String>,
+    needle: String,
+    collapse: bool,
+}
+
+impl GroupKey {
+    fn new(filter: &crate::state::OutputFilter, needle: &str, collapse: bool) -> Self {
+        let mut hidden: Vec<String> = filter.hidden_sources.iter().cloned().collect();
+        hidden.sort();
+        Self { info: filter.info, warnings: filter.warnings, errors: filter.errors, hidden, needle: needle.to_string(), collapse }
+    }
+
+    fn shows(&self, entry: &OutputEntry) -> bool {
+        let level = match entry.level {
+            OutputLevel::Info => self.info,
+            OutputLevel::Warning => self.warnings,
+            OutputLevel::Error => self.errors,
+        };
+        level
+            && !self.hidden.iter().any(|hidden| hidden == source_name(entry))
+            && (contains_ignore_case(entry.text(), &self.needle) || entry.location.as_ref().is_some_and(|location| contains_ignore_case(&location.label(), &self.needle)))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct HeightKey {
+    columns: usize,
+    prefix: usize,
+    locations: bool,
+    line_height: f32,
+    row_height: f32,
+    spacing: f32,
+    open: u64,
+}
+
+#[derive(Default)]
+struct Tally {
+    warnings: usize,
+    errors: usize,
+    sources: HashMap<String, usize>,
+}
+
+impl Tally {
+    fn count(&mut self, entry: &OutputEntry, added: bool) {
+        let step = |count: &mut usize| *count = if added { *count + 1 } else { count.saturating_sub(1) };
+        match entry.level {
+            OutputLevel::Warning => step(&mut self.warnings),
+            OutputLevel::Error => step(&mut self.errors),
+            OutputLevel::Info => {}
+        }
+        let name = source_name(entry);
+        if added {
+            *self.sources.entry(name.to_string()).or_default() += 1;
+        } else if let Some(count) = self.sources.get_mut(name) {
+            *count -= 1;
+            if *count == 0 {
+                self.sources.remove(name);
+            }
         }
     }
+}
+
+pub struct LogCache {
+    revision: u64,
+    entries: Vec<OutputEntry>,
+    tally: Tally,
+    group_key: Option<GroupKey>,
+    groups: Vec<(usize, usize)>,
+    heights: Vec<Option<f32>>,
+    height_key: Option<HeightKey>,
+    open: u64,
+}
+
+impl Default for LogCache {
+    fn default() -> Self {
+        Self {
+            revision: u64::MAX,
+            entries: Vec::new(),
+            tally: Tally::default(),
+            group_key: None,
+            groups: Vec::new(),
+            heights: Vec::new(),
+            height_key: None,
+            open: 0,
+        }
+    }
+}
+
+fn release(entries: Vec<OutputEntry>) {
+    if !entries.is_empty() {
+        shade_core::tasks::spawn_blocking(move || drop(entries));
+    }
+}
+
+fn same_entry(a: &OutputEntry, b: &OutputEntry) -> bool {
+    a.id == b.id && a.time == b.time && a.message == b.message
+}
+
+fn contiguous(entries: &[OutputEntry]) -> bool {
+    match (entries.first(), entries.last()) {
+        (Some(first), Some(last)) => last.id.checked_sub(first.id) == Some(entries.len() as u64 - 1),
+        _ => true,
+    }
+}
+
+fn continuation(old: &[OutputEntry], new: &[OutputEntry]) -> Option<usize> {
+    if old.is_empty() {
+        return Some(0);
+    }
+    let (first_old, first_new) = (old.first()?, new.first()?);
+    if !contiguous(old) || !contiguous(new) || first_new.id < first_old.id || first_new.id + (new.len() as u64) < first_old.id + old.len() as u64 {
+        return None;
+    }
+    let trimmed = (first_new.id - first_old.id).min(old.len() as u64) as usize;
+    let kept = old.len() - trimmed;
+    if kept > 0 && !(same_entry(&old[trimmed], &new[0]) && same_entry(&old[old.len() - 1], &new[kept - 1])) {
+        return None;
+    }
+    Some(trimmed)
+}
+
+impl LogCache {
+    fn refresh(&mut self, output: &OutputSink, open: &mut HashSet<(u64, Vec<u32>)>) -> bool {
+        let revision = output.revision();
+        if revision == self.revision {
+            return false;
+        }
+        let entries = output.snapshot();
+        match continuation(&self.entries, &entries) {
+            Some(trimmed) => self.advance(entries, trimmed),
+            None => self.reset(entries),
+        }
+        self.revision = revision;
+        if self.entries.is_empty() {
+            open.clear();
+            self.open += 1;
+        }
+        true
+    }
+
+    fn reset(&mut self, entries: Vec<OutputEntry>) {
+        self.tally = Tally::default();
+        for entry in &entries {
+            self.tally.count(entry, true);
+        }
+        release(std::mem::replace(&mut self.entries, entries));
+        self.group_key = None;
+        self.groups.clear();
+        self.heights.clear();
+    }
+
+    fn advance(&mut self, entries: Vec<OutputEntry>, trimmed: usize) {
+        let kept = self.entries.len() - trimmed;
+        let old = std::mem::replace(&mut self.entries, entries);
+        for entry in &old[..trimmed] {
+            self.tally.count(entry, false);
+        }
+        release(old);
+        for entry in &self.entries[kept..] {
+            self.tally.count(entry, true);
+        }
+        let appended = kept..self.entries.len();
+        let Some(key) = self.group_key.clone() else {
+            return;
+        };
+        if trimmed > 0 {
+            let first_kept = self.groups.partition_point(|(start, _)| *start < trimmed);
+            let region_end = self.groups.get(first_kept).map_or(kept, |(start, _)| *start - trimmed);
+            let mut head: Vec<(usize, usize)> = Vec::new();
+            for index in 0..region_end {
+                let entry = &self.entries[index];
+                if !key.shows(entry) {
+                    continue;
+                }
+                if key.collapse
+                    && let Some((start, count)) = head.last_mut()
+                    && self.entries[*start].same_as(entry)
+                {
+                    *count += 1;
+                    continue;
+                }
+                head.push((index, 1));
+            }
+            let mut groups = Vec::with_capacity(head.len() + self.groups.len() - first_kept);
+            let mut heights = Vec::with_capacity(groups.capacity());
+            heights.extend(head.iter().map(|_| None));
+            groups.extend(head);
+            groups.extend(self.groups[first_kept..].iter().map(|(start, count)| (start - trimmed, *count)));
+            heights.extend_from_slice(&self.heights[first_kept..]);
+            self.groups = groups;
+            self.heights = heights;
+        }
+        for index in appended {
+            let entry = &self.entries[index];
+            if !key.shows(entry) {
+                continue;
+            }
+            if key.collapse
+                && let Some((start, count)) = self.groups.last_mut()
+                && self.entries[*start].same_as(entry)
+            {
+                *count += 1;
+                if let Some(height) = self.heights.last_mut() {
+                    *height = None;
+                }
+                continue;
+            }
+            self.groups.push((index, 1));
+            self.heights.push(None);
+        }
+    }
+
+    fn regroup(&mut self, key: GroupKey) {
+        if self.group_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.groups.clear();
+        for (index, entry) in self.entries.iter().enumerate() {
+            if !key.shows(entry) {
+                continue;
+            }
+            if key.collapse
+                && let Some((start, count)) = self.groups.last_mut()
+                && self.entries[*start].same_as(entry)
+            {
+                *count += 1;
+                continue;
+            }
+            self.groups.push((index, 1));
+        }
+        self.heights = vec![None; self.groups.len()];
+        self.group_key = Some(key);
+    }
+}
+
+pub fn output_panel(ui: &mut egui::Ui, context: &mut StudioContext) {
+    let grew = {
+        let state = &mut *context.state;
+        state.output_log.refresh(&context.output, &mut state.output_open)
+    };
     header(ui, context);
     ui.separator();
     let bar_id = ui.id().with("command_bar_height");
@@ -110,16 +346,9 @@ pub fn output_panel(ui: &mut egui::Ui, context: &mut StudioContext) {
 }
 
 fn header(ui: &mut egui::Ui, context: &mut StudioContext) {
-    let entries = &context.state.output_cache.1;
-    let warnings = entries.iter().filter(|entry| entry.level == OutputLevel::Warning).count();
-    let errors = entries.iter().filter(|entry| entry.level == OutputLevel::Error).count();
-    let mut sources: Vec<String> = Vec::new();
-    for entry in entries {
-        let name = source_name(entry);
-        if !sources.iter().any(|known| known == name) {
-            sources.push(name.to_string());
-        }
-    }
+    let tally = &context.state.output_log.tally;
+    let (warnings, errors) = (tally.warnings, tally.errors);
+    let mut sources: Vec<String> = tally.sources.keys().cloned().collect();
     for hidden in &context.state.output_filter.hidden_sources {
         if !sources.contains(hidden) {
             sources.push(hidden.clone());
@@ -268,17 +497,6 @@ fn command_input(ui: &mut egui::Ui, context: &mut StudioContext) {
         command_bar::run(context);
         ui.memory_mut(|memory| memory.request_focus(id));
     }
-}
-
-fn visible(entry: &OutputEntry, filter: &crate::state::OutputFilter, needle: &str) -> bool {
-    let level = match entry.level {
-        OutputLevel::Info => filter.info,
-        OutputLevel::Warning => filter.warnings,
-        OutputLevel::Error => filter.errors,
-    };
-    level
-        && !filter.hidden_sources.contains(source_name(entry))
-        && (contains_ignore_case(entry.text(), needle) || entry.location.as_ref().is_some_and(|location| contains_ignore_case(&location.label(), needle)))
 }
 
 fn open_lines(table: &OutputTable, id: u64, path: &mut Vec<u32>, open: &HashSet<(u64, Vec<u32>)>) -> usize {
@@ -579,24 +797,16 @@ fn output_log(ui: &mut egui::Ui, context: &mut StudioContext, grew: bool) {
         text: ui.visuals().text_color(),
         palette: crate::appearance::palette(ui.ctx()),
     };
+    let needle = context.state.output_filter.search.to_ascii_lowercase();
+    let key = GroupKey::new(&context.state.output_filter, &needle, settings.collapse);
+    let mut log = std::mem::take(&mut context.state.output_log);
+    log.regroup(key);
     let state = &*context.state;
-    let entries = &state.output_cache.1;
-    let filter = &state.output_filter;
-    let needle = filter.search.to_ascii_lowercase();
-    let mut groups: Vec<(usize, usize)> = Vec::new();
-    for (index, entry) in entries.iter().enumerate() {
-        if !visible(entry, filter, &needle) {
-            continue;
-        }
-        if settings.collapse
-            && let Some((start, count)) = groups.last_mut()
-            && entries[*start].same_as(entry)
-        {
-            *count += 1;
-            continue;
-        }
-        groups.push((index, 1));
-    }
+    let entries = &log.entries;
+    let groups = &log.groups;
+    let heights = &mut log.heights;
+    let height_key = &mut log.height_key;
+    let open_generation = log.open;
     let mut outcome = LogOutcome { toggles: Vec::new(), open: None, copy_all: false };
     let shown = egui::ScrollArea::vertical()
         .id_salt("output_scroll")
@@ -641,13 +851,18 @@ fn output_log(ui: &mut egui::Ui, context: &mut StudioContext, grew: bool) {
                 }
                 height
             };
+            let wanted = HeightKey { columns, prefix, locations: settings.locations, line_height, row_height, spacing, open: open_generation };
+            if *height_key != Some(wanted) {
+                heights.iter_mut().for_each(|height| *height = None);
+                *height_key = Some(wanted);
+            }
             let margin = row_height * 6.0;
             let mut top = 0.0;
             let mut before = 0.0;
             let mut after = 0.0;
             let mut drawn = Vec::new();
-            for &(start, count) in &groups {
-                let height = estimate(start, count);
+            for (&(start, count), known) in groups.iter().zip(heights.iter_mut()) {
+                let height = *known.get_or_insert_with(|| estimate(start, count));
                 if top + height < viewport.min.y - margin {
                     before += height;
                 } else if top > viewport.max.y + margin {
@@ -678,11 +893,15 @@ fn output_log(ui: &mut egui::Ui, context: &mut StudioContext, grew: bool) {
     if !selecting {
         context.state.output_at_bottom = shown.state.offset.y >= bottom - 4.0;
     }
+    if !outcome.toggles.is_empty() {
+        log.open += 1;
+    }
     for key in outcome.toggles {
         if !context.state.output_open.remove(&key) {
             context.state.output_open.insert(key);
         }
     }
+    context.state.output_log = log;
     if let Some(location) = outcome.open {
         open_location(context, &location);
     }
@@ -712,4 +931,61 @@ fn open_location(context: &mut StudioContext, location: &OutputLocation) {
     let absolute = context.state.project.resolve(&path);
     let command = context.settings.output.editor_command.trim().to_string();
     context.state.open_in_editor(&command, absolute, location.line);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn next(seed: &mut u64) -> u64 {
+        *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *seed >> 33
+    }
+
+    fn key(variant: u64) -> GroupKey {
+        let mut filter = crate::state::OutputFilter::default();
+        filter.info = variant % 5 != 1;
+        filter.warnings = variant % 7 != 2;
+        if variant % 3 == 0 {
+            filter.hidden_sources.insert(String::from("Client"));
+        }
+        let needle = if variant % 4 == 3 { "b" } else { "" };
+        GroupKey::new(&filter, needle, variant % 6 != 5)
+    }
+
+    #[test]
+    fn incremental_output_matches_a_fresh_scan() {
+        for variant in 0..24u64 {
+            let sink = OutputSink::with_limits(40, usize::MAX);
+            let sources = [sink.clone(), sink.with_source("Client"), sink.with_source("Server")];
+            let mut seed = variant + 1;
+            let mut cache = LogCache::default();
+            let mut open = HashSet::new();
+            for _ in 0..400 {
+                let roll = next(&mut seed) % 100;
+                if roll < 2 {
+                    sink.clear();
+                } else {
+                    for _ in 0..next(&mut seed) % 9 {
+                        let level = match next(&mut seed) % 6 {
+                            0 => OutputLevel::Warning,
+                            1 => OutputLevel::Error,
+                            _ => OutputLevel::Info,
+                        };
+                        let message = ["a", "b", "ab"][(next(&mut seed) % 3) as usize];
+                        sources[(next(&mut seed) % 3) as usize].push(level, message);
+                    }
+                }
+                cache.refresh(&sink, &mut open);
+                cache.regroup(key(variant));
+                let mut fresh = LogCache::default();
+                fresh.refresh(&sink, &mut HashSet::new());
+                fresh.regroup(key(variant));
+                assert_eq!(cache.groups, fresh.groups);
+                assert_eq!(cache.heights.len(), cache.groups.len());
+                assert_eq!((cache.tally.warnings, cache.tally.errors), (fresh.tally.warnings, fresh.tally.errors));
+                assert_eq!(cache.tally.sources, fresh.tally.sources);
+            }
+        }
+    }
 }
