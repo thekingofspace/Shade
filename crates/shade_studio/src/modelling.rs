@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use bevy::math::{Mat3, Quat, Vec3};
 use bevy_egui::egui;
 use shade_core::datatypes::{CFrame, Vector3};
@@ -364,11 +366,8 @@ fn top_level_parts(state: &crate::state::StudioState) -> Vec<BasePart> {
     for model in selected.iter().filter_map(Model::cast) {
         parts.extend(model.top_level_parts());
     }
-    parts
-        .iter()
-        .filter(|part| !parts.iter().any(|other| other.instance() != part.instance() && part.is_descendant_of(other.instance())))
-        .cloned()
-        .collect()
+    let members: HashSet<Instance> = parts.iter().map(|part| part.instance().clone()).collect();
+    parts.into_iter().filter(|part| !part.ancestors().any(|ancestor| members.contains(&ancestor))).collect()
 }
 
 fn primary_part(state: &crate::state::StudioState) -> Option<BasePart> {

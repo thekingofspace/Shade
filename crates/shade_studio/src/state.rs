@@ -406,8 +406,9 @@ impl StudioState {
 
     pub fn select_many(&mut self, instances: Vec<Instance>, additive: bool) {
         let mut items = if additive { self.selected_instances() } else { Vec::new() };
+        let mut seen: HashSet<Instance> = items.iter().cloned().collect();
         for instance in instances {
-            if !items.contains(&instance) {
+            if seen.insert(instance.clone()) {
                 items.push(instance);
             }
         }
