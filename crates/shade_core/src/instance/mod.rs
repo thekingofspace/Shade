@@ -156,6 +156,7 @@ pub struct InstanceSignals {
     properties: Mutex<HashMap<String, GameBindableInput>>,
     custom: Mutex<HashMap<String, GameBindableInput>>,
     property_signals: std::sync::atomic::AtomicBool,
+    attribute_signals: std::sync::atomic::AtomicBool,
     changed_bound: std::sync::atomic::AtomicBool,
 }
 
@@ -174,6 +175,7 @@ impl InstanceSignals {
             properties: Mutex::new(HashMap::new()),
             custom: Mutex::new(HashMap::new()),
             property_signals: std::sync::atomic::AtomicBool::new(false),
+            attribute_signals: std::sync::atomic::AtomicBool::new(false),
             changed_bound: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -231,7 +233,16 @@ impl InstanceSignals {
     }
 
     pub fn attribute(&self, name: &str) -> GameBindableInput {
-        self.attributes.lock().entry(name.to_string()).or_insert_with(|| GameBindableInput::new("AttributeChangedSignal")).clone()
+        let mut attributes = self.attributes.lock();
+        self.attribute_signals.store(true, std::sync::atomic::Ordering::Release);
+        attributes.entry(name.to_string()).or_insert_with(|| GameBindableInput::new("AttributeChangedSignal")).clone()
+    }
+
+    fn attribute_signal(&self, name: &str) -> Option<GameBindableInput> {
+        if !self.attribute_signals.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        self.attributes.lock().get(name).cloned()
     }
 
     fn disconnect_all(&self) {
@@ -644,12 +655,23 @@ impl Instance {
             let mut data = self.data_mut();
             match value {
                 Variant::Nil => data.attributes.remove(name).is_some(),
-                value => data.attributes.insert(name.to_string(), value.clone()).as_ref() != Some(&value),
+                value => match data.attributes.get_mut(name) {
+                    Some(existing) => *existing != value && {
+                        *existing = value;
+                        true
+                    },
+                    None => {
+                        data.attributes.insert(name.to_string(), value);
+                        true
+                    }
+                },
             }
         };
         if changed {
-            self.0.signals.attribute_changed.fire(vec![Variant::String(name.to_string())]);
-            let named = self.0.signals.attributes.lock().get(name).cloned();
+            if self.0.signals.attribute_changed.has_bindings() {
+                self.0.signals.attribute_changed.fire(vec![Variant::String(name.to_string())]);
+            }
+            let named = self.0.signals.attribute_signal(name);
             if let Some(signal) = named {
                 signal.fire(Vec::new());
             }
