@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy_egui::egui;
@@ -48,6 +49,7 @@ struct Tree {
     generation: u64,
     lines: Vec<Line>,
     rows: Vec<Row>,
+    collapsed: HashMap<Instance, (u64, bool)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -106,17 +108,20 @@ fn still_valid(ctx: &egui::Context, state: &StudioState, tree: &Tree, roots: &[(
 fn current_tree(ctx: &egui::Context, state: &StudioState) -> Arc<Tree> {
     let roots = roots(state);
     let generation = shade_core::custom::generation();
-    if let Some(tree) = ctx.data(|data| data.get_temp::<Arc<Tree>>(tree_id()))
-        && still_valid(ctx, state, &tree, &roots, generation)
+    let previous = ctx.data(|data| data.get_temp::<Arc<Tree>>(tree_id()));
+    if let Some(tree) = &previous
+        && still_valid(ctx, state, tree, &roots, generation)
     {
-        return tree;
+        return tree.clone();
     }
-    let tree = Arc::new(build(ctx, state, roots, generation));
+    let empty = HashMap::new();
+    let known = previous.as_ref().filter(|tree| tree.generation == generation).map_or(&empty, |tree| &tree.collapsed);
+    let tree = Arc::new(build(ctx, state, roots, generation, known));
     ctx.data_mut(|data| data.insert_temp(tree_id(), tree.clone()));
     tree
 }
 
-fn build(ctx: &egui::Context, state: &StudioState, roots: Vec<(Instance, u64)>, generation: u64) -> Tree {
+fn build(ctx: &egui::Context, state: &StudioState, roots: Vec<(Instance, u64)>, generation: u64, known: &HashMap<Instance, (u64, bool)>) -> Tree {
     let mut tree = Tree { roots, generation, ..Tree::default() };
     tree.lines.push(Line::Section(Section::Game));
     let mut services: Vec<Instance> = state
@@ -131,19 +136,19 @@ fn build(ctx: &egui::Context, state: &StudioState, roots: Vec<(Instance, u64)>, 
         services.insert(after, input);
     }
     for service in services {
-        flatten(ctx, state, &service, 0, &mut tree);
+        flatten(ctx, state, &service, 0, &mut tree, known);
     }
     tree.lines.push(Line::Section(Section::Shared));
     for service in state.displayed_shared().children() {
         if visible(&service) && service.is_service() && service.class().meta.scope.in_shared() {
-            flatten(ctx, state, &service, 0, &mut tree);
+            flatten(ctx, state, &service, 0, &mut tree, known);
         }
     }
     if let Some(server) = state.displayed_server() {
         tree.lines.push(Line::Section(Section::Server));
         for service in server.children() {
             if visible(&service) && service.class().meta.scope == shade_core::instance::ServiceScope::Server {
-                flatten(ctx, state, &service, 0, &mut tree);
+                flatten(ctx, state, &service, 0, &mut tree, known);
             }
         }
     }
@@ -151,38 +156,51 @@ fn build(ctx: &egui::Context, state: &StudioState, roots: Vec<(Instance, u64)>, 
     if !custom.is_empty() {
         tree.lines.push(Line::Section(Section::Custom));
         for service in custom {
-            flatten(ctx, state, &service, 0, &mut tree);
+            flatten(ctx, state, &service, 0, &mut tree, known);
         }
     }
     tree
 }
 
 fn shown_children(instance: &Instance) -> Vec<Instance> {
-    if instance.child_count() == 0 || instance.class_name() == "Union" {
-        return Vec::new();
-    }
     instance.children().into_iter().filter(|child| !child.class().hidden()).collect()
 }
 
-fn flatten(ctx: &egui::Context, state: &StudioState, instance: &Instance, depth: usize, tree: &mut Tree) {
+fn has_shown_child(instance: &Instance, known: &HashMap<Instance, (u64, bool)>, collapsed: &mut HashMap<Instance, (u64, bool)>) -> bool {
+    let revision = instance.subtree_revision();
+    let shown = match known.get(instance) {
+        Some((seen, shown)) if *seen == revision => *shown,
+        _ => instance.children().iter().any(|child| !child.class().hidden()),
+    };
+    collapsed.insert(instance.clone(), (revision, shown));
+    shown
+}
+
+fn flatten(ctx: &egui::Context, state: &StudioState, instance: &Instance, depth: usize, tree: &mut Tree, known: &HashMap<Instance, (u64, bool)>) {
     let index = tree.rows.len();
     let line = tree.lines.len();
     tree.lines.push(Line::Row(index));
-    let children = shown_children(instance);
-    if children.is_empty() {
-        tree.rows.push(Row { instance: instance.clone(), depth, expandable: false, open: false, line, end: index + 1 });
+    let leaf = Row { instance: instance.clone(), depth, expandable: false, open: false, line, end: index + 1 };
+    if instance.child_count() == 0 || instance.class_name() == "Union" {
+        tree.rows.push(leaf);
         return;
     }
     let mut collapsing = CollapsingState::load_with_default_open(ctx, collapse_id(instance), default_open(instance, depth));
     if state.reveal.as_ref().is_some_and(|target| target.is_descendant_of(instance)) && !collapsing.is_open() {
         collapsing.set_open(true);
     }
-    collapsing.store(ctx);
     let open = collapsing.is_open();
-    tree.rows.push(Row { instance: instance.clone(), depth, expandable: true, open, line, end: index + 1 });
+    let children = if open { shown_children(instance) } else { Vec::new() };
+    let expandable = if open { !children.is_empty() } else { has_shown_child(instance, known, &mut tree.collapsed) };
+    if !expandable {
+        tree.rows.push(leaf);
+        return;
+    }
+    collapsing.store(ctx);
+    tree.rows.push(Row { expandable: true, open, ..leaf });
     if open {
         for child in children {
-            flatten(ctx, state, &child, depth + 1, tree);
+            flatten(ctx, state, &child, depth + 1, tree, known);
         }
     }
     tree.rows[index].end = tree.rows.len();
