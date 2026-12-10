@@ -171,9 +171,13 @@ fn note_filtered(
     if !ready || views.is_empty() {
         return;
     }
+    let compiling = cache.waiting_pipelines().next().is_some();
     let mut filtered = FILTERED.lock();
     for view in &views {
-        *filtered.entry(view.id()).or_default() += 1;
+        let passes = filtered.entry(view.id()).or_default();
+        if *passes > 0 || !compiling {
+            *passes += 1;
+        }
     }
 }
 
