@@ -399,7 +399,12 @@ impl Scheduler {
 
     pub fn interrupt(&self) -> mlua::Result<VmState> {
         let started = self.0.resume_started_nanos.load(Ordering::Relaxed);
-        if started == 0 || self.0.interrupt_ticks.fetch_add(1, Ordering::Relaxed) % INTERRUPT_SAMPLE != 0 {
+        if started == 0 {
+            return Ok(VmState::Continue);
+        }
+        let ticks = self.0.interrupt_ticks.load(Ordering::Relaxed);
+        self.0.interrupt_ticks.store(ticks.wrapping_add(1), Ordering::Relaxed);
+        if ticks % INTERRUPT_SAMPLE != 0 {
             return Ok(VmState::Continue);
         }
         if self.0.halted.load(Ordering::Relaxed) {
