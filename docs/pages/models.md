@@ -169,7 +169,7 @@ Mesh names come from the file:
 | Vertex colors | Not imported. |
 | Animation stacks (takes) | Animation clips. See [FBX animations](api/animation.md#fbx-animations). |
 | Empty objects (nulls) and bones | No instances. Their movement still counts in animation clips: animating one moves the meshes under it. Bones don't become [Bone](api/animation.md#bone) instances. |
-| Skinning | Not applied. A mesh bent by an armature doesn't follow it. |
+| Skinning | The bone weights (up to 4 per vertex) and bind poses. A skinned mesh bends with its armature on the GPU while a clip from the same file plays; otherwise it shows its bind pose. See [Skinned meshes](api/animation.md#skinned-meshes). |
 | Cameras, lights, blend shapes | Not imported. |
 
 ### Units, axes and size
@@ -220,6 +220,6 @@ robot.Parent = workspace
 
 - FBX is the only 3D model format.
 - Each mesh gets one color, from its first material. Textures, vertex colors and extra UV sets aren't imported.
-- No skinning: FBX bones don't become Bones, and skinned meshes don't bend. Models animated by FBX clips have to be made of rigid pieces.
+- FBX bones don't become Bones. Skinned meshes bend only while a clip from their own file plays, with at most 256 bones per mesh, and collisions and raycasts always use the bind pose. See [Skinned meshes](api/animation.md#skinned-meshes).
 - Shade doesn't watch FBX files for changes. Parts keep the copy they loaded, so after re-exporting a file, restart Studio to be sure the new version is used.
 - Exporting to Roblox drops the mesh; see [Exporting to Roblox](#exporting-to-roblox).

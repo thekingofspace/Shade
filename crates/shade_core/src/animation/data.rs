@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use bevy::math::{EulerRot, Quat, Vec3};
+use bevy::math::{EulerRot, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 pub const ANIMATION_EXTENSION: &str = "shadanim";
@@ -301,6 +301,49 @@ impl Track {
     }
 }
 
+pub const MAX_SKIN_JOINTS: usize = 256;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkinClip {
+    pub target: String,
+    pub joints: usize,
+    pub times: Vec<f32>,
+    pub poses: Vec<Pose>,
+    pub rest: Vec<Pose>,
+    pub inverse_bindposes: std::sync::Arc<[Mat4]>,
+}
+
+fn decompose(matrix: Mat4) -> Pose {
+    let (scale, rotation, position) = matrix.to_scale_rotation_translation();
+    Pose { position, rotation: rotation.normalize(), scale }
+}
+
+impl SkinClip {
+    pub fn blend(&self, time: f32, weight: f32, joints: &mut [Pose]) {
+        let frames = self.times.len();
+        if frames == 0 || joints.len() != self.joints || self.poses.len() != frames * self.joints {
+            return;
+        }
+        let index = self.times.partition_point(|at| *at <= time);
+        let (from, to, alpha) = if index == 0 {
+            (0, 0, 0.0)
+        } else if index >= frames {
+            (frames - 1, frames - 1, 0.0)
+        } else {
+            let span = (self.times[index] - self.times[index - 1]).max(1e-6);
+            (index - 1, index, ((time - self.times[index - 1]) / span).clamp(0.0, 1.0))
+        };
+        let (first, second) = (&self.poses[from * self.joints..(from + 1) * self.joints], &self.poses[to * self.joints..(to + 1) * self.joints]);
+        for ((joint, a), b) in joints.iter_mut().zip(first).zip(second) {
+            *joint = a.lerp(b, alpha).blend_over(joint, weight);
+        }
+    }
+
+    pub fn joint_matrix(pose: &Pose, inverse_bindpose: &Mat4) -> Mat4 {
+        Mat4::from_scale_rotation_translation(pose.scale, pose.rotation, pose.position) * *inverse_bindpose
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum EventValue {
@@ -342,6 +385,8 @@ pub struct AnimationData {
     pub tracks: Vec<Track>,
     #[serde(default)]
     pub events: Vec<AnimationEvent>,
+    #[serde(skip)]
+    pub skins: Vec<SkinClip>,
 }
 
 impl Default for AnimationData {
@@ -354,6 +399,7 @@ impl Default for AnimationData {
             priority: AnimationPriority::default(),
             tracks: Vec::new(),
             events: Vec::new(),
+            skins: Vec::new(),
         }
     }
 }
@@ -400,13 +446,16 @@ impl AnimationData {
     pub fn from_clip(clip: &crate::mesh::AnimationClip, model: &crate::mesh::ModelData) -> Self {
         let mut data = AnimationData { name: clip.name.clone(), length: clip.duration, looped: true, ..AnimationData::default() };
         let node_index = |name: &str| model.nodes.iter().position(|node| node.name == name);
+        let node_tracks: Vec<Option<&crate::mesh::NodeTrack>> = model.nodes.iter().map(|node| clip.tracks.iter().find(|track| track.node == node.name)).collect();
+        let mut animated: Vec<bool> = Vec::with_capacity(model.nodes.len());
+        for (index, node) in model.nodes.iter().enumerate() {
+            let moves = node_tracks[index].is_some() || node.parent.filter(|parent| *parent < index).is_some_and(|parent| animated[parent]);
+            animated.push(moves);
+        }
         let world_at = |frame: usize| -> Vec<bevy::math::Mat4> {
             let mut world: Vec<bevy::math::Mat4> = Vec::with_capacity(model.nodes.len());
             for (index, node) in model.nodes.iter().enumerate() {
-                let local = clip
-                    .tracks
-                    .iter()
-                    .find(|track| track.node == node.name)
+                let local = node_tracks[index]
                     .and_then(|track| track.keys.get(frame.min(track.keys.len().saturating_sub(1))))
                     .map(|key| bevy::math::Mat4::from_scale_rotation_translation(key.scale, key.rotation, key.translation))
                     .unwrap_or_else(|| bevy::math::Mat4::from_scale_rotation_translation(node.scale, node.rotation, node.translation));
@@ -421,6 +470,10 @@ impl AnimationData {
         let origin = model.root_position();
         let from_root = bevy::math::Mat4::from_translation(-origin);
         for mesh in &model.meshes {
+            if let Some(skin) = mesh.data.skin.as_ref().filter(|skin| skin.bones.iter().any(|bone| animated.get(*bone).copied().unwrap_or(false))).and_then(|skin| skin_clip(mesh, skin, &samples, &times)) {
+                data.skins.push(skin);
+                continue;
+            }
             let Some(index) = node_index(&model.nodes[mesh.node].name) else {
                 continue;
             };
@@ -449,8 +502,23 @@ impl AnimationData {
     }
 }
 
+fn skin_clip(mesh: &crate::mesh::ModelMesh, skin: &crate::mesh::SkinData, samples: &[Vec<Mat4>], times: &[f32]) -> Option<SkinClip> {
+    let joints = skin.bones.len();
+    let valid = joints > 0 && joints <= MAX_SKIN_JOINTS && skin.inverse_bind.len() == joints && times.len() == samples.len();
+    if !valid || samples.is_empty() || samples.iter().any(|world| skin.bones.iter().any(|bone| *bone >= world.len())) {
+        return None;
+    }
+    let center = mesh.transform.w_axis.truncate();
+    let to_center = Mat4::from_translation(-center);
+    let to_mesh = to_center * skin.bind.inverse();
+    let poses = samples.iter().flat_map(|world| skin.bones.iter().map(move |bone| decompose(to_mesh * world[*bone]))).collect();
+    let rest = skin.inverse_bind.iter().map(|bind| decompose(to_center * bind.inverse())).collect();
+    let inverse_bindposes: Vec<Mat4> = skin.inverse_bind.iter().map(|bind| *bind * Mat4::from_translation(center)).collect();
+    Some(SkinClip { target: mesh.name.clone(), joints, times: times.to_vec(), poses, rest, inverse_bindposes: inverse_bindposes.into() })
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -580,5 +648,81 @@ mod tests {
                 assert!(moved.position.distance(expected_moved.position) < 1e-3, "{} frame {frame} after moving the model", track.target);
             }
         }
+    }
+
+    pub(crate) fn skinned_arm() -> std::sync::Arc<crate::mesh::ModelData> {
+        use crate::mesh::{AnimationClip, Keyframe, MeshData, ModelData, ModelMesh, ModelNode, NodeTrack, SkinData};
+        let node = |name: &str, parent: Option<usize>, translation: Vec3, world: Mat4| ModelNode {
+            name: name.to_string(),
+            parent,
+            translation,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+            world,
+            is_bone: true,
+        };
+        let nodes = vec![
+            node("Shoulder", None, Vec3::ZERO, Mat4::IDENTITY),
+            node("Elbow", Some(0), Vec3::Y, Mat4::from_translation(Vec3::Y)),
+            ModelNode { is_bone: false, ..node("Sleeve", None, Vec3::ZERO, Mat4::IDENTITY) },
+        ];
+        let lift = Vec3::new(0.0, 5.0, 0.0);
+        let center = Vec3::new(0.0, 1.25, 0.0) - lift;
+        let positions = [[0.0, 0.5, 0.0], [0.5, 1.0, 0.0], [0.0, 2.0, 0.0]].map(|point| (Vec3::from_array(point) - lift - center).to_array()).to_vec();
+        let skin = SkinData {
+            joints: vec![[0, 0, 0, 0], [0, 1, 0, 0], [1, 0, 0, 0]],
+            weights: vec![[1.0, 0.0, 0.0, 0.0], [0.5, 0.5, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]],
+            bones: vec![0, 1],
+            inverse_bind: vec![Mat4::from_translation(lift), Mat4::from_translation(-Vec3::Y) * Mat4::from_translation(lift)],
+            bind: Mat4::from_translation(lift),
+        };
+        let data = MeshData {
+            positions,
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            uvs: vec![[0.0; 2]; 3],
+            indices: vec![0, 1, 2],
+            size: Vec3::new(0.5, 1.5, 0.001),
+            color: [1.0; 3],
+            texture: None,
+            skin: Some(skin),
+            colors: None,
+        };
+        let bend = |frame: usize| Keyframe { time: frame as f32 * 0.5, translation: Vec3::Y, rotation: Quat::from_rotation_z(frame as f32 * std::f32::consts::FRAC_PI_4), scale: Vec3::ONE };
+        let clip = AnimationClip { name: String::from("Bend"), duration: 1.0, tracks: vec![NodeTrack { node: String::from("Elbow"), keys: (0..3).map(bend).collect() }] };
+        let mesh = ModelMesh { name: String::from("Sleeve"), node: 2, data: std::sync::Arc::new(data), transform: Mat4::from_translation(center) };
+        std::sync::Arc::new(ModelData { nodes, meshes: vec![mesh], animations: vec![clip] })
+    }
+
+    #[test]
+    fn fbx_skins_bend_vertices_with_their_bones() {
+        let model = skinned_arm();
+        let mesh = &model.meshes[0];
+        let skin = mesh.data.skin.as_ref().unwrap();
+        let data = AnimationData::from_clip(&model.animations[0], &model);
+        assert!(data.tracks.is_empty(), "a skinned mesh is bent by its bones instead of moved");
+        let clip = &data.skins[0];
+        assert_eq!((clip.target.as_str(), clip.joints), ("Sleeve", 2));
+        let center = mesh.transform.w_axis.truncate();
+        let skinned = |joints: &[Pose], vertex: usize| {
+            let local = Vec3::from_array(mesh.data.positions[vertex]);
+            let blended = (0..4).fold(Mat4::ZERO, |sum, slot| {
+                let joint = skin.joints[vertex][slot] as usize;
+                sum + SkinClip::joint_matrix(&joints[joint], &clip.inverse_bindposes[joint]) * skin.weights[vertex][slot]
+            });
+            blended.transform_point3(local) + center
+        };
+        for vertex in 0..3 {
+            let rest = skinned(&clip.rest, vertex);
+            assert!(rest.distance(Vec3::from_array(mesh.data.positions[vertex]) + center) < 1e-4, "the rest pose is the bind pose");
+        }
+        let mut joints = clip.rest.clone();
+        clip.blend(1.0, 1.0, &mut joints);
+        let lift = Vec3::new(0.0, 5.0, 0.0);
+        assert!(skinned(&joints, 2).distance(Vec3::new(-1.0, 1.0, 0.0) - lift) < 1e-4, "the tip turns around the elbow in mesh space: {}", skinned(&joints, 2));
+        assert!(skinned(&joints, 0).distance(Vec3::new(0.0, 0.5, 0.0) - lift) < 1e-4, "vertices on the still bone stay");
+        let mut half = clip.rest.clone();
+        clip.blend(1.0, 0.5, &mut half);
+        let tip = skinned(&half, 2);
+        assert!(tip.x < -0.1 && tip.x > -0.9, "half weight bends half way: {tip}");
     }
 }

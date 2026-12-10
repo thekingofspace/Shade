@@ -16,15 +16,25 @@ use crate::instance::gui::{GuiObjectState, IMAGE_LABEL};
 use crate::instance::parts::{BasePartState, MESH_PART};
 use crate::instance::{Instance, Variant, WeakInstance};
 
-static DIRTY: LazyLock<Mutex<Vec<WeakInstance>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+#[derive(Default)]
+struct Dirty {
+    order: Vec<WeakInstance>,
+    queued: HashSet<usize>,
+}
+
+static DIRTY: LazyLock<Mutex<Dirty>> = LazyLock::new(|| Mutex::new(Dirty::default()));
 
 pub fn flush_meshes() {
-    let pending = std::mem::take(&mut *DIRTY.lock());
-    let mut seen = HashSet::new();
+    let pending = {
+        let mut dirty = DIRTY.lock();
+        if dirty.order.is_empty() {
+            return;
+        }
+        dirty.queued.clear();
+        std::mem::take(&mut dirty.order)
+    };
     for weak in pending {
-        if let Some(instance) = weak.upgrade().filter(|instance| !instance.is_destroyed())
-            && seen.insert(instance.ptr_id())
-        {
+        if let Some(instance) = weak.upgrade().filter(|instance| !instance.is_destroyed()) {
             crate::editable::mesh::commit(&instance);
         }
     }
@@ -32,17 +42,19 @@ pub fn flush_meshes() {
 
 fn take_pending(instance: &Instance) -> bool {
     let mut dirty = DIRTY.lock();
-    let before = dirty.len();
-    dirty.retain(|weak| weak.upgrade().is_none_or(|other| other.ptr_id() != instance.ptr_id()));
-    dirty.len() != before
+    if !dirty.queued.remove(&instance.ptr_id()) {
+        return false;
+    }
+    let target = instance.downgrade();
+    dirty.order.retain(|weak| *weak != target);
+    true
 }
 
 fn touch(instance: &Instance) {
     let mut dirty = DIRTY.lock();
-    if dirty.len() > 4096 {
-        dirty.retain(|weak| weak.upgrade().is_some());
+    if dirty.queued.insert(instance.ptr_id()) {
+        dirty.order.push(WeakInstance::from(Some(instance)));
     }
-    dirty.push(WeakInstance::from(Some(instance)));
 }
 
 fn edit<R>(this: &Instance, action: impl FnOnce(&mut Geometry) -> R) -> R {
@@ -588,3 +600,26 @@ function WritePixelsBuffer(self, position: Vector2, size: Vector2, pixels: buffe
 function Resize(self, size: Vector2): ()
 function ToImage(self): ImageLabel
 "#);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_edits_queue_a_mesh_once() {
+        let mesh = Instance::new("EditableMesh").unwrap();
+        let other = Instance::new("EditableMesh").unwrap();
+        for _ in 0..10_000 {
+            touch(&mesh);
+            touch(&other);
+        }
+        let queued = |instance: &Instance| DIRTY.lock().order.iter().filter(|weak| **weak == instance.downgrade()).count();
+        assert!(queued(&mesh) <= 1 && queued(&other) <= 1, "each mesh is queued at most once");
+        take_pending(&mesh);
+        assert!(!take_pending(&mesh));
+        assert_eq!(queued(&mesh), 0);
+        touch(&mesh);
+        touch(&mesh);
+        assert!(queued(&mesh) <= 1);
+    }
+}

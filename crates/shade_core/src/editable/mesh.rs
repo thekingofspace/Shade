@@ -404,7 +404,9 @@ pub fn commit(instance: &Instance) {
     }
     instance.update_state(|state: &mut BasePartState| {
         let follows = state.mesh_size == crate::datatypes::Vector3::ZERO || state.size == state.mesh_size || state.size == BasePartState::default().size;
-        state.set_mesh_id(id);
+        if state.mesh_id != id || state.mesh_hold.is_none() {
+            state.set_mesh_id(id);
+        }
         if follows {
             state.size = native;
         }

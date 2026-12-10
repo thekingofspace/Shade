@@ -13,7 +13,7 @@ A [MeshPart](world.md#meshpart) whose triangles you edit from Luau. Inherits fro
 - Vertex colors multiply the part's `Color`.
 - Normals are smoothed from the faces around each vertex unless you set them.
 - Collision: anchored meshes collide with their exact triangles, unanchored ones with their convex hull.
-- Edits are gathered and applied once per frame, so adding thousands of vertices in a loop is fast. Rebuilding the collider costs more; turn `CanCollide` off for meshes you change every frame.
+- Edits are gathered and applied once per frame, so adding thousands of vertices in a loop is fast. Rebuilding the collider costs more; turn `CanCollide` and `CanTouch` off for meshes you change every frame, so they get no collider at all (`CanCollide` alone still leaves a touch sensor that is rebuilt).
 
 Vertices and faces are identified by numbers. Ids stay the same after you remove other vertices or faces.
 
