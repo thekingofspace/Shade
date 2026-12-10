@@ -364,7 +364,7 @@ fn top_level_parts(state: &crate::state::StudioState) -> Vec<BasePart> {
     let selected = state.selected_instances();
     let mut parts: Vec<BasePart> = selected.iter().filter_map(BasePart::cast).collect();
     for model in selected.iter().filter_map(Model::cast) {
-        parts.extend(model.top_level_parts());
+        parts.extend(model.parts());
     }
     let members: HashSet<Instance> = parts.iter().map(|part| part.instance().clone()).collect();
     parts.into_iter().filter(|part| !part.ancestors().any(|ancestor| members.contains(&ancestor))).collect()
@@ -685,12 +685,12 @@ fn begin_drag(state: &crate::state::StudioState, handle: Handle, gizmo: &Gizmo, 
         regions: region_originals(&model),
         model,
     });
-    let selected: Vec<Instance> = originals.iter().map(|original| original.part.instance().clone()).collect();
+    let selected: HashSet<Instance> = originals.iter().map(|original| original.part.instance().clone()).collect();
     let obstacles = if matches!(handle, Handle::Move { .. }) && state.modelling.snap_parts {
         workspace_parts(&state.displayed_game())
             .into_iter()
             .filter(|part| part.class_name() != "Union")
-            .filter(|part| !selected.iter().any(|chosen| chosen == part.instance() || part.is_descendant_of(chosen)))
+            .filter(|part| !selected.contains(part.instance()) && !part.ancestors().any(|ancestor| selected.contains(&ancestor)))
             .map(|part| part.read(|state| corners(&state.cframe, state.size)))
             .collect()
     } else {
@@ -852,9 +852,10 @@ fn begin_free_drag(state: &crate::state::StudioState, grab: Vec3) -> Option<Drag
         model,
     });
     let excluded = state.selected_instances();
+    let chosen: HashSet<Instance> = excluded.iter().cloned().collect();
     let surfaces = workspace_parts(&state.displayed_game())
         .into_iter()
-        .filter(|part| !excluded.iter().any(|chosen| chosen == part.instance() || part.is_descendant_of(chosen)))
+        .filter(|part| !chosen.contains(part.instance()) && !part.ancestors().any(|ancestor| chosen.contains(&ancestor)))
         .collect();
     Some(Drag {
         handle: Handle::Free,
