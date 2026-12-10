@@ -317,6 +317,37 @@ fn hierarchy_services_and_properties() {
 }
 
 #[test]
+fn cached_members_stay_specific_to_each_class() {
+    let harness = Harness::new();
+    harness.run(
+        r#"
+        local part = Instance.new("Part")
+        local frame = Instance.new("Frame")
+        local folder = Instance.new("Folder")
+        for _ = 1, 3 do
+            part.Size = Vector3.new(2, 3, 4)
+            frame.Size = UDim2.new(0, 5, 0, 6)
+        end
+        print(typeof(part.Size), typeof(frame.Size), part.Size.Y, frame.Size.Y.Offset)
+        print((pcall(function() return folder.Size end)), (pcall(function() folder.Size = 1 end)))
+        local child = Instance.new("Folder")
+        child.Name = "Size"
+        child.Parent = folder
+        print(folder.Size == child, folder:FindFirstChild("Size") == child, folder:FindFirstChildOfClass("Folder") == child)
+        print(part.FindFirstChild == folder.FindFirstChild, typeof(part.Changed))
+        local fired = 0
+        part.Changed:BindAction("count", function() fired += 1 end)
+        part.Transparency = 0.5
+        part:SetAttribute("Health", 3)
+        part:SetAttribute("Health", 3)
+        task.wait()
+        print(fired, part:GetAttribute("Health"))
+        "#,
+    );
+    harness.expect_printed(&["Vector3 UDim2 3 6", "false false", "true true true", "true GameBindableInput", "1 3"]);
+}
+
+#[test]
 fn rust_side_updates_are_visible_to_luau() {
     let harness = Harness::new();
     let camera = harness.game.current_camera().unwrap();
