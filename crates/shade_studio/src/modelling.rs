@@ -418,8 +418,8 @@ fn gizmo(state: &crate::state::StudioState, view: &View) -> Option<Gizmo> {
         return None;
     }
     if let Some(model) = selected_model(state) {
-        let pivot = model.pivot();
-        let (center, size) = model.bounding_box()?;
+        let pivot = state.geometry.pivot(&model);
+        let (center, size) = state.geometry.bounding_box(&model)?;
         let axes = match state.modelling.space {
             Space::World => [Vec3::X, Vec3::Y, Vec3::Z],
             Space::Local => [pivot.rotation.col(0), pivot.rotation.col(1), pivot.rotation.col(2)],
@@ -799,7 +799,7 @@ fn visible_bones(state: &crate::state::StudioState) -> Vec<Bone> {
             push(top);
         }
     }
-    roots.iter().flat_map(|root| root.descendants()).filter_map(|instance| Bone::cast(&instance)).collect()
+    roots.iter().flat_map(|root| root.cached_descendants().iter().filter_map(Bone::cast).collect::<Vec<_>>()).collect()
 }
 
 fn pick_bone(bones: &[(Bone, egui::Pos2)], pointer: egui::Pos2) -> Option<Bone> {

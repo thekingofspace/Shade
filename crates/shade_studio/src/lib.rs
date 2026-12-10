@@ -6,6 +6,7 @@ mod compile;
 mod expose_panel;
 mod extension_reload;
 mod file_sync;
+mod geometry;
 mod graph_comments;
 mod graph_text;
 mod gui_editor;
@@ -475,7 +476,7 @@ fn draw_selection(mut gizmos: Gizmos, mut overlay: Gizmos<OverlayGizmos>, state:
             continue;
         }
         if let Some(model) = instance.cast::<shade_core::instance::Model>() {
-            if let Some((cframe, size)) = model.oriented_bounding_box() {
+            if let Some((cframe, size)) = state.geometry.oriented_bounding_box(&model) {
                 let mut transform = cframe.to_transform();
                 transform.scale = size.to_vec3() + Vec3::splat(MODEL_OUTLINE_MARGIN);
                 let primary = state.selection.as_ref() == Some(&instance);

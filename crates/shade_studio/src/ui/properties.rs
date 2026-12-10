@@ -1,6 +1,6 @@
 use bevy_egui::egui;
 use shade_core::datatypes::{CFrame, Vector3};
-use shade_core::instance::{AssetFilter, ClassExt, Instance, PropertyDescriptor, PropertyKind, Variant};
+use shade_core::instance::{AssetFilter, ClassExt, Instance, Model, PropertyDescriptor, PropertyKind, Variant};
 use shade_core::shading::parameters::{self, ParameterKind, ShaderParameter};
 
 use super::Action;
@@ -74,7 +74,13 @@ pub fn properties_panel(ui: &mut egui::Ui, state: &StudioState, actions: &mut Ve
 }
 
 fn editor(ui: &mut egui::Ui, state: &StudioState, instance: &Instance, property: &'static PropertyDescriptor, actions: &mut Vec<Action>) {
-    let value = (property.get)(instance);
+    let value = if property.name == "WorldPivot"
+        && let Some(model) = instance.cast::<Model>()
+    {
+        Variant::CFrame(state.geometry.pivot(&model))
+    } else {
+        (property.get)(instance)
+    };
     if !instance.is_property_writable(property) {
         ui.add(egui::Label::new(egui::RichText::new(value.display()).weak()).truncate());
         return;
