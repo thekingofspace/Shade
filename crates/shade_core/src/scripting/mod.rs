@@ -128,6 +128,7 @@ pub struct RuntimeShared {
     script_paths: Mutex<HashMap<String, Arc<str>>>,
     pub(crate) behaviours: bool,
     pub(crate) behaviour_scan: std::sync::atomic::AtomicBool,
+    behaviour_settled: Mutex<Option<(u64, u64)>>,
     gc_completed: std::sync::atomic::AtomicU64,
     gc_round: std::sync::atomic::AtomicU64,
     gc_cycles: std::sync::atomic::AtomicU32,
@@ -147,6 +148,7 @@ pub struct RuntimeShared {
     pub(crate) threads: Option<Arc<threads::ThreadHost>>,
     pub(crate) worker: Option<Arc<threads::WorkerLink>>,
     dead_scripts: Arc<Mutex<Vec<usize>>>,
+    pub(crate) members: Mutex<instance_api::MemberCache>,
 }
 
 #[derive(Default)]
@@ -706,6 +708,7 @@ impl ScriptRuntime {
             script_paths: Mutex::new(HashMap::new()),
             behaviours: config.behaviours,
             behaviour_scan: std::sync::atomic::AtomicBool::new(true),
+            behaviour_settled: Mutex::new(None),
             gc_completed: std::sync::atomic::AtomicU64::new(0),
             gc_round: std::sync::atomic::AtomicU64::new(0),
             gc_cycles: std::sync::atomic::AtomicU32::new(0),
@@ -725,6 +728,7 @@ impl ScriptRuntime {
             threads,
             worker,
             dead_scripts: Arc::new(Mutex::new(Vec::new())),
+            members: Mutex::new(instance_api::MemberCache::default()),
         });
         lua.set_app_data(shared.clone());
 
@@ -928,11 +932,16 @@ impl ScriptRuntime {
         if self.shared.behaviour_scan.swap(false, std::sync::atomic::Ordering::AcqRel) {
             candidates.push(game.clone());
         }
+        let state = (game.subtree_revision(), crate::custom::generation());
+        let settled = candidates.is_empty() && *self.shared.behaviour_settled.lock() == Some(state);
         let stale: Vec<Attached> = {
             let mut attached = self.shared.attached.lock();
             let keys: Vec<usize> = attached
                 .iter()
                 .filter(|(_, entry)| {
+                    if settled {
+                        return entry.copy.is_destroyed() || entry.behaviour.upgrade().is_none_or(|behaviour| behaviour.is_destroyed());
+                    }
                     let wanted = entry.container.upgrade().and_then(|container| behaviour::wants(&container, game));
                     wanted.is_none() || wanted.map(|script| script.downgrade()) != Some(entry.behaviour.clone()) || entry.copy.is_destroyed()
                 })
@@ -940,6 +949,7 @@ impl ScriptRuntime {
                 .collect();
             keys.into_iter().filter_map(|key| attached.remove(&key)).collect()
         };
+        *self.shared.behaviour_settled.lock() = Some(state);
         for entry in stale {
             let destroyed = entry.copy.is_destroyed()
                 || entry.container.upgrade().is_none_or(|container| container.is_destroyed())

@@ -155,23 +155,33 @@ pub struct InstanceSignals {
     attributes: Mutex<HashMap<String, GameBindableInput>>,
     properties: Mutex<HashMap<String, GameBindableInput>>,
     custom: Mutex<HashMap<String, GameBindableInput>>,
+    property_signals: std::sync::atomic::AtomicBool,
+    attribute_signals: std::sync::atomic::AtomicBool,
+    changed_bound: std::sync::atomic::AtomicBool,
 }
 
 impl InstanceSignals {
     pub const NAMES: [&'static str; 5] = ["Destroying", "ChildAdded", "ChildRemoved", "Changed", "AttributeChanged"];
 
-    fn new() -> Self {
+    fn new(owner: std::sync::Weak<InstanceInner>) -> Self {
         Self {
             destroying: GameBindableInput::new("Destroying"),
             child_added: GameBindableInput::new("ChildAdded"),
             child_removed: GameBindableInput::new("ChildRemoved"),
-            changed: GameBindableInput::new("Changed"),
+            changed: GameBindableInput::watched("Changed", owner),
             child_renamed: GameBindableInput::new("ChildRenamed"),
             attribute_changed: GameBindableInput::new("AttributeChanged"),
             attributes: Mutex::new(HashMap::new()),
             properties: Mutex::new(HashMap::new()),
             custom: Mutex::new(HashMap::new()),
+            property_signals: std::sync::atomic::AtomicBool::new(false),
+            attribute_signals: std::sync::atomic::AtomicBool::new(false),
+            changed_bound: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    fn has_changed_bindings(&self) -> bool {
+        self.changed_bound.load(std::sync::atomic::Ordering::Acquire) && self.changed.has_bindings()
     }
 
     pub fn by_name(&self, name: &str) -> Option<&GameBindableInput> {
@@ -186,15 +196,20 @@ impl InstanceSignals {
     }
 
     pub fn property(&self, name: &str) -> GameBindableInput {
-        self.properties.lock().entry(name.to_string()).or_insert_with(|| GameBindableInput::new("PropertyChangedSignal")).clone()
+        let mut properties = self.properties.lock();
+        self.property_signals.store(true, std::sync::atomic::Ordering::Release);
+        properties.entry(name.to_string()).or_insert_with(|| GameBindableInput::new("PropertyChangedSignal")).clone()
     }
 
     fn property_signal(&self, name: &str) -> Option<GameBindableInput> {
+        if !self.property_signals.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
         self.properties.lock().get(name).filter(|signal| signal.has_bindings()).cloned()
     }
 
     fn wants_changes(&self) -> bool {
-        self.changed.has_bindings() || self.properties.lock().values().any(GameBindableInput::has_bindings)
+        self.has_changed_bindings() || (self.property_signals.load(std::sync::atomic::Ordering::Acquire) && self.properties.lock().values().any(GameBindableInput::has_bindings))
     }
 
     pub fn named(&self, name: &str) -> GameBindableInput {
@@ -218,7 +233,16 @@ impl InstanceSignals {
     }
 
     pub fn attribute(&self, name: &str) -> GameBindableInput {
-        self.attributes.lock().entry(name.to_string()).or_insert_with(|| GameBindableInput::new("AttributeChangedSignal")).clone()
+        let mut attributes = self.attributes.lock();
+        self.attribute_signals.store(true, std::sync::atomic::Ordering::Release);
+        attributes.entry(name.to_string()).or_insert_with(|| GameBindableInput::new("AttributeChangedSignal")).clone()
+    }
+
+    fn attribute_signal(&self, name: &str) -> Option<GameBindableInput> {
+        if !self.attribute_signals.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        self.attributes.lock().get(name).cloned()
     }
 
     fn disconnect_all(&self) {
@@ -356,6 +380,12 @@ impl Drop for DataWrite<'_> {
         if watch != 0 {
             changes::notify(self.instance, watch);
         }
+    }
+}
+
+impl crate::signal::BindWatcher for InstanceInner {
+    fn bound(&self) {
+        self.signals.changed_bound.store(true, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -520,7 +550,7 @@ impl Instance {
     ) -> Instance {
         LIVE_INSTANCES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         class.meta.count_live(true);
-        let instance = Instance(Arc::new(InstanceInner {
+        let instance = Instance(Arc::new_cyclic(|owner| InstanceInner {
             class: std::sync::atomic::AtomicPtr::new(std::ptr::from_ref(class).cast_mut()),
             uuid,
             seed,
@@ -538,7 +568,7 @@ impl Instance {
                 behaviour_expose: String::new(),
                 deny_external_editing: true,
             }),
-            signals: InstanceSignals::new(),
+            signals: InstanceSignals::new(owner.clone()),
             revision: std::sync::atomic::AtomicU64::new(0),
             subtree: std::sync::atomic::AtomicU64::new(0),
             watch: std::sync::atomic::AtomicU8::new(0),
@@ -625,12 +655,23 @@ impl Instance {
             let mut data = self.data_mut();
             match value {
                 Variant::Nil => data.attributes.remove(name).is_some(),
-                value => data.attributes.insert(name.to_string(), value.clone()).as_ref() != Some(&value),
+                value => match data.attributes.get_mut(name) {
+                    Some(existing) => *existing != value && {
+                        *existing = value;
+                        true
+                    },
+                    None => {
+                        data.attributes.insert(name.to_string(), value);
+                        true
+                    }
+                },
             }
         };
         if changed {
-            self.0.signals.attribute_changed.fire(vec![Variant::String(name.to_string())]);
-            let named = self.0.signals.attributes.lock().get(name).cloned();
+            if self.0.signals.attribute_changed.has_bindings() {
+                self.0.signals.attribute_changed.fire(vec![Variant::String(name.to_string())]);
+            }
+            let named = self.0.signals.attribute_signal(name);
             if let Some(signal) = named {
                 signal.fire(Vec::new());
             }
@@ -937,21 +978,51 @@ impl Instance {
         names.join(".")
     }
 
+    fn name_is(&self, name: &str) -> bool {
+        self.0.data.read().name == name
+    }
+
+    fn find_descendant(&self, matches: impl Fn(&Instance) -> bool) -> Option<Instance> {
+        let mut stack: Vec<Instance> = self.children().into_iter().rev().collect();
+        while let Some(next) = stack.pop() {
+            if matches(&next) {
+                return Some(next);
+            }
+            stack.extend(next.children().into_iter().rev());
+        }
+        None
+    }
+
+    fn find_named_child(&self, name: &str) -> Option<Option<Instance>> {
+        let data = self.0.data.read();
+        for child in &data.children {
+            let named = child.0.data.try_read()?.name == name;
+            if named {
+                return Some(Some(child.clone()));
+            }
+        }
+        Some(None)
+    }
+
     pub fn find_first_child(&self, name: &str, recursive: bool) -> Option<Instance> {
         if recursive {
-            self.descendants().into_iter().find(|child| child.name() == name)
-        } else {
-            self.children().into_iter().find(|child| child.name() == name)
+            return self.find_descendant(|child| child.name_is(name));
+        }
+        match self.find_named_child(name) {
+            Some(found) => found,
+            None => self.children().into_iter().find(|child| child.name_is(name)),
         }
     }
 
     pub fn find_first_child_of_class(&self, class_name: &str) -> Option<Instance> {
-        self.children().into_iter().find(|child| child.class_name() == class_name)
+        self.0.data.read().children.iter().find(|child| child.class_name() == class_name).cloned()
     }
 
     pub fn find_first_child_which_is_a(&self, class_name: &str, recursive: bool) -> Option<Instance> {
-        let candidates = if recursive { self.descendants() } else { self.children() };
-        candidates.into_iter().find(|child| child.is_a(class_name))
+        if recursive {
+            return self.find_descendant(|child| child.is_a(class_name));
+        }
+        self.0.data.read().children.iter().find(|child| child.is_a(class_name)).cloned()
     }
 
     pub fn find_first_ancestor(&self, name: &str) -> Option<Instance> {
@@ -1372,7 +1443,7 @@ impl Instance {
     }
 
     fn fire_changed(&self, property: &str) {
-        if self.signals().changed.has_bindings() {
+        if self.signals().has_changed_bindings() {
             self.signals().changed.fire(vec![Variant::String(property.to_string())]);
         }
         if let Some(signal) = self.signals().property_signal(property) {

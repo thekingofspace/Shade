@@ -49,38 +49,40 @@ pub fn lua_to_variant(value: &Value) -> Variant {
 }
 
 pub(crate) fn userdata_variant(userdata: &AnyUserData) -> Option<Variant> {
-    if let Ok(value) = userdata.borrow::<Vector3>() {
-        return Some(Variant::Vector3(*value));
+    use std::any::TypeId;
+    let kind = userdata.type_id()?;
+    if kind == TypeId::of::<Vector3>() {
+        return userdata.borrow::<Vector3>().ok().map(|value| Variant::Vector3(*value));
     }
-    if let Ok(value) = userdata.borrow::<CFrame>() {
-        return Some(Variant::CFrame(*value));
+    if kind == TypeId::of::<CFrame>() {
+        return userdata.borrow::<CFrame>().ok().map(|value| Variant::CFrame(*value));
     }
-    if let Ok(value) = userdata.borrow::<Color3>() {
-        return Some(Variant::Color3(*value));
+    if kind == TypeId::of::<Color3>() {
+        return userdata.borrow::<Color3>().ok().map(|value| Variant::Color3(*value));
     }
-    if let Ok(value) = userdata.borrow::<crate::datatypes::Vector2>() {
-        return Some(Variant::Vector2(*value));
+    if kind == TypeId::of::<crate::datatypes::Vector2>() {
+        return userdata.borrow::<crate::datatypes::Vector2>().ok().map(|value| Variant::Vector2(*value));
     }
-    if let Ok(value) = userdata.borrow::<crate::datatypes::UDim>() {
-        return Some(Variant::UDim(*value));
+    if kind == TypeId::of::<crate::datatypes::UDim>() {
+        return userdata.borrow::<crate::datatypes::UDim>().ok().map(|value| Variant::UDim(*value));
     }
-    if let Ok(value) = userdata.borrow::<crate::datatypes::UDim2>() {
-        return Some(Variant::UDim2(*value));
+    if kind == TypeId::of::<crate::datatypes::UDim2>() {
+        return userdata.borrow::<crate::datatypes::UDim2>().ok().map(|value| Variant::UDim2(*value));
     }
-    if let Ok(value) = userdata.borrow::<crate::datatypes::Rect>() {
-        return Some(Variant::Rect(*value));
+    if kind == TypeId::of::<crate::datatypes::Rect>() {
+        return userdata.borrow::<crate::datatypes::Rect>().ok().map(|value| Variant::Rect(*value));
     }
-    if let Ok(value) = userdata.borrow::<crate::datatypes::ColorSequence>() {
-        return Some(Variant::ColorSequence(value.clone()));
+    if kind == TypeId::of::<crate::datatypes::ColorSequence>() {
+        return userdata.borrow::<crate::datatypes::ColorSequence>().ok().map(|value| Variant::ColorSequence(value.clone()));
     }
-    if let Ok(value) = userdata.borrow::<crate::datatypes::NumberSequence>() {
-        return Some(Variant::NumberSequence(value.clone()));
+    if kind == TypeId::of::<crate::datatypes::NumberSequence>() {
+        return userdata.borrow::<crate::datatypes::NumberSequence>().ok().map(|value| Variant::NumberSequence(value.clone()));
     }
-    if let Ok(value) = userdata.borrow::<super::enum_api::LuaEnumItem>().map(|item| item.0) {
-        return Some(Variant::Enum(value));
+    if kind == TypeId::of::<super::enum_api::LuaEnumItem>() {
+        return userdata.borrow::<super::enum_api::LuaEnumItem>().ok().map(|item| Variant::Enum(item.0));
     }
-    if let Ok(value) = userdata.borrow::<LuaInstance>() {
-        return Some(Variant::Instance(Some(value.0.clone())));
+    if kind == TypeId::of::<LuaInstance>() {
+        return userdata.borrow::<LuaInstance>().ok().map(|value| Variant::Instance(Some(value.0.clone())));
     }
     None
 }
