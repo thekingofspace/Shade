@@ -147,10 +147,15 @@ impl UserData for CFrame {
             Ok(this.fuzzy_eq(&other, epsilon.unwrap_or(DEFAULT_EPSILON)))
         });
         methods.add_meta_function(MetaMethod::Mul, |lua, (a, b): (Value, Value)| {
-            match (cframe(&a), cframe(&b), vector(&b)) {
-                (Some(a), Some(b), _) => Ok(Value::UserData(lua.create_userdata(a * b)?)),
-                (Some(a), None, Some(b)) => Ok(Value::UserData(lua.create_userdata(a * b)?)),
-                _ => Err(arithmetic_error("mul", &a, &b)),
+            let Some(left) = cframe(&a) else {
+                return Err(arithmetic_error("mul", &a, &b));
+            };
+            if let Some(right) = cframe(&b) {
+                return Ok(Value::UserData(lua.create_userdata(left * right)?));
+            }
+            match vector(&b) {
+                Some(right) => Ok(Value::UserData(lua.create_userdata(left * right)?)),
+                None => Err(arithmetic_error("mul", &a, &b)),
             }
         });
         methods.add_meta_function(MetaMethod::Add, |_, (a, b): (Value, Value)| match (cframe(&a), vector(&b)) {
