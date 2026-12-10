@@ -180,9 +180,17 @@ fn output_error(error: rodio::cpal::StreamError) {
 }
 
 fn open_output() -> Result<rodio::MixerDeviceSink, rodio::DeviceSinkError> {
-    rodio::DeviceSinkBuilder::from_default_device()
-        .and_then(|builder| builder.with_error_callback(output_error as fn(rodio::cpal::StreamError)).open_sink_or_fallback())
-        .or_else(|_| rodio::DeviceSinkBuilder::open_default_sink())
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    let open = |builder: rodio::DeviceSinkBuilder| builder.with_error_callback(output_error as fn(rodio::cpal::StreamError)).open_sink_or_fallback();
+    rodio::DeviceSinkBuilder::from_default_device().and_then(open).or_else(|original| {
+        let Ok(devices) = rodio::cpal::default_host().output_devices() else {
+            return Err(original);
+        };
+        devices
+            .filter(|device| device.description().map(|description| description.driver().is_some_and(|driver| driver != "null")).unwrap_or(false))
+            .find_map(|device| rodio::DeviceSinkBuilder::from_device(device).and_then(open).ok())
+            .ok_or(original)
+    })
 }
 
 pub fn start_engine() {
