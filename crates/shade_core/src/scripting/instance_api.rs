@@ -37,9 +37,16 @@ impl UserData for LuaInstance {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_meta_method(MetaMethod::Index, |lua, this, key: Value| index(lua, &this.0, key));
         methods.add_meta_method(MetaMethod::NewIndex, |lua, this, (key, value): (Value, Value)| {
+            if let Some(slot) = member_slot(&this.0, &key) {
+                let cached = runtime_handle(lua)?.members.lock().get(slot);
+                if let Some(Member::Property(property)) = cached {
+                    let variant = coerce_property(&this.0, property, &value, false)?;
+                    return this.0.apply_coerced(property, variant).map_err(to_lua_error);
+                }
+            }
             if let Value::String(name) = &key {
                 let name = name.to_str()?;
-                if this.0.is_a("BaseScript") && script_field(lua, &this.0, &name, &value)? {
+                if is_special_member(&name) && this.0.is_a("BaseScript") && script_field(lua, &this.0, &name, &value)? {
                     return Ok(());
                 }
                 if &*name == "Expose" && !this.0.is_a("BaseScript") && this.0.behaviour().is_some() {
@@ -59,11 +66,63 @@ impl UserData for LuaInstance {
     }
 }
 
-fn key_string(instance: &Instance, key: &Value) -> mlua::Result<String> {
+fn key_str(instance: &Instance, key: &Value) -> mlua::Result<mlua::BorrowedStr> {
     match key {
-        Value::String(key) => Ok(key.to_str()?.to_string()),
+        Value::String(key) => key.to_str(),
         other => Err(invalid_member(instance, &other.to_string().unwrap_or_else(|_| other.type_name().into()))),
     }
+}
+
+#[derive(Clone)]
+enum Member {
+    Method(Function),
+    Property(&'static crate::instance::PropertyDescriptor),
+}
+
+type MemberSlot = (usize, usize);
+
+#[derive(Default)]
+pub(crate) struct MemberCache {
+    entries: bevy::platform::collections::HashMap<MemberSlot, (mlua::LuaString, Member)>,
+}
+
+impl MemberCache {
+    fn get(&self, slot: MemberSlot) -> Option<Member> {
+        self.entries.get(&slot).map(|(_, member)| member.clone())
+    }
+
+    fn remember(&mut self, slot: MemberSlot, key: &Value, member: Member) {
+        if let Value::String(key) = key {
+            self.entries.insert(slot, (key.clone(), member));
+        }
+    }
+}
+
+const SPECIAL_MEMBERS: [&str; 6] = ["Expose", "ExposedUpdate", "Update", "Container", "ExposedChanged", "Closed"];
+
+fn is_special_member(key: &str) -> bool {
+    SPECIAL_MEMBERS.contains(&key)
+}
+
+fn member_slot(instance: &Instance, key: &Value) -> Option<MemberSlot> {
+    let class = instance.class();
+    if class.meta.custom.is_some() {
+        return None;
+    }
+    match key {
+        Value::String(name) => Some((class as *const ClassDescriptor as usize, name.to_pointer() as usize)),
+        _ => None,
+    }
+}
+
+fn read_property(lua: &Lua, instance: &Instance, property: &'static crate::instance::PropertyDescriptor) -> mlua::Result<Value> {
+    if let crate::instance::PropertyKind::Asset(_) = property.kind {
+        return match (property.get)(instance) {
+            Variant::String(path) if !path.is_empty() => lua.create_userdata(super::asset_api::LuaAssetRef(path)).map(Value::UserData),
+            _ => Ok(Value::Nil),
+        };
+    }
+    variant_to_lua(lua, (property.get)(instance))
 }
 
 fn script_field(lua: &Lua, script: &Instance, key: &str, value: &Value) -> mlua::Result<bool> {
@@ -100,10 +159,24 @@ fn running_behaviour(lua: &Lua, container: &Instance) -> mlua::Result<Option<Ins
     Ok(runtime_handle(lua)?.attached.lock().get(&container.ptr_id()).map(|entry| entry.copy.clone()))
 }
 
-fn index(lua: &Lua, instance: &Instance, key: Value) -> mlua::Result<Value> {
-    let key = key_string(instance, &key)?;
+fn index(lua: &Lua, instance: &Instance, key_value: Value) -> mlua::Result<Value> {
+    let slot = member_slot(instance, &key_value);
+    if let Some(slot) = slot {
+        let cached = runtime_handle(lua)?.members.lock().get(slot);
+        match cached {
+            Some(Member::Method(method)) => return Ok(Value::Function(method)),
+            Some(Member::Property(property)) => return read_property(lua, instance, property),
+            None => {}
+        }
+    }
+    let key = key_str(instance, &key_value)?;
+    let key: &str = &key;
     let runtime = runtime_handle(lua)?;
-    if let Some(method) = runtime.methods.resolve(instance.class_name(), &key) {
+    let cacheable = slot.filter(|_| !is_special_member(key));
+    if let Some(method) = runtime.methods.resolve(instance.class_name(), key) {
+        if let Some(slot) = cacheable {
+            runtime.members.lock().remember(slot, &key_value, Member::Method(method.clone()));
+        }
         return Ok(Value::Function(method.clone()));
     }
     if instance.class().meta.custom.is_some() {
@@ -114,7 +187,7 @@ fn index(lua: &Lua, instance: &Instance, key: Value) -> mlua::Result<Value> {
             return Ok(member);
         }
     }
-    if matches!(key.as_str(), "Expose" | "ExposedUpdate") && !instance.is_a("BaseScript") && instance.behaviour().is_some()
+    if matches!(key, "Expose" | "ExposedUpdate") && !instance.is_a("BaseScript") && instance.behaviour().is_some()
         && let Some(copy) = running_behaviour(lua, instance)?
     {
         if key == "ExposedUpdate" {
@@ -123,7 +196,7 @@ fn index(lua: &Lua, instance: &Instance, key: Value) -> mlua::Result<Value> {
         super::expose::check_read(lua, &copy)?;
         return runtime.script_value(&copy, "Expose");
     }
-    if matches!(key.as_str(), "Expose" | "Update" | "Container" | "ExposedChanged" | "ExposedUpdate" | "Closed") && instance.is_a("BaseScript") {
+    if matches!(key, "Expose" | "Update" | "Container" | "ExposedChanged" | "ExposedUpdate" | "Closed") && instance.is_a("BaseScript") {
         if key == "Update" {
             return lua.create_userdata(LuaSignal(runtime.update_signal(instance))).map(Value::UserData);
         }
@@ -137,14 +210,11 @@ fn index(lua: &Lua, instance: &Instance, key: Value) -> mlua::Result<Value> {
         super::expose::check_read(lua, instance)?;
         return runtime.script_value(instance, &key);
     }
-    if let Some(property) = instance.class().find_property(&key) {
-        if let crate::instance::PropertyKind::Asset(_) = property.kind {
-            return match (property.get)(instance) {
-                Variant::String(path) if !path.is_empty() => lua.create_userdata(super::asset_api::LuaAssetRef(path)).map(Value::UserData),
-                _ => Ok(Value::Nil),
-            };
+    if let Some(property) = instance.class().find_property(key) {
+        if let Some(slot) = cacheable {
+            runtime.members.lock().remember(slot, &key_value, Member::Property(property));
         }
-        return variant_to_lua(lua, (property.get)(instance));
+        return read_property(lua, instance, property);
     }
     if let Some(signal) = instance.signals().by_name(&key) {
         return lua.create_userdata(LuaSignal(signal.clone())).map(Value::UserData);
@@ -227,6 +297,10 @@ fn property_value(instance: &Instance, key: &str, value: &Value, inside: bool) -
     let Some(property) = instance.class().find_property(key) else {
         return Err(invalid_member(instance, key));
     };
+    Ok((property, coerce_property(instance, property, value, inside)?))
+}
+
+fn coerce_property(instance: &Instance, property: &'static crate::instance::PropertyDescriptor, value: &Value, inside: bool) -> mlua::Result<Variant> {
     if property.read_only && instance.class().meta.custom.is_some() && !inside {
         return Err(Error::runtime(format!("{} is a read-only property of {}", property.name, instance.class_name())));
     }
@@ -237,8 +311,7 @@ fn property_value(instance: &Instance, key: &str, value: &Value, inside: bool) -
         {
             return Err(Error::runtime(format!("{} needs a {} asset, but {path} is not one", property.name, filter.name())));
         }
-        let value = reference.map(Variant::String).unwrap_or(Variant::Nil).coerce(property.kind).map_err(|message| Error::runtime(format!("Unable to assign property {}. {message}", property.name)))?;
-        return Ok((property, value));
+        return reference.map(Variant::String).unwrap_or(Variant::Nil).coerce(property.kind).map_err(|message| Error::runtime(format!("Unable to assign property {}. {message}", property.name)));
     }
     let variant = lua_to_variant(value);
     if variant == Variant::Nil && !value.is_nil() {
@@ -251,8 +324,7 @@ fn property_value(instance: &Instance, key: &str, value: &Value, inside: bool) -
     if !instance.is_property_writable(property) && !(inside && property.read_only && property.set.is_some()) {
         return Err(Error::runtime(format!("{} of {} is read-only", property.name, instance.full_name())));
     }
-    let variant = variant.coerce(property.kind).map_err(|message| Error::runtime(format!("Unable to assign property {}. {message}", property.name)))?;
-    Ok((property, variant))
+    variant.coerce(property.kind).map_err(|message| Error::runtime(format!("Unable to assign property {}. {message}", property.name)))
 }
 
 fn custom_write(lua: &Lua, instance: &Instance, key: &str, value: Value) -> mlua::Result<(&'static crate::instance::PropertyDescriptor, Variant)> {
@@ -282,12 +354,19 @@ fn custom_write(lua: &Lua, instance: &Instance, key: &str, value: Value) -> mlua
     property_value(instance, key, &value, inside)
 }
 
-fn new_index(lua: &Lua, instance: &Instance, key: Value, value: Value) -> mlua::Result<()> {
-    let key = key_string(instance, &key)?;
+fn new_index(lua: &Lua, instance: &Instance, key_value: Value, value: Value) -> mlua::Result<()> {
+    let key = key_str(instance, &key_value)?;
     let (property, variant) = if instance.class().meta.custom.is_some() {
         custom_write(lua, instance, &key, value)?
     } else {
-        property_value(instance, &key, &value, false)?
+        let found = property_value(instance, &key, &value, false)?;
+        if let Some(slot) = member_slot(instance, &key_value).filter(|_| !is_special_member(&key)) {
+            let runtime = runtime_handle(lua)?;
+            if runtime.methods.resolve(instance.class_name(), &key).is_none() {
+                runtime.members.lock().remember(slot, &key_value, Member::Property(found.0));
+            }
+        }
+        found
     };
     instance.apply_coerced(property, variant).map_err(to_lua_error)
 }
@@ -307,7 +386,7 @@ fn bulk_update(lua: &Lua, updates: Table) -> mlua::Result<usize> {
         let mut parent = None;
         for pair in super::unproxy(&properties).pairs::<Value, Value>() {
             let (name, value) = pair?;
-            let name = key_string(&instance, &name)?;
+            let name = key_str(&instance, &name)?;
             let change = if instance.class().meta.custom.is_some() { custom_write(lua, &instance, &name, value) } else { property_value(&instance, &name, &value, false) }
                 .map_err(|error| Error::runtime(format!("BulkUpdate: {}", super::scheduler::error_message(&error))))?;
             if change.0.name == "Parent" {

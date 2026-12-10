@@ -147,6 +147,7 @@ pub struct RuntimeShared {
     pub(crate) threads: Option<Arc<threads::ThreadHost>>,
     pub(crate) worker: Option<Arc<threads::WorkerLink>>,
     dead_scripts: Arc<Mutex<Vec<usize>>>,
+    pub(crate) members: Mutex<instance_api::MemberCache>,
 }
 
 #[derive(Default)]
@@ -725,6 +726,7 @@ impl ScriptRuntime {
             threads,
             worker,
             dead_scripts: Arc::new(Mutex::new(Vec::new())),
+            members: Mutex::new(instance_api::MemberCache::default()),
         });
         lua.set_app_data(shared.clone());
 
