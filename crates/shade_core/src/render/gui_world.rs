@@ -37,6 +37,9 @@ const RELAYOUT_GROW: f32 = 1.25;
 #[derive(Resource, Default)]
 pub struct WorldGuiJobs(pub Vec<WorldJob>);
 
+#[derive(Resource, Default)]
+pub struct WorldGuiChanges(pub HashSet<Entity>);
+
 struct Surface {
     camera: Entity,
     image: Handle<Image>,
@@ -47,6 +50,9 @@ struct Surface {
     quad: Entity,
     material: Handle<StandardMaterial>,
     look: Option<QuadLook>,
+    fresh: bool,
+    changed_at: Option<u64>,
+    active: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -346,7 +352,7 @@ pub fn prepare_world_gui(
             let camera = texture_camera(&mut commands, &image, scale);
             let material = materials.add(StandardMaterial { base_color_texture: Some(image.clone()), alpha_mode: AlphaMode::Premultiplied, fog_enabled: false, ..default() });
             let quad = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), Transform::default(), NotShadowCaster)).id();
-            Surface { camera, shown: image.clone(), image, shown_uv: Vec2::ONE, texture, scale, quad, material, look: None }
+            Surface { camera, shown: image.clone(), image, shown_uv: Vec2::ONE, texture, scale, quad, material, look: None, fresh: true, changed_at: None, active: true }
         });
         let used = layout_size * scale / texture.as_vec2();
         let resized = entry.texture != texture || (entry.scale - scale).abs() > 1e-4;
@@ -361,6 +367,7 @@ pub fn prepare_world_gui(
             entry.image = image;
             entry.texture = texture;
             entry.scale = scale;
+            entry.fresh = true;
         } else if entry.shown != entry.image {
             if let Some(mut material) = materials.get_mut(&entry.material) {
                 material.base_color_texture = Some(entry.image.clone());
@@ -397,6 +404,26 @@ pub fn prepare_world_gui(
     for key in stale {
         if let Some(surface) = renderer.surfaces.remove(&key) {
             despawn(&mut commands, &mut images, &mut materials, surface);
+        }
+    }
+}
+
+pub fn settle_world_gui(mut renderer: ResMut<WorldGuiRenderer>, mut changes: ResMut<WorldGuiChanges>, mut cameras: Query<&mut Camera>) {
+    let rendered = super::view_gate::rendered_frames();
+    let changes = std::mem::take(&mut changes.0);
+    for surface in renderer.surfaces.values_mut() {
+        if std::mem::take(&mut surface.fresh) || changes.contains(&surface.camera) {
+            surface.changed_at = Some(rendered);
+        }
+        let pending = surface.changed_at.is_some_and(|at| !super::view_gate::ready(at));
+        if !pending {
+            surface.changed_at = None;
+        }
+        if surface.active != pending
+            && let Ok(mut camera) = cameras.get_mut(surface.camera)
+        {
+            camera.is_active = pending;
+            surface.active = pending;
         }
     }
 }

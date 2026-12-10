@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use bevy::math::{Affine2, Rot2};
 use bevy::prelude::*;
@@ -16,6 +17,7 @@ use crate::enums::{
     ShadeEnum, ApplyStrokeMode, BorderMode, BorderStrokePosition, FontStyle, FontWeight, ResamplerMode, ScaleType, StrokeSizingMode, TextTruncate,
     TextXAlignment, TextYAlignment, VerticalScrollBarPosition, ZIndexBehavior,
 };
+use crate::gui::input::HitEntry;
 use crate::gui::layout::{self, ElementKind, LayoutNode, LayoutTree};
 use crate::gui::text::{TextRun, runs_for};
 use crate::instance::Instance;
@@ -49,6 +51,7 @@ pub struct GuiFonts {
     custom: HashMap<PathBuf, FontSlot>,
     used: HashMap<PathBuf, u64>,
     frame: u64,
+    revision: u64,
     sender: Sender<(PathBuf, Result<Vec<u8>, String>)>,
     receiver: Receiver<(PathBuf, Result<Vec<u8>, String>)>,
 }
@@ -64,7 +67,7 @@ impl FromWorld for GuiFonts {
         let italic = load(include_bytes!("../../assets/fonts/NotoSans-Italic.ttf"));
         let bold_italic = load(include_bytes!("../../assets/fonts/NotoSans-BoldItalic.ttf"));
         let (sender, receiver) = unbounded();
-        Self { regular, bold, italic, bold_italic, custom: HashMap::new(), used: HashMap::new(), frame: 0, sender, receiver }
+        Self { regular, bold, italic, bold_italic, custom: HashMap::new(), used: HashMap::new(), frame: 0, revision: 0, sender, receiver }
     }
 }
 
@@ -77,7 +80,11 @@ impl GuiFonts {
         let frame = self.frame;
         let used = &mut self.used;
         used.retain(|_, last| frame.saturating_sub(*last) < FONT_EVICT_FRAMES);
+        let before = self.custom.len();
         self.custom.retain(|path, slot| matches!(slot, FontSlot::Loading) || used.contains_key(path));
+        if self.custom.len() != before {
+            self.revision += 1;
+        }
         crate::memory::shrink_map(&mut self.custom);
     }
 
@@ -95,6 +102,7 @@ impl GuiFonts {
                 }
             };
             self.custom.insert(path, slot);
+            self.revision += 1;
         }
     }
 
@@ -236,7 +244,7 @@ struct TextKey {
     bounds: (i32, i32),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 struct TextFitting {
     key: Option<TextKey>,
     area: Vec2,
@@ -263,8 +271,33 @@ struct Overlay {
     look: Option<OverlayLook>,
 }
 
+#[derive(Clone, PartialEq)]
+struct NodeKey {
+    revision: u64,
+    modifiers: u64,
+    kind: ElementKind,
+    local: Vec2,
+    size: Vec2,
+    scale: f32,
+    clips: bool,
+    scroll: Option<layout::ScrollInfo>,
+    tint: Tint,
+    zs: (Option<i32>, Option<i32>),
+    parent: Entity,
+    hidden: bool,
+    measured: Option<Vec2>,
+    textures: u64,
+    fonts: u64,
+    generation: u64,
+}
+
 struct Element {
     overlays: HashMap<usize, Overlay>,
+    seen: u64,
+    key: Option<NodeKey>,
+    texture: Option<TextureKey>,
+    font: Option<String>,
+    pending: bool,
     entity: Entity,
     parent: Option<Entity>,
     look: Option<ElementLook>,
@@ -279,10 +312,90 @@ struct Root {
     look: Option<(Node, i32, Entity, UiTransform)>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct Stamp {
+    size: Vec2,
+    subtree: u64,
+    revisions: u64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct SyncKey {
+    display: i32,
+    target: Entity,
+    textures: u64,
+    fonts: u64,
+}
+
+#[derive(Default)]
+struct TreeCache {
+    instances: Vec<Instance>,
+    snapshots: layout::Snapshots,
+    subtree: Option<u64>,
+    stamp: Option<Stamp>,
+    placement: Affine2,
+    tree: Option<LayoutTree>,
+    hits: Arc<Vec<HitEntry>>,
+    synced: Option<SyncKey>,
+    elements: Vec<usize>,
+    texts: Vec<Entity>,
+    textures: Vec<TextureKey>,
+    fonts: Vec<String>,
+    live: bool,
+    pending: bool,
+    seen: u64,
+}
+
+impl TreeCache {
+    fn revisions(&self) -> u64 {
+        self.instances.iter().fold(0u64, |total, instance| total.wrapping_add(instance.revision()))
+    }
+
+    fn refresh(&mut self, layer: &Instance, size: Vec2, placement: Affine2, cached: bool) -> Option<bool> {
+        let subtree = layer.subtree_revision();
+        if self.subtree != Some(subtree) {
+            self.instances.clear();
+            self.instances.push(layer.clone());
+            self.instances.extend(layer.descendants());
+            self.subtree = Some(subtree);
+        }
+        let stamp = Stamp { size, subtree, revisions: self.revisions() };
+        if cached && self.stamp == Some(stamp) {
+            let tree = self.tree.as_mut()?;
+            if self.placement != placement {
+                layout::retransform(&mut tree.children, placement);
+                self.placement = placement;
+                self.hits = Arc::new(crate::gui::input::entries_for(tree));
+            }
+            return Some(false);
+        }
+        let Some((tree, writes)) = layout::layout_layer_counted(layer, size, placement, &mut self.snapshots) else {
+            self.tree = None;
+            self.stamp = None;
+            return None;
+        };
+        let after = Stamp { size, subtree: layer.subtree_revision(), revisions: self.revisions() };
+        let settled = after.subtree == subtree && after.revisions == stamp.revisions.wrapping_add(writes);
+        self.stamp = Some(if settled { after } else { stamp });
+        self.placement = placement;
+        self.hits = Arc::new(crate::gui::input::entries_for(&tree));
+        self.tree = Some(tree);
+        Some(true)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct TreeKey(usize, u32);
+
 #[derive(Resource, Default)]
 pub struct GuiRenderer {
     roots: HashMap<usize, Root>,
     elements: HashMap<usize, Element>,
+    trees: HashMap<TreeKey, TreeCache>,
+    texts: HashMap<Entity, TreeKey>,
+    root: Option<PathBuf>,
+    frame: u64,
+    generation: u64,
 }
 
 impl GuiRenderer {
@@ -437,15 +550,26 @@ fn spawn_child(commands: &mut Commands, parent: Entity) -> Entity {
 
 struct SyncContext<'a, 'w, 's> {
     commands: Commands<'w, 's>,
-    renderer: &'a mut GuiRenderer,
+    elements: &'a mut HashMap<usize, Element>,
     fonts: &'a mut GuiFonts,
     textures: &'a mut TextureCache,
     root: Option<PathBuf>,
-    measurements: HashMap<usize, Vec2>,
+    measure: &'a dyn Fn(Entity) -> Option<Vec2>,
     graphs: &'a mut super::shad::ShaderGraphs,
     shaders: &'a mut Assets<bevy::shader::Shader>,
     materials: &'a mut Assets<super::shad::ShadUiMaterial>,
-    seen: HashSet<usize>,
+    frame: u64,
+    generation: u64,
+    texture_revision: u64,
+    font_revision: u64,
+    seen: Vec<usize>,
+    texts: Vec<Entity>,
+    used_textures: Vec<TextureKey>,
+    used_fonts: Vec<String>,
+    live: bool,
+    pending: bool,
+    clips: Vec<[Vec2; 4]>,
+    drawn: HashSet<usize>,
     hidden: usize,
     behavior: ZIndexBehavior,
     display: i32,
@@ -464,33 +588,102 @@ fn sync_nodes(context: &mut SyncContext, nodes: &[LayoutNode], parent: Entity, t
             }
         };
         let key = node.instance.ptr_id();
-        context.seen.insert(key);
-        let element = context.renderer.elements.entry(key).or_insert_with(|| {
+        context.seen.push(key);
+        let element = context.elements.entry(key).or_insert_with(|| {
             let entity = context.commands.spawn((GuiVisual, Node::default(), ChildOf(parent))).id();
-            Element { overlays: HashMap::new(), entity, parent: Some(parent), look: None, image: None, texts: Vec::new(), fitting: TextFitting::default(), bars: None }
+            Element {
+                overlays: HashMap::new(),
+                seen: 0,
+                key: None,
+                texture: None,
+                font: None,
+                pending: false,
+                entity,
+                parent: Some(parent),
+                look: None,
+                image: None,
+                texts: Vec::new(),
+                fitting: TextFitting::default(),
+                bars: None,
+            }
         });
+        element.seen = context.frame;
         if element.parent != Some(parent) {
             context.commands.entity(element.entity).insert(ChildOf(parent));
             element.parent = Some(parent);
         }
         let child_tint = if node.kind == ElementKind::Canvas { tint.then(node.state.group_color, node.state.group_transparency) } else { tint };
-        let look = element_look(node, child_tint, zs);
-        if element.look.as_ref() != Some(&look) {
-            apply_element(&mut context.commands, element.entity, &look);
-            element.look = Some(look);
-        }
         let entity = element.entity;
-        match node.kind {
-            ElementKind::Image | ElementKind::Video => sync_image(context, node, child_tint),
-            ElementKind::Text => sync_text(context, node, child_tint),
-            ElementKind::Scrolling => sync_bars(context, node, child_tint),
-            ElementKind::Viewport => sync_viewport(context, node, child_tint),
-            _ => {}
+        let live = matches!(node.kind, ElementKind::Video | ElementKind::Viewport | ElementKind::Medium)
+            || !node.modifiers.shadables.is_empty()
+            || (node.kind == ElementKind::Image && node.state.image.starts_with(crate::editable::image::PREFIX));
+        let measured = if node.kind == ElementKind::Text { element.texts.last().and_then(|layer| (context.measure)(layer.text)) } else { None };
+        let node_key = NodeKey {
+            revision: node.revision,
+            modifiers: node.modifiers.revision,
+            kind: node.kind,
+            local: node.local,
+            size: node.size,
+            scale: node.scale,
+            clips: node.clips,
+            scroll: node.scroll.clone(),
+            tint,
+            zs,
+            parent,
+            hidden: context.hidden > 0,
+            measured,
+            textures: if element.texture.is_some() { context.texture_revision } else { 0 },
+            fonts: if element.font.is_some() { context.font_revision } else { 0 },
+            generation: context.generation,
+        };
+        if !live && !element.pending && element.key.as_ref() == Some(&node_key) {
+            if let Some(texture) = &element.texture
+                && !context.used_textures.contains(texture)
+            {
+                context.used_textures.push(texture.clone());
+            }
+            if let Some(face) = &element.font
+                && !context.used_fonts.contains(face)
+            {
+                context.used_fonts.push(face.clone());
+            }
+            if let Some(layer) = element.texts.last() {
+                context.texts.push(layer.text);
+            }
+        } else {
+            let look = element_look(node, child_tint, zs);
+            if element.look.as_ref() != Some(&look) {
+                apply_element(&mut context.commands, element.entity, &look);
+                element.look = Some(look);
+            }
+            element.texture = None;
+            element.font = None;
+            element.pending = false;
+            context.live |= live;
+            match node.kind {
+                ElementKind::Image | ElementKind::Video => sync_image(context, node, child_tint),
+                ElementKind::Text => sync_text(context, node, child_tint),
+                ElementKind::Scrolling => sync_bars(context, node, child_tint),
+                ElementKind::Viewport => sync_viewport(context, node, child_tint),
+                _ => {}
+            }
+            sync_shadables(context, node, child_tint);
+            if let Some(element) = context.elements.get_mut(&key) {
+                let textures = if element.texture.is_some() { context.texture_revision } else { 0 };
+                let fonts = if element.font.is_some() { context.font_revision } else { 0 };
+                let measured = if node.kind == ElementKind::Text { element.texts.last().and_then(|layer| (context.measure)(layer.text)) } else { None };
+                element.key = Some(NodeKey { textures, fonts, measured, ..node_key });
+            }
         }
-        sync_shadables(context, node, child_tint);
         let hides = !node.state.visible;
         context.hidden += hides as usize;
+        if node.clips {
+            context.clips.push(corners(&node.transform, node.size));
+        }
         sync_nodes(context, &node.children, entity, child_tint);
+        if node.clips {
+            context.clips.pop();
+        }
         context.hidden -= hides as usize;
     }
 }
@@ -528,7 +721,7 @@ fn image_mode(state: &GuiObjectState, image_size: Option<UVec2>, element: Vec2) 
 
 fn sync_image(context: &mut SyncContext, node: &LayoutNode, tint: Tint) {
     let state = &node.state;
-    let element = context.renderer.elements.get_mut(&node.instance.ptr_id()).expect("element was just synced");
+    let element = context.elements.get_mut(&node.instance.ptr_id()).expect("element was just synced");
     if context.hidden > 0 || !state.visible {
         if let Some((entity, look)) = &mut element.image
             && look.is_some()
@@ -546,14 +739,22 @@ fn sync_image(context: &mut SyncContext, node: &LayoutNode, tint: Tint) {
             None => (None, None),
         }
     } else {
-        let editable = state.image.starts_with(crate::editable::image::PREFIX).then(|| super::editable_images::lookup(&state.image)).flatten();
+        let editable_path = state.image.starts_with(crate::editable::image::PREFIX);
+        context.live |= editable_path;
+        let editable = editable_path.then(|| super::editable_images::lookup(&state.image)).flatten();
         let key = context.root.as_deref().filter(|_| !state.image.trim().is_empty() && !state.image.starts_with(crate::editable::image::PREFIX)).map(|root| TextureKey::Ui {
             path: root.join(state.image.trim()),
             pixelated: state.resample_mode == ResamplerMode::Pixelated,
         });
         let handle = match &editable {
             Some((handle, _)) => Some(handle.clone()),
-            None => key.clone().and_then(|key| context.textures.get(key)),
+            None => key.clone().and_then(|key| {
+                if !context.used_textures.contains(&key) {
+                    context.used_textures.push(key.clone());
+                }
+                element.texture = Some(key.clone());
+                context.textures.get(key)
+            }),
         };
         let image_size = match &editable {
             Some((_, size)) => Some(*size),
@@ -628,9 +829,19 @@ fn sync_image(context: &mut SyncContext, node: &LayoutNode, tint: Tint) {
     }
 }
 
+fn corners(transform: &Affine2, size: Vec2) -> [Vec2; 4] {
+    [Vec2::ZERO, Vec2::new(size.x, 0.0), size, Vec2::new(0.0, size.y)].map(|corner| transform.transform_point2(corner))
+}
+
 fn sync_viewport(context: &mut SyncContext, node: &LayoutNode, tint: Tint) {
     let state = &node.state;
-    let element = context.renderer.elements.get_mut(&node.instance.ptr_id()).expect("element was just synced");
+    if context.hidden == 0 && state.visible && node.size.x >= 1.0 && node.size.y >= 1.0 {
+        let shape = corners(&node.transform, node.size);
+        if context.clips.iter().all(|clip| crate::overlap::rectangles_overlap(shape, *clip)) {
+            context.drawn.insert(node.instance.ptr_id());
+        }
+    }
+    let element = context.elements.get_mut(&node.instance.ptr_id()).expect("element was just synced");
     let Some(handle) = super::viewport_frames::texture_for(&node.instance) else {
         return;
     };
@@ -728,7 +939,7 @@ fn sync_shadables(context: &mut SyncContext, node: &LayoutNode, tint: Tint) {
         };
         wanted.push((instance.ptr_id(), look));
     }
-    let element = context.renderer.elements.get_mut(&key).expect("element was just synced");
+    let element = context.elements.get_mut(&key).expect("element was just synced");
     let keep: HashSet<usize> = wanted.iter().map(|(id, _)| *id).collect();
     element.overlays.retain(|id, overlay| {
         let stays = keep.contains(id);
@@ -866,9 +1077,18 @@ fn sync_text(context: &mut SyncContext, node: &LayoutNode, tint: Tint) {
     let area = (node.size - lead - trail).max(Vec2::ZERO);
     let base_runs = runs_for(&state.text, state.rich_text, state.max_visible_graphemes);
     let limits = text_size_limits(node);
-    let measured = context.measurements.get(&key).copied();
+    let measured = context.elements.get(&key).and_then(|element| element.texts.last()).and_then(|layer| (context.measure)(layer.text));
     let root = context.root.clone();
-    let element = context.renderer.elements.get_mut(&key).expect("element was just synced");
+    let face = state.font_face.trim();
+    let custom_face = (root.is_some() && !face.is_empty()).then(|| face.to_string());
+    if let Some(face) = &custom_face
+        && !context.used_fonts.contains(face)
+    {
+        context.used_fonts.push(face.clone());
+    }
+    let element = context.elements.get_mut(&key).expect("element was just synced");
+    element.font = custom_face;
+    let fitting_before = element.fitting.clone();
     let text_key = TextKey {
         runs: base_runs.clone(),
         wrapped: state.text_wrapped,
@@ -922,7 +1142,13 @@ fn sync_text(context: &mut SyncContext, node: &LayoutNode, tint: Tint) {
         }
     }
     if new_truncation.is_some() {
-        context.renderer.elements.get_mut(&key).expect("element was just synced").fitting.truncated = new_truncation;
+        context.elements.get_mut(&key).expect("element was just synced").fitting.truncated = new_truncation;
+    }
+    if let Some(element) = context.elements.get_mut(&key)
+        && element.fitting != fitting_before
+    {
+        element.pending = true;
+        context.pending = true;
     }
     let bold = state.font_weight.value() >= FontWeight::SemiBold.value();
     let italic = state.font_style == FontStyle::Italic;
@@ -963,7 +1189,7 @@ fn sync_text(context: &mut SyncContext, node: &LayoutNode, tint: Tint) {
         }
     }
     layers.push((Vec2::ZERO, main_runs));
-    let element = context.renderer.elements.get_mut(&key).expect("element was just synced");
+    let element = context.elements.get_mut(&key).expect("element was just synced");
     while element.texts.len() > layers.len() {
         if let Some(layer) = element.texts.first().map(|layer| layer.wrapper) {
             context.commands.entity(layer).try_despawn();
@@ -1045,6 +1271,9 @@ fn sync_text(context: &mut SyncContext, node: &LayoutNode, tint: Tint) {
         }
         layer.look = Some(look);
     }
+    if let Some(layer) = element.texts.last() {
+        context.texts.push(layer.text);
+    }
 }
 
 fn sync_bars(context: &mut SyncContext, node: &LayoutNode, tint: Tint) {
@@ -1054,7 +1283,7 @@ fn sync_bars(context: &mut SyncContext, node: &LayoutNode, tint: Tint) {
     let state = &node.state;
     let thickness = state.scroll_bar_thickness as f32 * node.scale;
     let color = tint.apply(state.scroll_bar_color, state.scroll_bar_transparency);
-    let element = context.renderer.elements.get_mut(&node.instance.ptr_id()).expect("element was just synced");
+    let element = context.elements.get_mut(&node.instance.ptr_id()).expect("element was just synced");
     let entities = match &element.bars {
         Some((entities, _)) => *entities,
         None => {
@@ -1119,6 +1348,28 @@ pub fn ui_camera(cameras: &Query<Entity, With<GameCamera>>) -> Option<Entity> {
     cameras.iter().next()
 }
 
+struct Job {
+    key: TreeKey,
+    layer: Instance,
+    size: Vec2,
+    placement: Affine2,
+    order: i32,
+    target: Entity,
+    origin: Vec2,
+    scale: Vec2,
+    widget: bool,
+    detached: bool,
+}
+
+const TRANSITION_TREE: u32 = u32::MAX;
+
+fn tree_key(occurrences: &mut HashMap<usize, u32>, layer: &Instance) -> TreeKey {
+    let count = occurrences.entry(layer.ptr_id()).or_insert(0);
+    let key = TreeKey(layer.ptr_id(), *count);
+    *count += 1;
+    key
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_gui(
     commands: Commands,
@@ -1130,31 +1381,60 @@ pub fn render_gui(
     mut font_assets: ResMut<Assets<Font>>,
     mut textures: ResMut<TextureCache>,
     world_jobs: Res<super::gui_world::WorldGuiJobs>,
+    mut world_changes: ResMut<super::gui_world::WorldGuiChanges>,
     mut graphs: ResMut<super::shad::ShaderGraphs>,
     mut shaders: ResMut<Assets<bevy::shader::Shader>>,
     mut materials: ResMut<Assets<super::shad::ShadUiMaterial>>,
     cameras: Query<Entity, With<GameCamera>>,
     measurements: Query<(&'static TextLayoutInfo, &'static ComputedNode)>,
+    remeasured: Query<Entity, (With<Text>, Or<(Changed<TextLayoutInfo>, Changed<ComputedNode>)>)>,
 ) {
     fonts.sweep();
     fonts.poll(&mut font_assets);
     let Some(camera) = ui_camera(&cameras) else {
         return;
     };
+    let GuiRenderer { roots, elements, trees, texts, root: known_root, frame, generation } = &mut *renderer;
+    *frame += 1;
+    let frame = *frame;
+    let root = project.as_ref().map(|project| project.vfs.root().to_path_buf());
+    if *known_root != root {
+        known_root.clone_from(&root);
+        *generation += 1;
+        for tree in trees.values_mut() {
+            tree.synced = None;
+        }
+    }
+    for entity in &remeasured {
+        if let Some(key) = texts.get(&entity)
+            && let Some(tree) = trees.get_mut(key)
+        {
+            tree.synced = None;
+        }
+    }
     let viewport = crate::input::snapshot().viewport_size.max(Vec2::ONE);
-    let mut trees: Vec<(LayoutTree, i32, Entity, Vec2, Vec2)> = Vec::new();
-    let mut widget_trees: Vec<usize> = Vec::new();
+    let mut occurrences = HashMap::new();
+    let mut jobs: Vec<Job> = Vec::new();
     if let Some(game) = &game.0 {
         for layer in collect_layers(game, "ScreenGui") {
-            let Some(state) = layer.with_state(|state: &LayerState| state.clone()) else {
+            let Some((enabled, display_order)) = layer.with_state(|state: &LayerState| (state.enabled, state.display_order)) else {
                 continue;
             };
-            if !state.enabled {
+            if !enabled {
                 continue;
             }
-            if let Some(tree) = layout::layout_layer(&layer, viewport, Affine2::IDENTITY) {
-                trees.push((tree, state.display_order.clamp(-MAX_DISPLAY_ORDER, MAX_DISPLAY_ORDER), camera, Vec2::ZERO, Vec2::ONE));
-            }
+            jobs.push(Job {
+                key: tree_key(&mut occurrences, &layer),
+                layer,
+                size: viewport,
+                placement: Affine2::IDENTITY,
+                order: display_order.clamp(-MAX_DISPLAY_ORDER, MAX_DISPLAY_ORDER),
+                target: camera,
+                origin: Vec2::ZERO,
+                scale: Vec2::ONE,
+                widget: false,
+                detached: false,
+            });
         }
     }
     for job in &world_jobs.0 {
@@ -1163,98 +1443,199 @@ pub fn render_gui(
         };
         let half = job.size / 2.0;
         let placement = Affine2::from_translation(job.origin + half) * Affine2::from_scale(job.scale) * Affine2::from_translation(-half);
-        if let Some(tree) = layout::layout_layer(&job.layer, job.size, placement) {
-            if job.widget {
-                widget_trees.push(trees.len());
-            }
-            trees.push((tree, job.order, target, job.origin, job.scale));
-        }
+        jobs.push(Job {
+            key: tree_key(&mut occurrences, &job.layer),
+            layer: job.layer.clone(),
+            size: job.size,
+            placement,
+            order: job.order,
+            target,
+            origin: job.origin,
+            scale: job.scale,
+            widget: job.widget,
+            detached: false,
+        });
     }
     if director.is_switching()
         && let Some(gui) = director.transition_gui()
         && !gui.is_destroyed()
     {
-        let tree = if crate::instance::gui::is_layer(&gui) { layout::layout_layer(&gui, viewport, Affine2::IDENTITY) } else { layout::layout_detached(&gui, viewport) };
-        if let Some(tree) = tree {
-            trees.push((tree, TRANSITION_ORDER, camera, Vec2::ZERO, Vec2::ONE));
-        }
+        let detached = !crate::instance::gui::is_layer(&gui);
+        jobs.push(Job {
+            key: TreeKey(gui.ptr_id(), TRANSITION_TREE),
+            layer: gui,
+            size: viewport,
+            placement: Affine2::IDENTITY,
+            order: TRANSITION_ORDER,
+            target: camera,
+            origin: Vec2::ZERO,
+            scale: Vec2::ONE,
+            widget: false,
+            detached,
+        });
     }
-    let widgets: Vec<LayoutTree> = widget_trees.iter().map(|index| trees[*index].0.clone()).collect();
-    crate::gui::input::publish_widgets(&widgets);
-    trees.sort_by_key(|(_, order, _, _, _)| *order);
-    crate::gui::input::publish(trees.iter().filter(|(_, _, target, _, _)| *target == camera).map(|(tree, _, _, _, _)| tree));
-    let root = project.as_ref().map(|project| project.vfs.root().to_path_buf());
-    let mut seen_roots = HashSet::new();
-    let measured: HashMap<usize, Vec2> = renderer
-        .elements
-        .iter()
-        .filter_map(|(key, element)| {
-            let layer = element.texts.last()?;
-            let (info, computed) = measurements.get(layer.text).ok()?;
-            Some((*key, info.size * computed.inverse_scale_factor))
-        })
-        .collect();
+    let mut laid: Vec<(Job, bool)> = Vec::with_capacity(jobs.len());
+    for job in jobs {
+        let cache = trees.entry(job.key).or_default();
+        let relaid = if job.detached {
+            layout::layout_detached(&job.layer, job.size).map(|tree| {
+                cache.hits = Arc::new(crate::gui::input::entries_for(&tree));
+                cache.tree = Some(tree);
+                cache.stamp = None;
+                true
+            })
+        } else {
+            cache.refresh(&job.layer, job.size, job.placement, job.key.1 != TRANSITION_TREE)
+        };
+        let Some(relaid) = relaid else {
+            continue;
+        };
+        cache.seen = frame;
+        laid.push((job, relaid));
+    }
+    crate::gui::input::publish_widget_entries(
+        laid.iter().filter(|(job, _)| job.widget).filter_map(|(job, _)| Some((job.layer.ptr_id(), trees.get(&job.key)?.hits.clone()))).collect(),
+    );
+    laid.sort_by_key(|(job, _)| job.order);
+    crate::gui::input::publish_entries(
+        laid.iter().filter(|(job, _)| job.target == camera).filter_map(|(job, _)| Some(trees.get(&job.key)?.hits.clone())).collect(),
+    );
+    let measure = |entity: Entity| measurements.get(entity).ok().map(|(info, computed)| info.size * computed.inverse_scale_factor);
+    let texture_revision = textures.revision();
+    let font_revision = fonts.revision;
     let mut context = SyncContext {
         commands,
-        renderer: &mut renderer,
+        elements,
         fonts: &mut fonts,
         textures: &mut textures,
-        root,
-        measurements: measured,
+        root: root.clone(),
+        measure: &measure,
         graphs: &mut graphs,
         shaders: &mut shaders,
         materials: &mut materials,
-        seen: HashSet::new(),
+        frame,
+        generation: *generation,
+        texture_revision,
+        font_revision,
+        seen: Vec::new(),
+        texts: Vec::new(),
+        used_textures: Vec::new(),
+        used_fonts: Vec::new(),
+        live: false,
+        pending: false,
+        clips: Vec::new(),
+        drawn: HashSet::new(),
         hidden: 0,
         behavior: ZIndexBehavior::Sibling,
         display: 0,
         order: 0,
     };
-    for (tree, order, target, origin, scale) in &trees {
+    let mut seen_roots = HashSet::new();
+    let mut stale: Vec<Vec<usize>> = Vec::new();
+    for (job, relaid) in &laid {
+        let Some(cache) = trees.get_mut(&job.key) else {
+            continue;
+        };
+        let Some(tree) = cache.tree.as_ref() else {
+            continue;
+        };
         let key = tree.layer.ptr_id();
         seen_roots.insert(key);
-        let entry = context.renderer.roots.entry(key).or_insert_with(|| Root { entity: context.commands.spawn((GuiVisual, Node::default())).id(), look: None });
-        let scaled = *scale != Vec2::ONE || *origin != Vec2::ZERO;
+        let entry = roots.entry(key).or_insert_with(|| Root { entity: context.commands.spawn((GuiVisual, Node::default())).id(), look: None });
+        let scaled = job.scale != Vec2::ONE || job.origin != Vec2::ZERO;
         let mut node = absolute(0.0, 0.0, tree.size.x, tree.size.y);
         if tree.state.clips_descendants && tree.layer.class_name() != "ScreenGui" {
             node.overflow = Overflow::clip();
         }
         let transform = if scaled {
-            UiTransform { translation: bevy::ui::Val2::px(origin.x, origin.y), scale: *scale, rotation: Rot2::IDENTITY }
+            UiTransform { translation: bevy::ui::Val2::px(job.origin.x, job.origin.y), scale: job.scale, rotation: Rot2::IDENTITY }
         } else {
             UiTransform::IDENTITY
         };
-        let look = (node, *order * DISPLAY_STEP, *target, transform);
+        let look = (node, job.order * DISPLAY_STEP, job.target, transform);
         if entry.look.as_ref() != Some(&look) {
             context.commands.entity(entry.entity).insert((look.0.clone(), GlobalZIndex(look.1), UiTargetCamera(look.2), look.3, Visibility::Inherited));
             entry.look = Some(look);
+            world_changes.0.insert(job.target);
         }
         let parent = entry.entity;
+        let wanted = |cache: &TreeCache| SyncKey {
+            display: job.order,
+            target: job.target,
+            textures: if cache.textures.is_empty() { 0 } else { texture_revision },
+            fonts: if cache.fonts.is_empty() { 0 } else { font_revision },
+        };
+        if !relaid && !cache.live && !cache.pending && cache.synced == Some(wanted(&*cache)) {
+            for texture in &cache.textures {
+                let _ = context.textures.get(texture.clone());
+            }
+            for face in &cache.fonts {
+                let _ = context.fonts.face(root.as_deref(), face, false, false);
+            }
+            continue;
+        }
+        world_changes.0.insert(job.target);
         context.behavior = tree.state.z_index_behavior;
-        context.display = *order;
+        context.display = job.order;
         context.order = 0;
+        context.hidden = 0;
+        context.live = false;
+        context.pending = false;
+        context.clips.clear();
+        context.clips.push(corners(&cache.placement, tree.size));
         sync_nodes(&mut context, &tree.children, parent, Tint::NONE);
-    }
-    let SyncContext { mut commands, renderer, seen, materials, .. } = context;
-    renderer.elements.retain(|key, element| {
-        let keep = seen.contains(key);
-        if !keep {
-            commands.entity(element.entity).try_despawn();
-            for overlay in element.overlays.values() {
-                materials.remove(&overlay.material);
+        stale.push(std::mem::replace(&mut cache.elements, std::mem::take(&mut context.seen)));
+        for entity in cache.texts.drain(..) {
+            if texts.get(&entity) == Some(&job.key) {
+                texts.remove(&entity);
             }
         }
-        keep
-    });
-    renderer.roots.retain(|key, root| {
+        cache.texts = std::mem::take(&mut context.texts);
+        for entity in &cache.texts {
+            texts.insert(*entity, job.key);
+        }
+        cache.textures = std::mem::take(&mut context.used_textures);
+        cache.fonts = std::mem::take(&mut context.used_fonts);
+        cache.live = context.live;
+        cache.pending = context.pending;
+        cache.synced = Some(wanted(&*cache));
+    }
+    let SyncContext { mut commands, elements, materials, drawn, .. } = context;
+    super::viewport_frames::set_drawn(drawn);
+    let vanished: Vec<TreeKey> = trees.iter().filter(|(_, cache)| cache.seen != frame).map(|(key, _)| *key).collect();
+    for key in vanished {
+        if let Some(cache) = trees.remove(&key) {
+            for entity in &cache.texts {
+                if texts.get(entity) == Some(&key) {
+                    texts.remove(entity);
+                }
+            }
+            stale.push(cache.elements);
+        }
+    }
+    for list in stale {
+        for key in list {
+            if elements.get(&key).is_some_and(|element| element.seen != frame)
+                && let Some(element) = elements.remove(&key)
+            {
+                commands.entity(element.entity).try_despawn();
+                for overlay in element.overlays.values() {
+                    materials.remove(&overlay.material);
+                }
+            }
+        }
+    }
+    roots.retain(|key, root| {
         let keep = seen_roots.contains(key);
         if !keep {
             commands.entity(root.entity).try_despawn();
         }
         keep
     });
-    crate::memory::shrink_map(&mut renderer.elements);
-    crate::memory::shrink_map(&mut renderer.roots);
+    crate::memory::shrink_map(elements);
+    crate::memory::shrink_map(roots);
+    crate::memory::shrink_map(trees);
+    crate::memory::shrink_map(texts);
 }
 
 #[cfg(test)]

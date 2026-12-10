@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use bevy::math::{Affine2, Vec2};
 
 use crate::datatypes::{UDim, UDim2, Vector2};
@@ -54,12 +56,32 @@ pub struct Modifiers {
     pub text_size: Option<UITextSizeConstraintState>,
     pub sink: Option<(Instance, UISinkState)>,
     pub shadables: Vec<(Instance, ShadableState)>,
+    pub revision: u64,
 }
+
+const MODIFIER_CLASSES: [&str; 12] = [
+    "UIStroke",
+    "UICorner",
+    "UIGradient",
+    "UIPadding",
+    "UIListLayout",
+    "UIGridLayout",
+    "UIScale",
+    "UISizeConstraint",
+    "UIAspectRatioConstraint",
+    "UITextSizeConstraint",
+    "UISink",
+    "Shadable",
+];
 
 fn gather(instance: &Instance) -> Modifiers {
     let mut modifiers = Modifiers::default();
     for child in instance.children() {
-        match child.class_name() {
+        let class = child.class_name();
+        if MODIFIER_CLASSES.contains(&class) {
+            modifiers.revision = modifiers.revision.wrapping_add(child.revision()).wrapping_add(1);
+        }
+        match class {
             "UIStroke" if modifiers.stroke.is_none() => modifiers.stroke = child.with_state(|state: &UIStrokeState| state.clone()).filter(|state| state.enabled),
             "UICorner" if modifiers.corner.is_none() => modifiers.corner = child.with_state(|state: &UICornerState| state.clone()),
             "UIGradient" if modifiers.gradient.is_none() => {
@@ -94,7 +116,7 @@ fn gather(instance: &Instance) -> Modifiers {
     modifiers
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ScrollInfo {
     pub canvas: Vec2,
     pub window: Vec2,
@@ -108,9 +130,10 @@ pub struct LayoutNode {
     pub clip_id: usize,
     pub clips: bool,
     pub instance: Instance,
+    pub revision: u64,
     pub kind: ElementKind,
-    pub state: GuiObjectState,
-    pub modifiers: Modifiers,
+    pub state: Arc<GuiObjectState>,
+    pub modifiers: Arc<Modifiers>,
     pub local: Vec2,
     pub size: Vec2,
     pub absolute: ComputedRect,
@@ -130,8 +153,59 @@ pub struct LayoutTree {
     pub children: Vec<LayoutNode>,
 }
 
+struct Snapshot {
+    revision: u64,
+    state: Arc<GuiObjectState>,
+    modifiers: Arc<Modifiers>,
+    pass: u64,
+}
+
 #[derive(Default)]
-struct Context {
+pub struct Snapshots {
+    entries: std::collections::HashMap<usize, Snapshot>,
+    pass: u64,
+}
+
+impl Snapshots {
+    fn begin(&mut self) {
+        self.pass += 1;
+    }
+
+    fn finish(&mut self) {
+        let pass = self.pass;
+        self.entries.retain(|_, snapshot| snapshot.pass == pass);
+        crate::memory::shrink_map(&mut self.entries);
+    }
+
+    fn read(&mut self, instance: &Instance) -> Option<(u64, Arc<GuiObjectState>, Arc<Modifiers>)> {
+        let revision = instance.revision();
+        let modifiers_revision = modifier_revision(instance);
+        let pass = self.pass;
+        if let Some(snapshot) = self.entries.get_mut(&instance.ptr_id())
+            && snapshot.revision == revision
+            && snapshot.modifiers.revision == modifiers_revision
+        {
+            snapshot.pass = pass;
+            return Some((revision, snapshot.state.clone(), snapshot.modifiers.clone()));
+        }
+        let state = Arc::new(instance.with_state(|state: &GuiObjectState| state.clone())?);
+        let modifiers = Arc::new(gather(instance));
+        self.entries.insert(instance.ptr_id(), Snapshot { revision, state: state.clone(), modifiers: modifiers.clone(), pass });
+        Some((revision, state, modifiers))
+    }
+}
+
+fn modifier_revision(instance: &Instance) -> u64 {
+    instance
+        .children()
+        .iter()
+        .filter(|child| MODIFIER_CLASSES.contains(&child.class_name()))
+        .fold(0u64, |total, child| total.wrapping_add(child.revision()).wrapping_add(1))
+}
+
+#[derive(Default)]
+struct Context<'a> {
+    snapshots: Option<&'a mut Snapshots>,
     clips: Vec<usize>,
     next_clip: usize,
     computed: std::collections::HashMap<usize, (Instance, ComputedRect)>,
@@ -140,48 +214,59 @@ struct Context {
     grids: std::collections::HashMap<usize, (Instance, Vector2, Vector2, Vector2)>,
 }
 
-impl Context {
-    fn apply(self) {
+fn write_if<T: crate::instance::TrackedState>(instance: &Instance, differs: impl FnOnce(&T) -> bool, write: impl FnOnce(&mut T)) -> u64 {
+    if instance.with_state(differs).unwrap_or(false) {
+        instance.update_state(write);
+        1
+    } else {
+        0
+    }
+}
+
+impl Context<'_> {
+    fn apply(self) -> u64 {
+        let mut writes = 0;
         for (_, (instance, rect)) in self.computed {
-            instance.update_state(|state: &mut GuiObjectState| {
-                if state.computed != rect {
-                    state.computed = rect;
-                }
-            });
+            writes += write_if(&instance, |state: &GuiObjectState| state.computed != rect, |state: &mut GuiObjectState| state.computed = rect);
         }
         for (_, (instance, canvas, window, position)) in self.scrolls {
-            instance.update_state(|state: &mut GuiObjectState| {
-                if state.absolute_canvas_size != canvas {
-                    state.absolute_canvas_size = canvas;
-                }
-                if state.absolute_window_size != window {
-                    state.absolute_window_size = window;
-                }
-                if state.canvas_position != position {
-                    state.canvas_position = position;
-                }
-            });
+            writes += write_if(
+                &instance,
+                |state: &GuiObjectState| state.absolute_canvas_size != canvas || state.absolute_window_size != window || state.canvas_position != position,
+                |state: &mut GuiObjectState| {
+                    if state.absolute_canvas_size != canvas {
+                        state.absolute_canvas_size = canvas;
+                    }
+                    if state.absolute_window_size != window {
+                        state.absolute_window_size = window;
+                    }
+                    if state.canvas_position != position {
+                        state.canvas_position = position;
+                    }
+                },
+            );
         }
         for (_, (instance, content)) in self.lists {
-            instance.update_state(|state: &mut UIListLayoutState| {
-                if state.absolute_content_size != content {
-                    state.absolute_content_size = content;
-                }
-            });
+            writes += write_if(&instance, |state: &UIListLayoutState| state.absolute_content_size != content, |state: &mut UIListLayoutState| state.absolute_content_size = content);
         }
         for (_, (instance, cell, count, content)) in self.grids {
-            instance.update_state(|state: &mut UIGridLayoutState| {
-                if state.absolute_cell_size != cell {
-                    state.absolute_cell_size = cell;
-                }
-                if state.absolute_cell_count != count {
-                    state.absolute_cell_count = count;
-                }
-                if state.absolute_content_size != content {
-                    state.absolute_content_size = content;
-                }
-            });
+            writes += write_if(
+                &instance,
+                |state: &UIGridLayoutState| state.absolute_cell_size != cell || state.absolute_cell_count != count || state.absolute_content_size != content,
+                |state: &mut UIGridLayoutState| {
+                    if state.absolute_cell_size != cell {
+                        state.absolute_cell_size = cell;
+                    }
+                    if state.absolute_cell_count != count {
+                        state.absolute_cell_count = count;
+                    }
+                    if state.absolute_content_size != content {
+                        state.absolute_content_size = content;
+                    }
+                },
+            );
         }
+        writes
     }
 }
 
@@ -247,22 +332,29 @@ fn padding_rect(modifiers: &Modifiers, size: Vec2, scale: f32) -> (Vec2, Vec2) {
 #[derive(Clone)]
 struct Child {
     instance: Instance,
+    revision: u64,
     kind: ElementKind,
-    state: GuiObjectState,
-    modifiers: Modifiers,
+    state: Arc<GuiObjectState>,
+    modifiers: Arc<Modifiers>,
     order: usize,
 }
 
-fn children_of(instance: &Instance) -> Vec<Child> {
+fn children_of(instance: &Instance, context: &mut Context) -> Vec<Child> {
     instance
         .children()
         .into_iter()
         .enumerate()
         .filter_map(|(order, child)| {
             let kind = ElementKind::of(child.class_name())?;
-            let state = child.with_state(|state: &GuiObjectState| state.clone())?;
-            let modifiers = gather(&child);
-            Some(Child { instance: child, kind, state, modifiers, order })
+            let (revision, state, modifiers) = match context.snapshots.as_deref_mut() {
+                Some(snapshots) => snapshots.read(&child)?,
+                None => {
+                    let revision = child.revision();
+                    let state = Arc::new(child.with_state(|state: &GuiObjectState| state.clone())?);
+                    (revision, state, Arc::new(gather(&child)))
+                }
+            };
+            Some(Child { instance: child, revision, kind, state, modifiers, order })
         })
         .collect()
 }
@@ -493,7 +585,7 @@ fn layout_children(
     transform: Affine2,
     context: &mut Context,
 ) -> (Vec<LayoutNode>, Vec2) {
-    let children = children_of(container);
+    let children = children_of(container, context);
     if children.is_empty() {
         return (Vec::new(), Vec2::ZERO);
     }
@@ -565,7 +657,7 @@ fn layout_element(
     parent_transform: Affine2,
     context: &mut Context,
 ) -> LayoutNode {
-    let Child { instance, kind, mut state, modifiers, .. } = child;
+    let Child { instance, revision, kind, state, modifiers, .. } = child;
     let rotation = parent_rotation + state.rotation;
     let automatic = state.automatic_size;
     let mut grown = false;
@@ -573,7 +665,7 @@ fn layout_element(
         let (_, inner) = padding_rect(&modifiers, size, scale);
         size = grow(size, vec(state.text_bounds) + (size - inner), automatic);
     }
-    let mut result = layout_contents(&instance, kind, &mut state, &modifiers, local, size, parent_absolute, rotation, scale, parent_transform, context);
+    let mut result = layout_contents(&instance, kind, &state, &modifiers, local, size, parent_absolute, rotation, scale, parent_transform, context);
     if automatic != AutomaticSize::None && kind != ElementKind::Scrolling {
         let (_, inner) = padding_rect(&modifiers, size, scale);
         let needed = result.extent + (size - inner) - padding_rect(&modifiers, size, scale).0;
@@ -584,15 +676,15 @@ fn layout_element(
         }
     }
     if grown {
-        result = layout_contents(&instance, kind, &mut state, &modifiers, local, size, parent_absolute, rotation, scale, parent_transform, context);
+        result = layout_contents(&instance, kind, &state, &modifiers, local, size, parent_absolute, rotation, scale, parent_transform, context);
     }
     let absolute = ComputedRect { position: Vector2::new(parent_absolute.x + local.x, parent_absolute.y + local.y), size: Vector2::new(size.x, size.y), rotation };
-    state.computed = absolute;
     context.computed.insert(instance.ptr_id(), (instance.clone(), absolute));
     LayoutNode {
         clip_id: result.clip_id,
         clips: result.clips,
         instance,
+        revision,
         kind,
         state,
         modifiers,
@@ -630,7 +722,7 @@ struct Contents {
 fn layout_contents(
     instance: &Instance,
     kind: ElementKind,
-    state: &mut GuiObjectState,
+    state: &GuiObjectState,
     modifiers: &Modifiers,
     local: Vec2,
     size: Vec2,
@@ -697,9 +789,6 @@ fn layout_contents(
         let canvas_v = Vector2::new(canvas.x, canvas.y);
         let window_v = Vector2::new(window.x, window.y);
         let position_v = Vector2::new(position.x, position.y);
-        state.absolute_canvas_size = canvas_v;
-        state.absolute_window_size = window_v;
-        state.canvas_position = position_v;
         context.scrolls.insert(instance.ptr_id(), (instance.clone(), canvas_v, window_v, position_v));
         scroll = Some(ScrollInfo { canvas, window, position, vertical_bar, horizontal_bar });
         (children, extent)
@@ -713,23 +802,40 @@ fn layout_contents(
 }
 
 pub fn layout_layer(layer: &Instance, size: Vec2, origin: Affine2) -> Option<LayoutTree> {
+    layout_layer_counted(layer, size, origin, &mut Snapshots::default()).map(|(tree, _)| tree)
+}
+
+pub fn layout_layer_counted(layer: &Instance, size: Vec2, origin: Affine2, snapshots: &mut Snapshots) -> Option<(LayoutTree, u64)> {
     let state = layer.with_state(|state: &LayerState| state.clone())?;
     let modifiers = gather(layer);
     let scale = modifiers.scale.as_ref().map(|scale| scale.scale.max(0.0)).unwrap_or(1.0);
-    let mut context = Context::default();
+    snapshots.begin();
+    let mut context = Context { snapshots: Some(&mut *snapshots), ..Context::default() };
     let (children, _) = layout_children(layer, &modifiers, Vec2::ZERO, Vec2::ZERO, size, 0.0, scale, origin, &mut context);
-    context.apply();
+    context.snapshots = None;
+    let mut writes = context.apply();
+    snapshots.finish();
     let computed = ComputedRect { position: Vector2::ZERO, size: Vector2::new(size.x, size.y), rotation: 0.0 };
     if state.computed != computed {
         layer.update_state(|current: &mut LayerState| current.computed = computed);
+        writes += 1;
     }
-    Some(LayoutTree { layer: layer.clone(), state, modifiers, size, children })
+    Some((LayoutTree { layer: layer.clone(), state, modifiers, size, children }, writes))
+}
+
+pub fn retransform(nodes: &mut [LayoutNode], parent: Affine2) {
+    for node in nodes {
+        node.transform = place_transform(parent, node.local, node.size, node.state.rotation);
+        let transform = node.transform;
+        retransform(&mut node.children, transform);
+    }
 }
 
 pub fn layout_detached(object: &Instance, size: Vec2) -> Option<LayoutTree> {
     let kind = ElementKind::of(object.class_name())?;
-    let state = object.with_state(|state: &GuiObjectState| state.clone())?;
-    let child = Child { instance: object.clone(), kind, state, modifiers: gather(object), order: 0 };
+    let revision = object.revision();
+    let state = Arc::new(object.with_state(|state: &GuiObjectState| state.clone())?);
+    let child = Child { instance: object.clone(), revision, kind, state, modifiers: Arc::new(gather(object)), order: 0 };
     let mut context = Context::default();
     let base = base_size(&child, size, 1.0);
     let position = resolve2(child.state.position, size, 1.0) - vec(child.state.anchor_point) * base;
