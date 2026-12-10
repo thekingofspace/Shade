@@ -149,6 +149,7 @@ impl Plugin for ShadeCorePlugin {
             .init_resource::<gui::GuiFonts>()
             .init_resource::<gui_world::WorldGuiRenderer>()
             .init_resource::<gui_world::WorldGuiJobs>()
+            .init_resource::<gui_world::WorldGuiChanges>()
             .init_resource::<viewport_frames::ViewportRenderer>()
             .init_resource::<medium::MediumRenderer>()
             .init_resource::<editable_images::EditableTextures>()
@@ -198,14 +199,13 @@ impl Plugin for ShadeCorePlugin {
                         environment::advance_time_of_day,
                         environment::gather_environment,
                         shad::poll_shader_graphs,
-                        viewport_frames::prepare_viewport_frames,
                         (nanite::evaluate_nanite, overlap_box::upload_overlap, parts::render_parts).chain(),
                         (medium::render_media, trails::render_trails).chain(),
                         (terrain::stream_terrain, voxels::render_voxels).chain(),
                         voxels::stamp_shores,
                         blades::render_blades,
                         (editable_images::sync_editable_images, videos::step_videos),
-                        (gui_world::prepare_world_gui, popups::sync_popups, gui::render_gui, preload::prepare_preloads).chain(),
+                        (gui_world::prepare_world_gui, popups::sync_popups, gui::render_gui, gui_world::settle_world_gui, viewport_frames::prepare_viewport_frames, preload::prepare_preloads).chain(),
                         (highlight::render_highlights, post_volumes::render_post_volumes),
                         glow::apply_glow,
                         lights::render_lights,
@@ -222,6 +222,12 @@ impl Plugin for ShadeCorePlugin {
                     .chain(),
             )
             .add_systems(PostUpdate, skinning::sync_skins.before(bevy::transform::TransformSystems::Propagate))
+            .add_systems(
+                PostUpdate,
+                viewport_frames::prune_light_cascades
+                    .after(bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades)
+                    .before(bevy::light::SimulationLightSystems::UpdateLightFrusta),
+            )
             .add_systems(Last, (close_on_exit, display::limit_frame_rate));
     }
 }

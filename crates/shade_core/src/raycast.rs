@@ -450,8 +450,25 @@ pub fn workspace_of(root: &Instance) -> Option<Instance> {
     if root.class_name() == "Workspace" { Some(root.clone()) } else { root.find_first_child_of_class("Workspace") }
 }
 
+pub(crate) fn viewport_parts(workspace: &Instance) -> std::collections::HashSet<usize> {
+    let frames = workspace.cached_class_matching("viewport-frames", &["ViewportFrame"], |instance| instance.class_name() == "ViewportFrame");
+    let mut parts = std::collections::HashSet::new();
+    for frame in frames.iter() {
+        parts.extend(frame.cached_matching("parts", |instance| instance.is_a("BasePart")).iter().map(Instance::ptr_id));
+    }
+    parts
+}
+
+pub fn excluded_parts(workspace: &Instance) -> Arc<std::collections::HashSet<usize>> {
+    cache::excluded(workspace)
+}
+
 pub fn workspace_parts(root: &Instance) -> Vec<BasePart> {
-    workspace_of(root).map(|workspace| workspace.cached_descendants().iter().filter_map(BasePart::cast).collect()).unwrap_or_default()
+    let Some(workspace) = workspace_of(root) else {
+        return Vec::new();
+    };
+    let excluded = cache::excluded(&workspace);
+    workspace.cached_descendants().iter().filter(|instance| excluded.is_empty() || !excluded.contains(&instance.ptr_id())).filter_map(BasePart::cast).collect()
 }
 
 pub fn parts_near(root: &Instance, center: Vec3, reach: f32) -> Vec<BasePart> {

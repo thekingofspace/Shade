@@ -123,6 +123,7 @@ struct Cache {
     clip_stamp: Option<(u64, u64)>,
     clipped: usize,
     overlap: Option<Arc<crate::overlap_box::Snapshot>>,
+    excluded: Option<(u64, Arc<HashSet<usize>>)>,
 }
 
 #[derive(Default)]
@@ -158,6 +159,18 @@ fn subtree(instances: &[Instance], budget: Option<usize>) -> Option<Vec<Instance
 }
 
 impl Cache {
+    fn excluded(&mut self, workspace: &Instance) -> Arc<HashSet<usize>> {
+        let structure = workspace.subtree_revision();
+        if let Some((known, excluded)) = &self.excluded
+            && *known == structure
+        {
+            return excluded.clone();
+        }
+        let excluded = Arc::new(super::viewport_parts(workspace));
+        self.excluded = Some((structure, excluded.clone()));
+        excluded
+    }
+
     fn refresh(&mut self, workspace: &Instance) {
         let parts = super::write_sequence();
         let structure = workspace.subtree_revision();
@@ -212,12 +225,10 @@ impl Cache {
 
     fn restructure(&mut self, workspace: &Instance) {
         let descendants = workspace.cached_descendants();
+        let excluded = self.excluded(workspace);
+        let hittable = |instance: &&Instance| instance.class().inherits(&BASE_PART) && (excluded.is_empty() || !excluded.contains(&instance.ptr_id()));
         let mut known = self.ordered.iter();
-        let unchanged = descendants
-            .iter()
-            .filter(|instance| instance.class().inherits(&BASE_PART))
-            .all(|instance| known.next().is_some_and(|(id, _)| *id == instance.ptr_id()))
-            && known.next().is_none();
+        let unchanged = descendants.iter().filter(hittable).all(|instance| known.next().is_some_and(|(id, _)| *id == instance.ptr_id())) && known.next().is_none();
         if unchanged {
             return;
         }
@@ -227,10 +238,7 @@ impl Cache {
         let mut seen = vec![false; entries.len()];
         let mut ordered = Vec::with_capacity(previous.len() + 16);
         let mut cursor = 0;
-        for instance in descendants.iter() {
-            if !instance.class().inherits(&BASE_PART) {
-                continue;
-            }
+        for instance in descendants.iter().filter(hittable) {
             let id = instance.ptr_id();
             let order = ordered.len() as u32;
             let slot = match previous.get(cursor) {
@@ -451,6 +459,13 @@ pub(crate) fn prepare(workspace: &Instance, filter: &RayFilter) -> Option<(RaySc
     cache.refresh(workspace);
     let listed = cache.listed(filter);
     Some((cache.scene(), listed))
+}
+
+pub(crate) fn excluded(workspace: &Instance) -> Arc<HashSet<usize>> {
+    match slot_of(workspace) {
+        Some(slot) => slot.lock().excluded(workspace),
+        None => Arc::new(super::viewport_parts(workspace)),
+    }
 }
 
 pub(crate) fn release_removed(workspace: &Instance) {

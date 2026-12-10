@@ -214,9 +214,11 @@ pub fn dispatch_queries(
     let mut readbacks = Vec::new();
     if !part_requests.is_empty() {
         let workspace = active.as_ref().and_then(|game| game.find_first_child_of_class("Workspace"));
+        let excluded = workspace.as_ref().map(crate::raycast::excluded_parts).unwrap_or_default();
         let candidates: Vec<(BasePart, BasePartState)> = visuals
             .iter()
             .filter(|visual| workspace.as_ref().is_some_and(|workspace| visual.0.instance().is_descendant_of(workspace)) && visual.0.class_name() != "Union")
+            .filter(|visual| excluded.is_empty() || !excluded.contains(&visual.0.instance().ptr_id()))
             .map(|visual| (visual.0.clone(), visual.0.read(Clone::clone)))
             .filter(|(_, state)| state.can_query)
             .collect();

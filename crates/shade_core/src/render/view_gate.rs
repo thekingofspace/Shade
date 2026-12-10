@@ -61,6 +61,10 @@ fn count_waiting(cache: Res<PipelineCache>) {
     RENDERED.store(frame, Ordering::Release);
 }
 
+pub fn rendered_frames() -> u64 {
+    RENDERED.load(Ordering::Acquire)
+}
+
 pub fn ready(since_frame: u64) -> bool {
     let rendered = RENDERED.load(Ordering::Acquire);
     rendered >= since_frame + SETTLE_FRAMES && LAST_BUSY.load(Ordering::Acquire) + CLEAN_FRAMES <= rendered

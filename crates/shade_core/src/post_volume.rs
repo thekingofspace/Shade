@@ -137,9 +137,13 @@ pub fn resolve(workspace: &Instance) -> Resolution {
     order.sort_by_key(|index| volumes[*index].target.ancestors().count());
     let mut owners: HashMap<usize, usize> = HashMap::new();
     let mut parts: Vec<BasePart> = Vec::new();
+    let excluded = if volumes.is_empty() { Default::default() } else { crate::raycast::excluded_parts(workspace) };
     for index in order {
         let target = &volumes[index].target;
         let mut claim = |part: BasePart| {
+            if excluded.contains(&part.ptr_id()) {
+                return;
+            }
             if owners.insert(part.ptr_id(), index).is_none() {
                 parts.push(part);
             }

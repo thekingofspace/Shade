@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bevy::input::keyboard::KeyboardInput;
@@ -38,8 +38,8 @@ impl HitEntry {
     }
 }
 
-static HITS: LazyLock<RwLock<Vec<HitEntry>>> = LazyLock::new(|| RwLock::new(Vec::new()));
-static WIDGET_HITS: LazyLock<RwLock<HashMap<usize, Vec<HitEntry>>>> = LazyLock::new(|| RwLock::new(HashMap::new()));
+static HITS: LazyLock<RwLock<Vec<Arc<Vec<HitEntry>>>>> = LazyLock::new(|| RwLock::new(Vec::new()));
+static WIDGET_HITS: LazyLock<RwLock<HashMap<usize, Arc<Vec<HitEntry>>>>> = LazyLock::new(|| RwLock::new(HashMap::new()));
 static CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);
 static POINTER_OVER_GUI: AtomicBool = AtomicBool::new(false);
 static POINTER_CAPTURED: AtomicBool = AtomicBool::new(false);
@@ -72,7 +72,7 @@ fn walk(node: &LayoutNode, clips: &mut HashMap<usize, (Affine2, Vec2)>) {
     }
 }
 
-fn entries_for(tree: &LayoutTree) -> Vec<HitEntry> {
+pub fn entries_for(tree: &LayoutTree) -> Vec<HitEntry> {
     let mut entries = Vec::new();
     let mut clips = HashMap::new();
     for node in &tree.children {
@@ -94,7 +94,15 @@ fn entries_for(tree: &LayoutTree) -> Vec<HitEntry> {
 }
 
 pub fn publish_widgets(trees: &[LayoutTree]) {
-    *WIDGET_HITS.write() = trees.iter().map(|tree| (tree.layer.ptr_id(), entries_for(tree))).collect();
+    publish_widget_entries(trees.iter().map(|tree| (tree.layer.ptr_id(), Arc::new(entries_for(tree)))).collect());
+}
+
+pub fn publish_widget_entries(entries: HashMap<usize, Arc<Vec<HitEntry>>>) {
+    let mut current = WIDGET_HITS.write();
+    let same = current.len() == entries.len() && entries.iter().all(|(key, list)| current.get(key).is_some_and(|known| Arc::ptr_eq(known, list)));
+    if !same {
+        *current = entries;
+    }
 }
 
 pub fn widget_hits_at(widget: &Instance, point: Vec2) -> Vec<HitEntry> {
@@ -102,34 +110,23 @@ pub fn widget_hits_at(widget: &Instance, point: Vec2) -> Vec<HitEntry> {
 }
 
 pub fn publish<'a>(trees: impl IntoIterator<Item = &'a LayoutTree>) {
-    let mut entries = Vec::new();
-    for tree in trees {
-        let mut clips = HashMap::new();
-        for node in &tree.children {
-            walk(node, &mut clips);
-        }
-        for node in draw_order(tree) {
-            let sink = node.modifiers.sink.as_ref().filter(|(_, state)| state.interactable).map(|(instance, _)| instance.clone());
-            let scroll = (node.kind == super::layout::ElementKind::Scrolling && node.state.scrolling_enabled).then_some(node.state.scrolling_direction);
-            entries.push(HitEntry {
-                instance: node.instance.clone(),
-                inverse: node.transform.inverse(),
-                size: node.size,
-                clips: node.clipped_by.iter().filter_map(|id| clips.get(id).copied()).collect(),
-                sink,
-                scroll,
-            });
-        }
+    publish_entries(trees.into_iter().map(|tree| Arc::new(entries_for(tree))).collect());
+}
+
+pub fn publish_entries(entries: Vec<Arc<Vec<HitEntry>>>) {
+    let mut current = HITS.write();
+    let same = current.len() == entries.len() && current.iter().zip(&entries).all(|(known, list)| Arc::ptr_eq(known, list));
+    if !same {
+        *current = entries;
     }
-    *HITS.write() = entries;
 }
 
 pub fn hit_entries() -> Vec<HitEntry> {
-    HITS.read().clone()
+    HITS.read().iter().flat_map(|list| list.iter().cloned()).collect()
 }
 
 pub fn hits_at(point: Vec2) -> Vec<HitEntry> {
-    HITS.read().iter().rev().filter(|entry| entry.contains(point)).cloned().collect()
+    HITS.read().iter().rev().flat_map(|list| list.iter().rev()).filter(|entry| entry.contains(point)).cloned().collect()
 }
 
 pub fn objects_in_area(center: Vec2, size: Vec2, rotation: f32) -> Vec<Instance> {
@@ -139,6 +136,7 @@ pub fn objects_in_area(center: Vec2, size: Vec2, rotation: f32) -> Vec<Instance>
     HITS.read()
         .iter()
         .rev()
+        .flat_map(|list| list.iter().rev())
         .filter(|entry| {
             crate::overlap::rectangles_overlap(corners(&entry.inverse.inverse(), entry.size), query)
                 && entry.clips.iter().all(|(inverse, size)| crate::overlap::rectangles_overlap(corners(&inverse.inverse(), *size), query))
@@ -148,7 +146,7 @@ pub fn objects_in_area(center: Vec2, size: Vec2, rotation: f32) -> Vec<Instance>
 }
 
 pub fn entry_for(instance: &Instance) -> Option<HitEntry> {
-    HITS.read().iter().find(|entry| &entry.instance == instance).cloned()
+    HITS.read().iter().flat_map(|list| list.iter()).find(|entry| &entry.instance == instance).cloned()
 }
 
 pub fn objects_at(point: Vec2) -> Vec<Instance> {
