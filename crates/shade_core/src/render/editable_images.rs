@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
@@ -8,10 +9,15 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use parking_lot::RwLock;
 
 static TEXTURES: LazyLock<RwLock<HashMap<String, (Handle<Image>, UVec2)>>> = LazyLock::new(|| RwLock::new(HashMap::new()));
+static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Resource, Default)]
 pub struct EditableTextures {
     uploaded: HashMap<String, (Handle<Image>, u64)>,
+}
+
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::Acquire)
 }
 
 pub fn lookup(path: &str) -> Option<(Handle<Image>, UVec2)> {
@@ -64,5 +70,11 @@ pub fn sync_editable_images(mut textures: ResMut<EditableTextures>, mut images: 
         }
         keep
     });
-    *TEXTURES.write() = table;
+    let mut current = TEXTURES.write();
+    let reshaped = current.len() != table.len() || table.iter().any(|(path, (handle, _))| current.get(path).is_none_or(|(known, _)| known.id() != handle.id()));
+    *current = table;
+    drop(current);
+    if reshaped {
+        GENERATION.fetch_add(1, Ordering::AcqRel);
+    }
 }

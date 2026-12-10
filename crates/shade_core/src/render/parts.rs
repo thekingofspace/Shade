@@ -569,7 +569,7 @@ fn shader_textures_ready(compiled: &CompiledShader, overrides: Option<&ShaderTex
             Some(path) => path.clone(),
             None => name.and_then(|name| fallback(name)).map(|(path, _)| path).unwrap_or_else(|| path.clone()),
         };
-        !path.starts_with(crate::editable::image::PREFIX) && (path.trim().is_empty() || images[slot].is_some())
+        path.trim().is_empty() || images[slot].is_some()
     })
 }
 
@@ -1380,7 +1380,7 @@ pub fn render_parts(
     let root = project.as_ref().map(|project| project.vfs.root().to_path_buf());
     let mut seen_overlays = HashSet::new();
     let manager = Manager::of(&environment.manager);
-    let shader_revision = graphs.revision();
+    let shader_revision = graphs.revision().wrapping_add(super::editable_images::generation().wrapping_mul(0x9E37_79B9_7F4A_7C15));
     let changed = crate::instance::changes::drain(crate::instance::changes::RENDER);
     let mut table = crate::nanite::table();
     let relevelled = table.take_changed();
@@ -1877,11 +1877,11 @@ pub fn render_parts(
             visual.shadow = Some(shadow);
         }
         let editable = is_mesh && state.mesh_id.starts_with(crate::editable::mesh::PREFIX);
-        let complete = !editable && (!is_mesh || stripped || model_mesh.is_some()) && lod_complete && maps_complete && mesh_texture_complete && tiles_complete;
+        let complete = !(editable && model_meshes.pending.contains(&state.mesh_id)) && (!is_mesh || stripped || model_mesh.is_some()) && lod_complete && maps_complete && mesh_texture_complete && tiles_complete;
         let shader_free = visual.look.as_ref().is_none_or(|look| look.surface.as_ref().is_none_or(|surface| surface.shader.trim().is_empty()));
         let resident = spawned && complete && shadable_count == 0 && ((shader_free && visual.shaded.is_none()) || (visual.shaded.is_some() && shader_ready));
         let classic = resident && plain && visual.look.as_ref().is_some_and(|look| look.surface.is_none());
-        let movable = lod.is_none() && !table.contains(key) && choice.rotation.is_none();
+        let movable = !editable && lod.is_none() && !table.contains(key) && choice.rotation.is_none();
         visual.settled = resident.then(|| Settled {
             structure,
             layers,
