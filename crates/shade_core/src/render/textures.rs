@@ -352,7 +352,7 @@ impl TextureCache {
         let before = self.slots.len();
         self.slots.retain(|key, slot| {
             let recent = used.get(key).is_some_and(|last| frame.saturating_sub(*last) < EVICT_AFTER_FRAMES);
-            recent || matches!(slot, Slot::Loading)
+            recent || matches!(slot, Slot::Loading) || matches!(slot, Slot::Ready(handle) if super::parts::held_elsewhere(handle, 1))
         });
         let slots = &self.slots;
         self.sizes.retain(|key, _| slots.contains_key(key));

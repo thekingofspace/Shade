@@ -82,6 +82,27 @@ struct Look {
     pattern: MaterialPattern,
     authored_base: bool,
     clip: Option<LayerKey>,
+    instanced: bool,
+}
+
+fn shared_transparency(transparency: f32) -> f32 {
+    if 1.0 - transparency < 1.0 { 0.5 } else { transparency }
+}
+
+fn instanced_look(look: Look) -> Look {
+    Look {
+        color: Color3::WHITE,
+        transparency: shared_transparency(look.transparency),
+        surface: look.surface.map(|surface| MaterialState { color: Color3::WHITE, ..surface }),
+        instanced: true,
+        ..look
+    }
+}
+
+fn instanceable(look: &Look) -> bool {
+    let color = surface_color(look);
+    let unit = |value: f32| (0.0..=1.0).contains(&value);
+    unit(color.r) && unit(color.g) && unit(color.b) && look.surface.as_ref().is_none_or(|surface| surface.emits() || surface.glow <= 0.0)
 }
 
 const GLOW_TAG: u32 = 1 << 30;
@@ -246,8 +267,10 @@ impl TiledMeshes {
         self.frame += 1;
         let frame = self.frame;
         let mut removed = Vec::new();
-        self.entries.retain(|_, entry| {
-            let keep = frame.saturating_sub(entry.last_used) < MESH_EVICT_FRAMES;
+        let latest = &self.latest;
+        self.entries.retain(|key, entry| {
+            let own = 1 + usize::from(latest.get(&key.0) == Some(&entry.handle));
+            let keep = frame.saturating_sub(entry.last_used) < MESH_EVICT_FRAMES || held_elsewhere(&entry.handle, own);
             if !keep {
                 meshes.remove(&entry.handle);
                 removed.push(entry.handle.id());
@@ -325,9 +348,74 @@ struct Visual {
     base: Option<NaniteBase>,
     tint: Option<Color3>,
     tag: u32,
+    cold: bool,
+    tint_slot: u32,
 }
 
 type RevisionStamp = Option<(crate::instance::WeakInstance, u64)>;
+
+#[derive(Clone, Copy, PartialEq)]
+struct Manager {
+    enabled: bool,
+    brightness: u32,
+    transmission: bool,
+    triplanar: bool,
+    organic: bool,
+    glow: bool,
+}
+
+impl Manager {
+    fn of(manager: &crate::instance::lighting::LightManagerState) -> Self {
+        Self {
+            enabled: manager.enabled,
+            brightness: manager.brightness.to_bits(),
+            transmission: manager.transmission_enabled,
+            triplanar: manager.triplanar_mapping_enabled,
+            organic: manager.organic_patterns_enabled,
+            glow: manager.glow_enabled,
+        }
+    }
+}
+
+struct RenderKey {
+    size: crate::datatypes::Vector3,
+    color: Color3,
+    transparency: f32,
+    cast_shadow: bool,
+    material: crate::instance::WeakInstance,
+    shape: PartShape,
+    mesh_id: String,
+    texture_id: String,
+    mesh_size: crate::datatypes::Vector3,
+}
+
+impl RenderKey {
+    fn of(state: &BasePartState) -> Self {
+        Self {
+            size: state.size,
+            color: state.color,
+            transparency: state.transparency,
+            cast_shadow: state.cast_shadow,
+            material: state.material.clone(),
+            shape: state.shape,
+            mesh_id: state.mesh_id.clone(),
+            texture_id: state.texture_id.clone(),
+            mesh_size: state.mesh_size,
+        }
+    }
+
+    fn matches(&self, state: &BasePartState) -> bool {
+        self.size == state.size
+            && self.color == state.color
+            && self.transparency == state.transparency
+            && self.cast_shadow == state.cast_shadow
+            && self.material == state.material
+            && self.shape == state.shape
+            && self.mesh_id == state.mesh_id
+            && self.texture_id == state.texture_id
+            && self.mesh_size == state.mesh_size
+    }
+}
 
 struct Settled {
     structure: u64,
@@ -338,10 +426,20 @@ struct Settled {
     union: RevisionStamp,
     material: RevisionStamp,
     visible: bool,
-    manager: (bool, u32),
+    manager: Manager,
     lod: Option<CellLod>,
     clip: Option<LayerKey>,
     style: u64,
+    key: RenderKey,
+    scale: Vec3,
+    movable: bool,
+    shaders: Option<u64>,
+}
+
+enum Check {
+    Holds,
+    Moved(crate::datatypes::CFrame),
+    Stale,
 }
 
 fn clip_key(instance: &Instance) -> Option<LayerKey> {
@@ -353,26 +451,41 @@ fn stamp_holds(stamp: &RevisionStamp) -> bool {
 }
 
 impl Settled {
-    fn holds(&mut self, instance: &Instance, structure: u64, layers: u64, visible: bool, manager: (bool, u32), style: u64) -> bool {
+    #[allow(clippy::too_many_arguments)]
+    fn check(&mut self, part: &BasePart, structure: u64, layers: u64, visible: bool, manager: Manager, style: u64, shaders: u64) -> Check {
+        let instance = crate::instance::ClassHandle::instance(part);
         if self.visible != visible
             || self.manager != manager
-            || self.revision != instance.revision()
+            || self.shaders.is_some_and(|revision| revision != shaders)
             || self.children != instance.children_revision()
             || !stamp_holds(&self.material)
             || !stamp_holds(&self.union)
         {
-            return false;
+            return Check::Stale;
         }
         if self.structure != structure || self.layers != layers || self.style != style {
             let union = crate::instance::parts::union_ancestor(instance).map(|union| union.downgrade());
             if super::viewport_frames::layer_for(instance) != self.layer || union != self.union.as_ref().map(|(weak, _)| weak.clone()) || clip_key(instance) != self.clip {
-                return false;
+                return Check::Stale;
             }
             self.structure = structure;
             self.layers = layers;
             self.style = style;
         }
-        true
+        let revision = instance.revision();
+        if self.revision == revision {
+            return Check::Holds;
+        }
+        if !self.movable {
+            return Check::Stale;
+        }
+        match part.read(|state| self.key.matches(state).then_some(state.cframe)) {
+            Some(cframe) => {
+                self.revision = revision;
+                Check::Moved(cframe)
+            }
+            None => Check::Stale,
+        }
     }
 }
 
@@ -431,6 +544,17 @@ pub(super) fn shader_textures_with(
         };
     }
     slots
+}
+
+fn shader_textures_ready(compiled: &CompiledShader, overrides: Option<&ShaderTextures>, fallback: &dyn Fn(&str) -> Option<(String, MapKind)>, images: &[Option<Handle<Image>>; 4]) -> bool {
+    compiled.textures.iter().enumerate().take(4).all(|(slot, path)| {
+        let name = compiled.texture_names.get(slot).filter(|name| !name.is_empty());
+        let path = match name.and_then(|name| overrides?.get(name)) {
+            Some(path) => path.clone(),
+            None => name.and_then(|name| fallback(name)).map(|(path, _)| path).unwrap_or_else(|| path.clone()),
+        };
+        !path.starts_with(crate::editable::image::PREFIX) && (path.trim().is_empty() || images[slot].is_some())
+    })
 }
 
 pub(super) fn texture_mask(textures: &[Option<Handle<Image>>; 4]) -> f32 {
@@ -654,6 +778,7 @@ fn look_hash(look: &Look) -> u64 {
     look.pattern.hash(&mut hasher);
     look.authored_base.hash(&mut hasher);
     look.clip.hash(&mut hasher);
+    look.instanced.hash(&mut hasher);
     look.surface.is_some().hash(&mut hasher);
     if let Some((color, strength)) = look.glow {
         for value in [color.r, color.g, color.b, strength] {
@@ -672,6 +797,7 @@ fn look_material(look: &Look) -> PartMaterial {
     apply_look(&mut material.base, look);
     material.extension.triplanar = look.mapping == TextureMapping::Triplanar && look.textures.any();
     material.extension.organic = organic(look);
+    material.extension.instanced = look.instanced;
     if look.clip.is_some() {
         material.extension.overlap = true;
         material.extension.overlap_key = super::overlap_box::key_vector(look.clip);
@@ -702,11 +828,20 @@ impl ShadLooks {
     }
 }
 
+struct PartTints(ShadParts);
+
+impl Default for PartTints {
+    fn default() -> Self {
+        Self(ShadParts::for_buffer(super::shadow_dither::PART_DATA))
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct PartRenderer {
     looks: LookMaterials,
     shads: ShadLooks,
     parts: ShadParts,
+    tints: PartTints,
     visuals: HashMap<usize, Visual>,
     overlays: HashMap<usize, Overlay>,
     meshes: Option<ShapeMeshes>,
@@ -717,15 +852,15 @@ pub struct PartRenderer {
     batch_materials: HashMap<Option<LayerKey>, (Look, Handle<PartMaterial>)>,
     frame: u64,
     unsettled: HashSet<usize>,
-    cold: std::collections::VecDeque<(u64, usize)>,
-    manager: Option<(bool, u32)>,
+    cold: std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize)>>,
+    manager: Option<Manager>,
     nanite: NaniteAssets,
     glowing: HashSet<usize>,
     overlap_style: u64,
 }
 
 fn batch_look(clip: Option<LayerKey>) -> Look {
-    Look { color: Color3::WHITE, transparency: 0.0, surface: None, textures: Textures::default(), glow: None, repeat: 1.0, mapping: TextureMapping::Tiled, pattern: MaterialPattern::Regular, authored_base: false, clip }
+    Look { color: Color3::WHITE, transparency: 0.0, surface: None, textures: Textures::default(), glow: None, repeat: 1.0, mapping: TextureMapping::Tiled, pattern: MaterialPattern::Regular, authored_base: false, clip, instanced: false }
 }
 
 impl PartRenderer {
@@ -825,6 +960,7 @@ struct LoadedMesh {
     texture: Option<String>,
     last_used: u64,
     source: usize,
+    colored: bool,
 }
 
 struct MeshJob {
@@ -833,6 +969,7 @@ struct MeshJob {
     mesh: Mesh,
     size: Vec3,
     texture: Option<String>,
+    colored: bool,
 }
 
 struct ModelMeshes {
@@ -852,6 +989,13 @@ impl Default for ModelMeshes {
 
 const MESH_EVICT_FRAMES: u64 = 900;
 
+pub(super) fn held_elsewhere<A: Asset>(handle: &Handle<A>, own: usize) -> bool {
+    match handle {
+        Handle::Strong(strong) => std::sync::Arc::strong_count(strong) > own,
+        Handle::Uuid(..) => false,
+    }
+}
+
 impl ModelMeshes {
     fn build(&mut self, mesh_id: &str, data: std::sync::Arc<crate::mesh::MeshData>) {
         self.pending.insert(mesh_id.to_string());
@@ -859,7 +1003,7 @@ impl ModelMeshes {
         let id = mesh_id.to_string();
         crate::tasks::spawn_blocking(move || {
             let mesh = data.to_bevy();
-            let _ = sender.send(MeshJob { id, source: std::sync::Arc::as_ptr(&data) as usize, mesh, size: data.size, texture: data.texture.clone() });
+            let _ = sender.send(MeshJob { id, source: std::sync::Arc::as_ptr(&data) as usize, mesh, size: data.size, texture: data.texture.clone(), colored: data.colors.is_some() });
         });
     }
 
@@ -892,6 +1036,10 @@ impl ModelMeshes {
         None
     }
 
+    fn colored(&self, mesh_id: &str) -> bool {
+        self.loaded.get(mesh_id).is_some_and(|entry| entry.colored)
+    }
+
     fn poll(&mut self, meshes: &mut Assets<Mesh>) {
         for job in self.receiver.try_iter() {
             self.pending.remove(&job.id);
@@ -900,13 +1048,14 @@ impl ModelMeshes {
                     entry.source = job.source;
                     entry.size = job.size;
                     entry.texture = job.texture;
+                    entry.colored = job.colored;
                     if let Some(mut mesh) = meshes.get_mut(&entry.handle) {
                         *mesh = job.mesh;
                     }
                 }
                 None => {
                     let handle = meshes.add(job.mesh);
-                    self.loaded.insert(job.id, LoadedMesh { handle, size: job.size, texture: job.texture, last_used: self.frame, source: job.source });
+                    self.loaded.insert(job.id, LoadedMesh { handle, size: job.size, texture: job.texture, last_used: self.frame, source: job.source, colored: job.colored });
                 }
             }
         }
@@ -917,7 +1066,7 @@ impl ModelMeshes {
         self.frame += 1;
         let frame = self.frame;
         self.loaded.retain(|_, entry| {
-            let keep = frame.saturating_sub(entry.last_used) < MESH_EVICT_FRAMES;
+            let keep = frame.saturating_sub(entry.last_used) < MESH_EVICT_FRAMES || held_elsewhere(&entry.handle, 1);
             if !keep {
                 meshes.remove(&entry.handle);
             }
@@ -1082,6 +1231,18 @@ fn mesh_state(mesh_id: &str, root: Option<&Path>) -> ItemState {
     }
 }
 
+fn resolve_complete(cache: &mut TextureCache, root: Option<&Path>, surface: &MaterialState) -> (Textures, bool) {
+    let textures = resolve_textures(cache, root, surface);
+    let wanted = |path: &str| !path.trim().is_empty();
+    let complete = (!wanted(&surface.color_map) || textures.base.is_some())
+        && (!wanted(&surface.normal_map) || textures.normal.is_some())
+        && (!wanted(&surface.occlusion_map) || textures.occlusion.is_some())
+        && (!wanted(&surface.emissive_map) || textures.emissive.is_some())
+        && (!wanted(&surface.height_map) || textures.depth.is_some())
+        && (!(wanted(&surface.roughness_map) || wanted(&surface.metalness_map)) || textures.metal_roughness.is_some());
+    (textures, complete)
+}
+
 fn resolve_textures(cache: &mut TextureCache, root: Option<&Path>, surface: &MaterialState) -> Textures {
     let Some(root) = root else {
         return Textures::default();
@@ -1103,7 +1264,7 @@ fn resolve_textures(cache: &mut TextureCache, root: Option<&Path>, surface: &Mat
 fn apply_look(material: &mut StandardMaterial, look: &Look) {
     let color = surface_color(look);
     let alpha = 1.0 - look.transparency;
-    material.base_color = color.to_bevy_alpha(alpha);
+    material.base_color = color.to_bevy_alpha(if look.instanced { 1.0 } else { alpha });
     let transmission = look.surface.as_ref().map(|surface| surface.transmission.clamp(0.0, 1.0)).unwrap_or(0.0);
     material.alpha_mode = if alpha < 1.0 {
         AlphaMode::Blend
@@ -1192,7 +1353,7 @@ pub fn render_parts(
     let sweep = tracked.resynced;
     for key in &tracked.removed {
         if let Some(visual) = renderer.visuals.remove(key) {
-            release_visual(*key, visual, &mut renderer.looks, &mut renderer.batches, &mut renderer.unsettled, &mut renderer.glowing, &mut renderer.shads, &mut renderer.parts, &mut commands, &mut materials, &mut shaded);
+            release_visual(*key, visual, &mut renderer.looks, &mut renderer.batches, &mut renderer.unsettled, &mut renderer.glowing, &mut renderer.shads, &mut renderer.parts, &mut renderer.tints.0, &mut commands, &mut materials, &mut shaded);
         }
     }
     for key in &tracked.moved {
@@ -1202,7 +1363,8 @@ pub fn render_parts(
     }
     let root = project.as_ref().map(|project| project.vfs.root().to_path_buf());
     let mut seen_overlays = HashSet::new();
-    let manager = (environment.manager.enabled, environment.manager.brightness.to_bits());
+    let manager = Manager::of(&environment.manager);
+    let shader_revision = graphs.revision();
     let changed = crate::instance::changes::drain(crate::instance::changes::RENDER);
     let mut table = crate::nanite::table();
     let relevelled = table.take_changed();
@@ -1233,10 +1395,13 @@ pub fn render_parts(
         work.extend(tracked.moved.iter().copied());
         work.extend(tracked.parents.iter().copied());
         work.extend(renderer.unsettled.iter().copied());
-        while let Some(&(due, key)) = renderer.cold.front()
+        while let Some(&std::cmp::Reverse((due, key))) = renderer.cold.peek()
             && due <= renderer.frame
         {
-            renderer.cold.pop_front();
+            renderer.cold.pop();
+            if let Some(visual) = renderer.visuals.get_mut(&key) {
+                visual.cold = false;
+            }
             work.push(key);
         }
         work.extend(relevelled.iter().copied());
@@ -1261,21 +1426,50 @@ pub fn render_parts(
         let settled_lod = table.lod(key);
         if let Some(visual) = renderer.visuals.get_mut(&key)
             && let Some(settled) = visual.settled.as_mut()
-            && settled.holds(crate::instance::ClassHandle::instance(part), structure, layers, visible, manager, overlap_style)
         {
-            let current = settled.lod == settled_lod;
-            if current || restyle(key, visual, settled_lod, nanite, &mut renderer.batches, shape_meshes, &mut meshes, &mut entities, &mut commands) {
-                if let Some(settled) = visual.settled.as_mut() {
-                    settled.lod = settled_lod;
+            match settled.check(part, structure, layers, visible, manager, overlap_style, shader_revision) {
+                Check::Holds => {
+                    let current = settled.lod == settled_lod;
+                    if current || restyle(key, visual, settled_lod, nanite, &mut renderer.batches, shape_meshes, &mut meshes, &mut entities, &mut commands) {
+                        if let Some(settled) = visual.settled.as_mut() {
+                            settled.lod = settled_lod;
+                        }
+                        if visual.batch.is_none()
+                            && let Some(member) = &visual.batchable
+                        {
+                            if renderer.frame >= visual.settled_frame + super::batches::COLD_FRAMES {
+                                let batch_key = BatchKey::of(member);
+                                visual.batch = Some((batch_key, renderer.batches.join(batch_key, key, member.clone())));
+                            } else if !visual.cold {
+                                renderer.cold.push(std::cmp::Reverse((visual.settled_frame + super::batches::COLD_FRAMES, key)));
+                                visual.cold = true;
+                            }
+                        }
+                        continue;
+                    }
                 }
-                if visual.batch.is_none()
-                    && renderer.frame >= visual.settled_frame + super::batches::COLD_FRAMES
-                    && let Some(member) = &visual.batchable
-                {
-                    let batch_key = BatchKey::of(member);
-                    visual.batch = Some((batch_key, renderer.batches.join(batch_key, key, member.clone())));
+                Check::Moved(cframe) if visual.batch.is_none() && settled.lod.is_none() && settled_lod.is_none() && !table.contains(key) => {
+                    let mut transform = cframe.to_transform();
+                    transform.scale = settled.scale;
+                    if let Ok((mut current, _, _)) = entities.get_mut(visual.entity)
+                        && *current != transform
+                    {
+                        *current = transform;
+                    }
+                    if let Some(member) = visual.batchable.as_mut() {
+                        member.transform = transform;
+                    }
+                    if let Some(base) = visual.base.as_mut() {
+                        base.transform = transform;
+                    }
+                    visual.settled_frame = renderer.frame;
+                    if visual.batchable.is_some() && !visual.cold {
+                        renderer.cold.push(std::cmp::Reverse((renderer.frame + super::batches::COLD_FRAMES, key)));
+                        visual.cold = true;
+                    }
+                    continue;
                 }
-                continue;
+                _ => {}
             }
             visual.settled = None;
         }
@@ -1288,6 +1482,7 @@ pub fn render_parts(
         let union = crate::instance::parts::union_ancestor(instance);
         let union_stamp = union.as_ref().map(|union| (union.downgrade(), union.revision()));
         let mut state = part.read(Clone::clone);
+        let render_key = RenderKey::of(&state);
         let material_stamp = state.material.upgrade().map(|material| (state.material.clone(), material.revision()));
         if let Some(union) = &union
             && let Some((color, use_part_color)) = union.with_state(|union: &BasePartState| (union.color, union.use_part_color))
@@ -1314,6 +1509,8 @@ pub fn render_parts(
                 base: None,
                 tint: None,
                 tag: 0,
+                cold: false,
+                tint_slot: 0,
             }
         });
         if let Some((batch_key, membership)) = visual.batch.take() {
@@ -1362,6 +1559,7 @@ pub fn render_parts(
         let culled = visible && lod.is_some_and(|lod| lod.culled);
         let shown = shown_base && !culled;
         let texture_id = if is_mesh && !stripped { Some(state.texture_id.clone()).filter(|id| !id.is_empty()) } else { None };
+        let wants_mesh_texture = texture_id.is_some();
         let mesh_texture = texture_id.and_then(|id| map_path(root.as_deref()?, &id)).and_then(|path| textures.get(TextureKey::Image { path, srgb: true }));
         let surface = state.material().and_then(|material| material.with_state(|surface: &MaterialState| surface.clone())).map(|mut surface| {
             if !environment.manager.transmission_enabled {
@@ -1372,11 +1570,12 @@ pub fn render_parts(
         let texture = crate::instance::ClassHandle::instance(&part)
             .find_first_child_of_class("Texture")
             .and_then(|texture| texture.with_state(|texture: &TextureState| texture.clone()));
-        let mut resolved = match &texture {
-            _ if stripped => Textures::default(),
-            Some(texture) => resolve_textures(&mut textures, root.as_deref(), &texture_surface(texture)),
-            None => surface.as_ref().map(|surface| resolve_textures(&mut textures, root.as_deref(), surface)).unwrap_or_default(),
+        let (mut resolved, maps_complete) = match &texture {
+            _ if stripped => (Textures::default(), true),
+            Some(texture) => resolve_complete(&mut textures, root.as_deref(), &texture_surface(texture)),
+            None => surface.as_ref().map(|surface| resolve_complete(&mut textures, root.as_deref(), surface)).unwrap_or((Textures::default(), true)),
         };
+        let mesh_texture_complete = !wants_mesh_texture || mesh_texture.is_some();
         let authored_base = resolved.base.is_none() && mesh_texture.is_some();
         if resolved.base.is_none() {
             resolved.base = mesh_texture;
@@ -1421,12 +1620,17 @@ pub fn render_parts(
             (Some(_), Some(detail)) => nanite.lods.get(&state.mesh_id, detail),
             _ => None,
         };
+        let lod_complete = match (&model_mesh, lod.and_then(|lod| lod.mesh_detail())) {
+            (Some(_), Some(detail)) => lod_mesh.as_ref().is_some_and(|found| found.detail == detail),
+            _ => true,
+        };
         let desired = if shown && visual.batch.is_none() { Visibility::Inherited } else { Visibility::Hidden };
         let (source, base) = match (&model_mesh, &lod_mesh) {
             (Some(_), Some(found)) => (TiledSource::Lod(state.mesh_id.clone(), found.detail), found.handle.clone()),
             (Some((handle, _, _)), None) => (TiledSource::Model(state.mesh_id.clone()), handle.clone()),
             (None, _) => (TiledSource::Shape(state.shape), variant.unwrap_or_else(|| shape_meshes.get(state.shape))),
         };
+        let first_source = tiles.then(|| source.clone());
         let chosen = if tiles {
             let lod_data = lod_mesh.as_ref().map(|found| &found.data);
             tiled_meshes
@@ -1436,6 +1640,7 @@ pub fn render_parts(
         } else {
             base
         };
+        let tiles_complete = first_source.is_none_or(|first| tiled_meshes.ready(&first, target.scale));
         let spawned = match entities.get_mut(visual.entity) {
             Ok((mut transform, mut visibility, mut mesh)) => {
                 if *transform != target {
@@ -1512,7 +1717,7 @@ pub fn render_parts(
         }
         let glow = super::lights::part_glow(crate::instance::ClassHandle::instance(&part), &environment.manager);
         let maps = texture.as_ref().map(texture_surface).or_else(|| surface.clone());
-        let look = Look { color, transparency: state.transparency, surface, textures: resolved, glow, repeat, mapping, pattern, authored_base, clip };
+        let look = Look { color, transparency: state.transparency, surface, textures: resolved, glow, repeat, mapping, pattern, authored_base, clip, instanced: false };
         let place = if tiled_maps(&look) { placement_bits(instance.seed(), random_offset, random_rotation) } else { 0 };
         let graph = look
             .surface
@@ -1520,9 +1725,11 @@ pub fn render_parts(
             .filter(|_| !stripped)
             .and_then(|surface| map_path(root.as_deref()?, &surface.shader))
             .and_then(|path| graphs.get(&path, root.as_deref(), &mut shaders));
+        let mut shader_ready = false;
         match (graph, root.as_deref()) {
             (Some(compiled), Some(root)) => {
                 let (desired, mut instance_data) = shad_state(&compiled, &look, maps.as_ref(), place, layer.is_some(), &mut textures, root);
+                shader_ready = shader_textures_ready(&compiled, look.surface.as_ref().map(|surface| &surface.textures), &|name| map_fallback(maps.as_ref(), name), &desired.textures);
                 if !environment.manager.glow_enabled {
                     instance_data.data.y = 0.0;
                 }
@@ -1561,15 +1768,48 @@ pub fn render_parts(
             }
         }
         let tint = (look.surface.is_none() && !look.textures.any()).then_some(look.color);
+        let alpha = 1.0 - look.transparency;
+        let instanced = visual.shaded.is_none()
+            && match tint {
+                Some(_) => alpha < 1.0,
+                None => !(is_mesh && model_meshes.colored(&state.mesh_id)) && instanceable(&look),
+            };
+        let part_color = instanced.then(|| surface_color(&look));
         let look = match tint {
+            Some(_) if instanced => Look { color: Color3::WHITE, transparency: shared_transparency(look.transparency), instanced: true, ..look },
             Some(_) => Look { color: Color3::WHITE, ..look },
+            None if instanced => instanced_look(look),
             None => look,
         };
         let glowing = if environment.manager.glow_enabled { glow_of(&look) } else { 0.0 };
+        let classic_tag = place | if glowing > 0.0 && layer.is_none() { glow_tag(glowing) } else { 0 };
+        match part_color {
+            Some(color) => {
+                let split = |tag: u32| ((tag & 0xFFFF) as f32, (tag >> 16) as f32);
+                let (place_low, place_high) = split(classic_tag);
+                let entry = match tint {
+                    Some(tint) => {
+                        let (tint_low, tint_high) = split(super::shadow_dither::color_tag(tint));
+                        ShadPart { color: Vec4::new(1.0, 1.0, 1.0, alpha), data: Vec4::new(place_low, place_high, tint_low, tint_high) }
+                    }
+                    None => linear_part(color, alpha, Vec4::new(place_low, place_high, 0.0, 0.0)),
+                };
+                if visual.tint_slot == 0 {
+                    visual.tint_slot = renderer.tints.0.allocate(entry);
+                } else {
+                    renderer.tints.0.set(visual.tint_slot, entry);
+                }
+            }
+            None => {
+                renderer.tints.0.release(visual.tint_slot);
+                visual.tint_slot = 0;
+            }
+        }
         let tag = match tint {
+            _ if instanced => visual.tint_slot,
             Some(color) => super::shadow_dither::color_tag(color),
             None if visual.shaded.is_some() => visual.slot,
-            None => place | if glowing > 0.0 && layer.is_none() { glow_tag(glowing) } else { 0 },
+            None => classic_tag,
         };
         if glowing > 0.0 && shown && layer.is_none() {
             renderer.glowing.insert(key);
@@ -1607,7 +1847,13 @@ pub fn render_parts(
             }
             visual.shadow = Some(shadow);
         }
-        visual.settled = (plain && shadable_count == 0 && visual.shaded.is_none() && visual.look.as_ref().is_some_and(|look| look.surface.is_none())).then(|| Settled {
+        let editable = is_mesh && state.mesh_id.starts_with(crate::editable::mesh::PREFIX);
+        let complete = !editable && (!is_mesh || stripped || model_mesh.is_some()) && lod_complete && maps_complete && mesh_texture_complete && tiles_complete;
+        let shader_free = visual.look.as_ref().is_none_or(|look| look.surface.as_ref().is_none_or(|surface| surface.shader.trim().is_empty()));
+        let resident = spawned && complete && shadable_count == 0 && ((shader_free && visual.shaded.is_none()) || (visual.shaded.is_some() && shader_ready));
+        let classic = resident && plain && visual.look.as_ref().is_some_and(|look| look.surface.is_none());
+        let movable = lod.is_none() && !table.contains(key) && choice.rotation.is_none();
+        visual.settled = resident.then(|| Settled {
             structure,
             layers,
             revision,
@@ -1620,11 +1866,15 @@ pub fn render_parts(
             lod,
             clip,
             style: overlap_style,
+            key: render_key,
+            scale: target.scale,
+            movable,
+            shaders: (!shader_free).then_some(shader_revision),
         });
         visual.shown = shown;
         visual.settled_frame = renderer.frame;
-        let batch_base = visual.settled.is_some() && shown_base && layer.is_none() && visual.look.as_ref().is_some_and(|look| look.glow.is_none() && look.transparency <= 0.0);
-        visual.base = visual.settled.is_some().then_some(NaniteBase { shape: state.shape, transform: base_transform, cast_shadow: state.cast_shadow, visible, shown: shown_base, batchable: batch_base });
+        let batch_base = classic && shown_base && layer.is_none() && visual.look.as_ref().is_some_and(|look| look.glow.is_none() && look.transparency <= 0.0);
+        visual.base = classic.then_some(NaniteBase { shape: state.shape, transform: base_transform, cast_shadow: state.cast_shadow, visible, shown: shown_base, batchable: batch_base });
         visual.batchable = visual
             .look
             .as_ref()
@@ -1652,8 +1902,9 @@ pub fn render_parts(
             if let Some(union) = &union {
                 crate::instance::changes::watch(union, feed);
             }
-            if visual.batchable.is_some() && visual.batch.is_none() {
-                renderer.cold.push_back((renderer.frame + super::batches::COLD_FRAMES, key));
+            if visual.batchable.is_some() && visual.batch.is_none() && !visual.cold {
+                renderer.cold.push(std::cmp::Reverse((renderer.frame + super::batches::COLD_FRAMES, key)));
+                visual.cold = true;
             }
         } else {
             renderer.unsettled.insert(key);
@@ -1675,7 +1926,7 @@ pub fn render_parts(
         let stale: Vec<usize> = renderer.visuals.keys().copied().filter(|key| !renderer.tracker.contains(*key)).collect();
         for key in stale {
             if let Some(visual) = renderer.visuals.remove(&key) {
-                release_visual(key, visual, &mut renderer.looks, &mut renderer.batches, &mut renderer.unsettled, &mut renderer.glowing, &mut renderer.shads, &mut renderer.parts, &mut commands, &mut materials, &mut shaded);
+                release_visual(key, visual, &mut renderer.looks, &mut renderer.batches, &mut renderer.unsettled, &mut renderer.glowing, &mut renderer.shads, &mut renderer.parts, &mut renderer.tints.0, &mut commands, &mut materials, &mut shaded);
             }
         }
     }
@@ -1683,6 +1934,7 @@ pub fn render_parts(
         crate::memory::shrink_map(&mut renderer.visuals);
     }
     renderer.parts.upload(&mut buffers);
+    renderer.tints.0.upload(&mut buffers);
     let used = renderer.batches.clips();
     let stale: Vec<Option<LayerKey>> = renderer.batch_materials.keys().filter(|clip| !used.contains(clip)).copied().collect();
     for clip in stale {
@@ -1739,6 +1991,7 @@ fn release_visual(
     glowing: &mut HashSet<usize>,
     shads: &mut ShadLooks,
     slots: &mut ShadParts,
+    tints: &mut ShadParts,
     commands: &mut Commands,
     materials: &mut Assets<PartMaterial>,
     shaded: &mut Assets<ShadMaterial>,
@@ -1759,6 +2012,7 @@ fn release_visual(
         shads.release(state, handle, shaded);
     }
     slots.release(visual.slot);
+    tints.release(visual.tint_slot);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1842,7 +2096,7 @@ mod tests {
     use super::*;
 
     fn look(color: Color3) -> Look {
-        Look { color, transparency: 0.0, surface: None, textures: Textures::default(), glow: None, repeat: 1.0, mapping: TextureMapping::Tiled, pattern: MaterialPattern::Regular, authored_base: false, clip: None }
+        Look { color, transparency: 0.0, surface: None, textures: Textures::default(), glow: None, repeat: 1.0, mapping: TextureMapping::Tiled, pattern: MaterialPattern::Regular, authored_base: false, clip: None, instanced: false }
     }
 
     fn decode_placement(tag: u32) -> Option<(f32, f32, u32)> {
@@ -2082,6 +2336,68 @@ mod tests {
         assert!(key(&textured(MaterialPattern::Organic, TextureMapping::Tiled)).organic);
         let both = key(&textured(MaterialPattern::Organic, TextureMapping::Triplanar));
         assert!(both.organic && both.triplanar);
+    }
+
+    #[test]
+    fn textured_parts_in_many_colours_share_one_instanced_material() {
+        let mut materials = Assets::<PartMaterial>::default();
+        let mut looks = LookMaterials::default();
+        let brick = textured(MaterialPattern::Regular, TextureMapping::Tiled);
+        let handles: Vec<Handle<PartMaterial>> = (0..360)
+            .map(|index| {
+                let tinted = surface(|state| state.color = Color3::new(0.5, 1.0, index as f32 / 359.0));
+                let look = Look { color: Color3::new(index as f32 / 359.0, 0.25, 1.0), surface: Some(tinted), ..brick.clone() };
+                assert!(instanceable(&look));
+                looks.acquire(&instanced_look(look), &mut materials)
+            })
+            .collect();
+        assert_eq!(materials.len(), 1);
+        assert!(handles.iter().all(|handle| *handle == handles[0]));
+        let material = materials.get(&handles[0]).unwrap();
+        assert!(material.extension.instanced);
+        assert_eq!(material.base.base_color, Color::WHITE);
+        assert_ne!(looks.acquire(&brick, &mut materials), handles[0]);
+        assert!(!instanceable(&Look { color: Color3::new(1.5, 0.0, 0.0), ..brick.clone() }));
+        assert!(!instanceable(&Look { surface: Some(surface(|state| state.glow = 1.0)), ..brick.clone() }));
+        let lava = surface(|state| {
+            state.glow = 1.0;
+            state.emissive = Color3::new(1.0, 0.5, 0.0);
+            state.emissive_strength = 2.0;
+        });
+        assert!(instanceable(&Look { surface: Some(lava), ..brick.clone() }));
+        let faded: Vec<Handle<PartMaterial>> = (1..100).map(|index| looks.acquire(&instanced_look(Look { transparency: index as f32 / 100.0, ..brick.clone() }), &mut materials)).collect();
+        assert!(faded.iter().all(|handle| *handle == faded[0]));
+        let faded_material = materials.get(&faded[0]).unwrap();
+        assert_eq!((faded_material.base.alpha_mode, faded_material.base.base_color.alpha()), (AlphaMode::Blend, 1.0));
+        assert_eq!(materials.len(), 2);
+        assert_eq!(shared_transparency(0.0), 0.0);
+        assert_eq!(glow_of(&Look { transparency: shared_transparency(0.3), ..surfaced(surface(|state| state.glow = 2.0)) }), 0.0);
+    }
+
+    #[test]
+    fn caches_keep_entries_that_are_still_drawn() {
+        let mut meshes = Assets::<Mesh>::default();
+        let handle = meshes.add(Cuboid::new(1.0, 1.0, 1.0).mesh().build());
+        assert!(!held_elsewhere(&handle, 1));
+        let drawn = Mesh3d(handle.clone());
+        assert!(held_elsewhere(&handle, 1));
+        assert!(!held_elsewhere(&handle, 2));
+        drop(drawn);
+        assert!(!held_elsewhere(&handle, 1));
+    }
+
+    #[test]
+    fn render_keys_ignore_movement_and_physics_state() {
+        let part = Instance::new("Part").unwrap().cast::<BasePart>().unwrap();
+        let key = part.read(RenderKey::of);
+        part.update(|state| {
+            state.cframe = crate::datatypes::CFrame::from_position(4.0, 5.0, 6.0);
+            state.velocity = crate::datatypes::Vector3::new(1.0, 0.0, 0.0);
+            state.anchored = !state.anchored;
+        });
+        assert!(part.read(|state| key.matches(state)));
+        part.update(|state| state.color = Color3::new(0.1, 0.2, 0.3));
+        assert!(!part.read(|state| key.matches(state)));
     }
 
     #[test]
