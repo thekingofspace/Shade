@@ -7,8 +7,10 @@ use bevy::anti_alias::fxaa::{Fxaa, Sensitivity};
 use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ImageRenderTarget, RenderTarget};
+use bevy::core_pipeline::prepass::{DeferredPrepass, DepthPrepass, MotionVectorPrepass, NormalPrepass};
 use bevy::image::ImageSampler;
 use bevy::pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceTransmission, ScreenSpaceTransmissionQuality};
+use bevy::post_process::motion_blur::MotionBlur;
 use bevy::prelude::*;
 use bevy::render::camera::{MipBias, TemporalJitter};
 use bevy::render::render_resource::TextureFormat;
@@ -229,11 +231,31 @@ pub struct AppliedVisuals {
     sharpening: f32,
 }
 
+#[derive(Component, Clone, Copy, Default, PartialEq, Debug)]
+pub struct AntiAliasingPrepasses {
+    depth: bool,
+    normal: bool,
+    motion: bool,
+}
+
+type AntiAliasingCamera<'a> = (
+    Entity,
+    Option<&'a AppliedVisuals>,
+    Option<&'a AntiAliasingPrepasses>,
+    Has<DepthPrepass>,
+    Has<NormalPrepass>,
+    Has<MotionVectorPrepass>,
+    Has<DeferredPrepass>,
+    Has<MotionBlur>,
+);
+
 pub fn apply_anti_aliasing(
     mut commands: Commands,
     game: Res<ActiveGame>,
     environment: Res<Environment>,
-    cameras: Query<(Entity, Option<&AppliedVisuals>), super::hooks::GameViews>,
+    cameras: Query<AntiAliasingCamera, super::hooks::GameViews>,
+    media: Query<(), With<super::medium::MediumVisual>>,
+    highlights: Query<(), With<super::highlight::HighlightComposite>>,
 ) {
     let settings = settings(&game);
     let realistic = environment.technology == LightingTechnology::Realistic;
@@ -242,13 +264,40 @@ pub fn apply_anti_aliasing(
         AntiAliasingMode::Automatic => AntiAliasingMode::MSAA,
         other => other,
     };
-    let mode = if mode == AntiAliasingMode::MSAA && super::post_extras::reflections_enabled(environment.post.as_ref()) { AntiAliasingMode::FXAA } else { mode };
-    let desired = AppliedVisuals { occlusion: realistic && mode != AntiAliasingMode::MSAA && environment.quality.ambient_occlusion, mode, sharpening: settings.sharpening };
-    for (camera, applied) in &cameras {
+    let reflections = super::post_extras::reflections_enabled(environment.post.as_ref());
+    let mode = if mode == AntiAliasingMode::MSAA && reflections { AntiAliasingMode::FXAA } else { mode };
+    let desired = AppliedVisuals {
+        occlusion: realistic && mode != AntiAliasingMode::MSAA && environment.quality.ambient_occlusion,
+        mode,
+        sharpening: settings.sharpening,
+    };
+    let temporal = mode == AntiAliasingMode::TAA;
+    let depth_wanted_elsewhere = reflections || !media.is_empty() || !highlights.is_empty();
+    let motion_wanted_elsewhere = environment.post.as_ref().is_some_and(|post| post.motion_blur);
+    for (camera, applied, added, has_depth, has_normal, has_motion, deferred, blur) in &cameras {
         if applied == Some(&desired) {
             continue;
         }
+        let mut added = added.copied().unwrap_or_default();
+        if desired.occlusion || temporal {
+            added.depth |= !has_depth;
+        }
+        added.normal |= desired.occlusion && !has_normal;
+        added.motion |= temporal && !has_motion;
         let mut entity = commands.entity(camera);
+        if added.normal && !desired.occlusion {
+            entity.remove::<NormalPrepass>();
+            added.normal = false;
+        }
+        if added.motion && !temporal && !blur && !motion_wanted_elsewhere {
+            entity.remove::<MotionVectorPrepass>();
+            added.motion = false;
+        }
+        if added.depth && !desired.occlusion && !temporal && !deferred && !depth_wanted_elsewhere {
+            entity.remove::<DepthPrepass>();
+            added.depth = false;
+        }
+        entity.insert(added);
         entity.remove::<(ScreenSpaceAmbientOcclusion, Fxaa, TemporalAntiAliasing, TemporalJitter, MipBias, ContrastAdaptiveSharpening)>();
         entity.insert(if mode == AntiAliasingMode::MSAA { Msaa::Sample4 } else { Msaa::Off });
         entity.insert(ScreenSpaceTransmission {
@@ -443,6 +492,55 @@ pub fn exit_after_primary_closed(windows: Query<(), With<PrimaryWindow>>, mut op
         *opened = true;
     } else if *opened {
         commands.write_message(bevy::app::AppExit::Success);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prepasses(app: &App, camera: Entity) -> (bool, bool, bool) {
+        let entity = app.world().entity(camera);
+        (entity.contains::<DepthPrepass>(), entity.contains::<NormalPrepass>(), entity.contains::<ScreenSpaceAmbientOcclusion>())
+    }
+
+    fn set_technology(app: &mut App, technology: LightingTechnology) {
+        app.world_mut().resource_mut::<Environment>().technology = technology;
+        app.update();
+    }
+
+    fn app() -> App {
+        let mut app = App::new();
+        app.init_resource::<ActiveGame>().init_resource::<Environment>().add_systems(Update, apply_anti_aliasing);
+        app
+    }
+
+    #[test]
+    fn prepasses_added_for_ambient_occlusion_leave_with_it() {
+        let mut app = app();
+        let camera = app.world_mut().spawn(GameCamera).id();
+        set_technology(&mut app, LightingTechnology::Realistic);
+        assert_eq!(prepasses(&app, camera), (true, true, true));
+        set_technology(&mut app, LightingTechnology::Soft);
+        assert_eq!(prepasses(&app, camera), (false, false, false), "Soft drops the prepasses SSAO brought");
+        set_technology(&mut app, LightingTechnology::Realistic);
+        assert_eq!(prepasses(&app, camera), (true, true, true));
+        let medium = app.world_mut().spawn(super::super::medium::MediumVisual).id();
+        set_technology(&mut app, LightingTechnology::Soft);
+        assert_eq!(prepasses(&app, camera), (true, false, false), "an effect medium still reads the depth prepass");
+        app.world_mut().despawn(medium);
+        set_technology(&mut app, LightingTechnology::Realistic);
+        set_technology(&mut app, LightingTechnology::Soft);
+        assert_eq!(prepasses(&app, camera), (false, false, false));
+    }
+
+    #[test]
+    fn prepasses_that_were_already_there_stay() {
+        let mut app = app();
+        let camera = app.world_mut().spawn((GameCamera, DepthPrepass)).id();
+        set_technology(&mut app, LightingTechnology::Realistic);
+        set_technology(&mut app, LightingTechnology::Soft);
+        assert_eq!(prepasses(&app, camera), (true, false, false));
     }
 }
 
