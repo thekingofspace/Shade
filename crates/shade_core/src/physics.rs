@@ -541,7 +541,7 @@ fn spawn_assembly(commands: &mut Commands, members: &[BasePart], groups: &crate:
     let root = members.iter().find(|member| member.anchored()).unwrap_or(&members[0]).clone();
     let (root_cframe, velocity) = root.read(|state| (state.cframe, state.velocity));
     let inverse = root_cframe.inverse();
-    let offsets: Vec<(BasePart, CFrame)> = members.iter().map(|member| (member.clone(), inverse * member.cframe())).collect();
+    let offsets: Vec<(BasePart, CFrame)> = members.iter().map(|member| (member.clone(), if *member == root { CFrame::IDENTITY } else { inverse * member.cframe() })).collect();
     let force: Vector3 = members.iter().fold(Vector3::ZERO, |total, member| total + member.force());
     let objects: Vec<Option<crate::instance::physics_object::PhysicsObjectState>> = members.iter().map(|member| crate::instance::physics_object::physics_object_of(member.instance())).collect();
     let tuned = objects.iter().any(Option::is_some);
