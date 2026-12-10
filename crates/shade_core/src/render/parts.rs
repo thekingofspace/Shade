@@ -405,9 +405,12 @@ impl RenderKey {
     }
 
     fn matches(&self, state: &BasePartState) -> bool {
+        self.transparency == state.transparency && self.matches_apart_from_transparency(state)
+    }
+
+    fn matches_apart_from_transparency(&self, state: &BasePartState) -> bool {
         self.size == state.size
             && self.color == state.color
-            && self.transparency == state.transparency
             && self.cast_shadow == state.cast_shadow
             && self.material == state.material
             && self.shape == state.shape
@@ -438,8 +441,12 @@ struct Settled {
 
 enum Check {
     Holds,
-    Moved(crate::datatypes::CFrame),
+    Moved(crate::datatypes::CFrame, Option<f32>),
     Stale,
+}
+
+fn blended(transparency: f32) -> bool {
+    1.0 - transparency < 1.0 && transparency < 1.0
 }
 
 fn clip_key(instance: &Instance) -> Option<LayerKey> {
@@ -479,10 +486,19 @@ impl Settled {
         if !self.movable {
             return Check::Stale;
         }
-        match part.read(|state| self.key.matches(state).then_some(state.cframe)) {
-            Some(cframe) => {
+        let moved = part.read(|state| {
+            if self.key.matches(state) {
+                Some((state.cframe, None))
+            } else if self.key.matches_apart_from_transparency(state) {
+                Some((state.cframe, Some(state.transparency)))
+            } else {
+                None
+            }
+        });
+        match moved {
+            Some((cframe, faded)) => {
                 self.revision = revision;
-                Check::Moved(cframe)
+                Check::Moved(cframe, faded)
             }
             None => Check::Stale,
         }
@@ -1448,7 +1464,20 @@ pub fn render_parts(
                         continue;
                     }
                 }
-                Check::Moved(cframe) if visual.batch.is_none() && settled.lod.is_none() && settled_lod.is_none() && !table.contains(key) => {
+                Check::Moved(cframe, faded)
+                    if visual.batch.is_none()
+                        && settled.lod.is_none()
+                        && settled_lod.is_none()
+                        && !table.contains(key)
+                        && faded.is_none_or(|transparency| visual.tint_slot != 0 && blended(settled.key.transparency) && blended(transparency)) =>
+                {
+                    if let Some(transparency) = faded {
+                        if let Some(mut entry) = renderer.tints.0.get(visual.tint_slot) {
+                            entry.color.w = 1.0 - transparency;
+                            renderer.tints.0.set(visual.tint_slot, entry);
+                        }
+                        settled.key.transparency = transparency;
+                    }
                     let mut transform = cframe.to_transform();
                     transform.scale = settled.scale;
                     if let Ok((mut current, _, _)) = entities.get_mut(visual.entity)
@@ -2399,8 +2428,11 @@ mod tests {
             state.anchored = !state.anchored;
         });
         assert!(part.read(|state| key.matches(state)));
+        part.update(|state| state.transparency = 0.4);
+        assert!(part.read(|state| !key.matches(state) && key.matches_apart_from_transparency(state)));
+        assert!(blended(0.4) && !blended(0.0) && !blended(1.0));
         part.update(|state| state.color = Color3::new(0.1, 0.2, 0.3));
-        assert!(!part.read(|state| key.matches(state)));
+        assert!(!part.read(|state| key.matches_apart_from_transparency(state)));
     }
 
     #[test]
