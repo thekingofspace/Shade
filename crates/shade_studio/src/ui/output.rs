@@ -175,6 +175,12 @@ impl Default for LogCache {
     }
 }
 
+fn release(entries: Vec<OutputEntry>) {
+    if !entries.is_empty() {
+        shade_core::tasks::spawn_blocking(move || drop(entries));
+    }
+}
+
 fn same_entry(a: &OutputEntry, b: &OutputEntry) -> bool {
     a.id == b.id && a.time == b.time && a.message == b.message
 }
@@ -226,7 +232,7 @@ impl LogCache {
         for entry in &entries {
             self.tally.count(entry, true);
         }
-        self.entries = entries;
+        release(std::mem::replace(&mut self.entries, entries));
         self.group_key = None;
         self.groups.clear();
         self.heights.clear();
@@ -238,7 +244,7 @@ impl LogCache {
         for entry in &old[..trimmed] {
             self.tally.count(entry, false);
         }
-        drop(old);
+        release(old);
         for entry in &self.entries[kept..] {
             self.tally.count(entry, true);
         }
