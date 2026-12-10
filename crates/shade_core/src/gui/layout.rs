@@ -922,4 +922,30 @@ mod tests {
         assert!(contains(order[0], Vec2::new(300.0, 300.0)));
         assert!(!contains(order[0], Vec2::new(100.0, 300.0)));
     }
+
+    #[test]
+    fn layout_writes_back_only_changed_absolute_values() {
+        let gui = Instance::new("ScreenGui").unwrap();
+        let holder = frame(&gui, UDim2::from_offset(300.0, 200.0));
+        holder.set_property("Visible", Variant::Bool(false)).unwrap();
+        let inner = frame(&holder, UDim2::from_offset(40.0, 20.0));
+        let mut snapshots = Snapshots::default();
+        let size = Vec2::new(800.0, 600.0);
+        let (_, first) = layout_layer_counted(&gui, size, Affine2::IDENTITY, &mut snapshots).unwrap();
+        assert!(first >= 2);
+        assert_eq!(inner.get_property("AbsoluteSize").unwrap(), Variant::Vector2(Vector2::new(40.0, 20.0)), "hidden subtrees keep their Absolute values");
+        let revisions = (holder.revision(), inner.revision());
+        let (_, again) = layout_layer_counted(&gui, size, Affine2::IDENTITY, &mut snapshots).unwrap();
+        assert_eq!(again, 0);
+        assert_eq!((holder.revision(), inner.revision()), revisions, "unchanged values are not written again");
+        holder.set_property("Position", Variant::UDim2(UDim2::from_offset(10.0, 5.0))).unwrap();
+        let (tree, moved) = layout_layer_counted(&gui, size, Affine2::IDENTITY, &mut snapshots).unwrap();
+        assert_eq!(moved, 2);
+        assert_eq!(inner.get_property("AbsolutePosition").unwrap(), Variant::Vector2(Vector2::new(10.0, 5.0)));
+        assert_eq!(tree.children[0].children[0].absolute.position, Vector2::new(10.0, 5.0));
+        holder.set_property("Visible", Variant::Bool(true)).unwrap();
+        let (tree, shown) = layout_layer_counted(&gui, size, Affine2::IDENTITY, &mut snapshots).unwrap();
+        assert_eq!(shown, 0);
+        assert!(tree.children[0].state.visible);
+    }
 }
