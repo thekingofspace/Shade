@@ -8,6 +8,7 @@ use bevy::shader::{Shader, ShaderRef};
 const SHADER: Handle<Shader> = uuid_handle!("2d7f4c19-8e5b-4a36-b0d2-71c9e3a85f14");
 const COLOR_SHADER: Handle<Shader> = uuid_handle!("8f1e6a42-3c57-4d09-9b2e-5a7d4c1f0e63");
 const TAG_TINT: u32 = 1 << 31;
+pub const PART_DATA: Handle<bevy::render::storage::ShaderBuffer> = uuid_handle!("6c0cdc97-ee9a-421e-996f-bdc1c682aa33");
 
 pub fn color_tag(color: crate::datatypes::Color3) -> u32 {
     let channel = |value: f32| ((value.clamp(0.0, 1.0) * 1023.0).round() as u32) & 1023;
@@ -24,6 +25,7 @@ pub struct ShadowDitherKey {
     pub triplanar: bool,
     pub organic: bool,
     pub overlap: bool,
+    pub instanced: bool,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
@@ -32,21 +34,24 @@ pub struct ShadowDither {
     pub triplanar: bool,
     pub organic: bool,
     pub overlap: bool,
+    pub instanced: bool,
     #[uniform(100)]
     pub overlap_key: UVec4,
     #[storage(101, read_only)]
     pub overlap_data: Handle<bevy::render::storage::ShaderBuffer>,
+    #[storage(102, read_only)]
+    pub part_data: Handle<bevy::render::storage::ShaderBuffer>,
 }
 
 impl Default for ShadowDither {
     fn default() -> Self {
-        Self { triplanar: false, organic: false, overlap: false, overlap_key: UVec4::ZERO, overlap_data: super::overlap_box::OVERLAP_DATA }
+        Self { triplanar: false, organic: false, overlap: false, instanced: false, overlap_key: UVec4::ZERO, overlap_data: super::overlap_box::OVERLAP_DATA, part_data: PART_DATA }
     }
 }
 
 impl From<&ShadowDither> for ShadowDitherKey {
     fn from(extension: &ShadowDither) -> Self {
-        Self { triplanar: extension.triplanar, organic: extension.organic, overlap: extension.overlap }
+        Self { triplanar: extension.triplanar, organic: extension.organic, overlap: extension.overlap, instanced: extension.instanced }
     }
 }
 
@@ -85,6 +90,9 @@ impl MaterialExtension for ShadowDither {
             if key.bind_group_data.organic {
                 fragment.shader_defs.push("SHADE_ORGANIC".into());
             }
+            if key.bind_group_data.instanced {
+                fragment.shader_defs.push("SHADE_PART_DATA".into());
+            }
             if key.bind_group_data.overlap {
                 fragment.shader_defs.push("SHADE_OVERLAP".into());
                 fragment.shader = if prepass { super::overlap_box::PART_PREPASS_SHADER } else { super::overlap_box::PART_COLOR_SHADER };
@@ -110,6 +118,10 @@ impl Plugin for ShadowDitherPlugin {
             .resource_mut::<Assets<Shader>>()
             .insert(COLOR_SHADER.id(), Shader::from_wesl(PART_COLOR_SOURCE, "shade/part_color.wesl"))
             .expect("part color shader handle is free");
+        app.world_mut()
+            .resource_mut::<Assets<bevy::render::storage::ShaderBuffer>>()
+            .insert(PART_DATA.id(), super::shad::ShadParts::initial_data())
+            .expect("part data handle is free");
         app.add_plugins(MaterialPlugin::<PartMaterial>::default());
     }
 }

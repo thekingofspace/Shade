@@ -79,15 +79,24 @@ pub struct ShadParts {
     free: Vec<u32>,
     next: u32,
     dirty: bool,
+    buffer: Handle<ShaderBuffer>,
 }
 
 impl Default for ShadParts {
     fn default() -> Self {
-        Self { entries: vec![ShadPart::DEFAULT; SHAD_PARTS_INITIAL], free: Vec::new(), next: 1, dirty: true }
+        Self::for_buffer(SHAD_PARTS)
     }
 }
 
 impl ShadParts {
+    pub fn for_buffer(buffer: Handle<ShaderBuffer>) -> Self {
+        Self { entries: vec![ShadPart::DEFAULT; SHAD_PARTS_INITIAL], free: Vec::new(), next: 1, dirty: true, buffer }
+    }
+
+    pub fn initial_data() -> ShaderBuffer {
+        ShaderBuffer::new(vec![ShadPart::DEFAULT.packed(); SHAD_PARTS_INITIAL], bevy::asset::RenderAssetUsages::RENDER_WORLD)
+    }
+
     pub fn allocate(&mut self, part: ShadPart) -> u32 {
         let slot = match self.free.pop() {
             Some(slot) => slot,
@@ -143,7 +152,7 @@ impl ShadParts {
         }
         self.dirty = false;
         let data: Vec<[f32; 8]> = self.entries.iter().map(ShadPart::packed).collect();
-        if let Some(mut buffer) = buffers.get_mut(SHAD_PARTS.id()) {
+        if let Some(mut buffer) = buffers.get_mut(self.buffer.id()) {
             *buffer = ShaderBuffer::new(data, bevy::asset::RenderAssetUsages::RENDER_WORLD);
         }
     }
@@ -316,6 +325,7 @@ pub struct ShaderGraphs {
     checking: bool,
     since_check: Duration,
     watched: HashMap<PathBuf, Option<std::time::SystemTime>>,
+    revision: u64,
 }
 
 impl Default for ShaderGraphs {
@@ -330,6 +340,7 @@ impl Default for ShaderGraphs {
             checking: false,
             since_check: Duration::ZERO,
             watched: HashMap::new(),
+            revision: 0,
         }
     }
 }
@@ -416,6 +427,11 @@ impl ShaderGraphs {
     pub fn invalidate(&mut self, path: &Path) {
         self.library.invalidate(path);
         self.watched.remove(path);
+        self.revision += 1;
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     fn tick(&mut self, delta: Duration) {
@@ -445,7 +461,9 @@ impl ShaderGraphs {
 }
 
 pub fn poll_shader_graphs(mut graphs: ResMut<ShaderGraphs>, time: Res<Time>, output: Option<Res<crate::output::OutputSink>>) {
-    graphs.library.poll();
+    if graphs.library.poll() {
+        graphs.revision += 1;
+    }
     graphs.tick(time.delta());
     for error in graphs.library.take_errors() {
         match &output {
@@ -474,7 +492,7 @@ impl Plugin for ShadPlugin {
             .expect("default UI shader handle is free");
         app.world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
-            .insert(SHAD_PARTS.id(), ShaderBuffer::new(vec![ShadPart::DEFAULT.packed(); SHAD_PARTS_INITIAL], bevy::asset::RenderAssetUsages::RENDER_WORLD))
+            .insert(SHAD_PARTS.id(), ShadParts::initial_data())
             .expect("shader part data handle is free");
         app.add_plugins((MaterialPlugin::<ShadMaterial>::default(), bevy::ui_render::prelude::UiMaterialPlugin::<ShadUiMaterial>::default()))
             .init_resource::<ShaderGraphs>();
