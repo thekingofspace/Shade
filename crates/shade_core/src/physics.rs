@@ -1186,13 +1186,14 @@ pub fn solve_welds(settings: Res<SimulationSettings>, game: Res<ActiveGame>, mut
         return;
     }
     let welds = world.index.moving_welds();
+    let framed = world.index.framed_welds().to_vec();
     let epoch = world.index.epoch();
-    if welds.is_empty() || *gate == Some(WeldGate::of(game, true, [&welds, &[]], epoch)) {
+    if welds.is_empty() && framed.is_empty() || *gate == Some(WeldGate::of(game, true, [&welds, &framed], epoch)) {
         return;
     }
     let index = &world.index;
-    let settled = solve_weld_passes(&welds, |part| index.anchored(part.ptr_id()));
-    *gate = settled.then(|| WeldGate::of(game, true, [&welds, &[]], epoch));
+    let settled = solve_weld_passes(&welds, |part| index.anchored(part.ptr_id())) & solve_weld_passes(&framed, |part| index.anchored(part.ptr_id()) || !index.tracks(part.ptr_id()));
+    *gate = settled.then(|| WeldGate::of(game, true, [&welds, &framed], epoch));
 }
 
 fn solve_weld_passes(welds: &[Weld], kinematic: impl Fn(&BasePart) -> bool) -> bool {
@@ -1458,6 +1459,54 @@ mod tests {
         assert!((carried.position().y - 16.0).abs() < 1e-3, "kinematic welds still carry collider-less parts, got {}", carried.position());
         let world = app.world_mut();
         assert_eq!(world.query::<&Collider>().iter(world).count(), 1, "only the wall has a collider");
+    }
+
+    #[test]
+    fn viewport_parts_have_no_physics_but_their_welds_follow() {
+        let _serial = SIMULATION.lock();
+        let game = DataModel::new(None);
+        let workspace = game.workspace().unwrap();
+        let screen = Part::new();
+        screen.set_anchored(true);
+        screen.set_position(Vector3::new(0.0, 5.0, 0.0));
+        screen.set_parent(Some(workspace.instance())).unwrap();
+        let surface = Instance::new("SurfaceGui").unwrap();
+        surface.set_parent(Some(screen.instance())).unwrap();
+        let frame = Instance::new("ViewportFrame").unwrap();
+        frame.set_parent(Some(&surface)).unwrap();
+        let shown = Part::new();
+        shown.set_position(Vector3::new(0.0, 10.0, 0.0));
+        shown.set_parent(Some(&frame)).unwrap();
+        let rider = Part::new();
+        rider.set_position(Vector3::new(0.0, 12.0, 0.0));
+        rider.set_parent(Some(&frame)).unwrap();
+        let weld = Weld::new();
+        weld.attach(&shown, &rider);
+        weld.set_parent(Some(&frame)).unwrap();
+        let mut app = physics_app(&game);
+        app.add_systems(Update, solve_welds.after(sync_assemblies));
+        let frames = |app: &mut App, count: usize| {
+            for _ in 0..count {
+                app.update();
+            }
+        };
+        frames(&mut app, 30);
+        assert_eq!(shown.position(), Vector3::new(0.0, 10.0, 0.0), "an unanchored part in a viewport doesn't fall");
+        assert_eq!(body_entity(&mut app, shown.instance()), None);
+        assert_eq!(collider_of(&mut app, rider.instance()), None);
+        let follows = |expected: Vec3| (rider.position().to_vec3() - expected).length() < 1e-3;
+        shown.set_position(Vector3::new(4.0, 10.0, 0.0));
+        frames(&mut app, 1);
+        assert!(follows(Vec3::new(4.0, 12.0, 0.0)), "welds inside a viewport are still solved, got {}", rider.position());
+        shown.set_parent(Some(workspace.instance())).unwrap();
+        frames(&mut app, 2);
+        assert!(body_entity(&mut app, shown.instance()).is_some(), "leaving the viewport gives the part a body");
+        assert_eq!(body_entity(&mut app, rider.instance()), None);
+        shown.set_parent(Some(&frame)).unwrap();
+        frames(&mut app, 2);
+        assert_eq!(body_entity(&mut app, shown.instance()), None, "entering a viewport drops the body");
+        let world = app.world_mut();
+        assert_eq!(world.query::<&Collider>().iter(world).count(), 1, "only the screen part has a collider");
     }
 
     #[test]
