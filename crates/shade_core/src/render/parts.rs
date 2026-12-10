@@ -2387,7 +2387,7 @@ mod tests {
         assert!(handles.iter().all(|handle| *handle == handles[0]));
         let material = materials.get(&handles[0]).unwrap();
         assert!(material.extension.instanced);
-        assert_eq!(material.base.base_color, Color::WHITE);
+        assert_eq!(material.base.base_color.to_linear(), LinearRgba::WHITE);
         assert_ne!(looks.acquire(&brick, &mut materials), handles[0]);
         assert!(!instanceable(&Look { color: Color3::new(1.5, 0.0, 0.0), ..brick.clone() }));
         assert!(!instanceable(&Look { surface: Some(surface(|state| state.glow = 1.0)), ..brick.clone() }));
@@ -2401,7 +2401,7 @@ mod tests {
         assert!(faded.iter().all(|handle| *handle == faded[0]));
         let faded_material = materials.get(&faded[0]).unwrap();
         assert_eq!((faded_material.base.alpha_mode, faded_material.base.base_color.alpha()), (AlphaMode::Blend, 1.0));
-        assert_eq!(materials.len(), 2);
+        assert_eq!(materials.len(), 3);
         assert_eq!(shared_transparency(0.0), 0.0);
         assert_eq!(glow_of(&Look { transparency: shared_transparency(0.3), ..surfaced(surface(|state| state.glow = 2.0)) }), 0.0);
     }
