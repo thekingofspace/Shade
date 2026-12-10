@@ -49,10 +49,8 @@ impl MeshData {
             mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(skin.joints.clone()));
             mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, skin.weights.clone());
         }
-        match mesh.clone().with_generated_tangents() {
-            Ok(mesh) => mesh,
-            Err(_) => mesh,
-        }
+        let _ = mesh.generate_tangents();
+        mesh
     }
 
     pub fn triangles(&self) -> impl Iterator<Item = [Vec3; 3]> + '_ {
