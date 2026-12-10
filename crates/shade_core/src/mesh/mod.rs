@@ -522,6 +522,9 @@ pub fn release_idle_holds(in_use: &std::collections::HashSet<String>) -> usize {
         }
         released
     };
+    if !released.is_empty() {
+        MESH_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
     released.len()
 }
 
@@ -539,6 +542,12 @@ static MESH_INDEX: LazyLock<Mutex<HashMap<String, IndexedMesh>>> = LazyLock::new
 
 static MESH_INDEX_PRUNE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(64);
 
+static MESH_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn mesh_generation() -> u64 {
+    MESH_GENERATION.load(std::sync::atomic::Ordering::Acquire)
+}
+
 pub fn register_mesh(mesh_id: &str, data: &Arc<MeshData>) {
     let replaced = {
         let mut index = MESH_INDEX.lock();
@@ -548,7 +557,10 @@ pub fn register_mesh(mesh_id: &str, data: &Arc<MeshData>) {
             MESH_INDEX_PRUNE.store((index.len() * 2).max(64), std::sync::atomic::Ordering::Relaxed);
         }
         let entry = index.entry(mesh_id.to_string()).or_default();
-        entry.data = Arc::downgrade(data);
+        if entry.data.as_ptr() != Arc::as_ptr(data) {
+            entry.data = Arc::downgrade(data);
+            MESH_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        }
         entry.idle_since = None;
         entry.hold.upgrade().and_then(|hold| hold.0.lock().replace(data.clone()))
     };

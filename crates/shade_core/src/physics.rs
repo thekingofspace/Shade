@@ -30,6 +30,7 @@ pub struct AssemblyBody {
     wind_factor: f32,
     floaters: Vec<Floater>,
     seen: Option<u64>,
+    _colliders: ColliderUse,
 }
 
 pub struct Floater {
@@ -148,7 +149,7 @@ pub struct PhysicsWorld {
     index: AssemblyIndex,
     bodies: HashMap<u64, Entity>,
     game: Option<usize>,
-    member_bodies: HashMap<usize, Entity>,
+    member_bodies: bevy::platform::collections::HashMap<usize, Entity>,
     dynamic: Vec<Entity>,
     dynamic_set: std::collections::HashSet<Entity>,
 }
@@ -216,21 +217,153 @@ fn discard_feeds() {
     crate::instance::changes::drain(crate::instance::changes::BODIES);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Check {
+    Exact,
+    Loose,
+    Fresh,
+}
+
+#[derive(PartialEq)]
+struct ShapeKey {
+    anchored: bool,
+    can_collide: bool,
+    can_touch: bool,
+    shape: u8,
+    size: [u32; 3],
+    collision_group: String,
+    mesh_id: String,
+}
+
+impl ShapeKey {
+    fn of(state: &BasePartState) -> Self {
+        Self {
+            anchored: state.anchored,
+            can_collide: state.can_collide,
+            can_touch: state.can_touch,
+            shape: state.shape as u8,
+            size: [state.size.x, state.size.y, state.size.z].map(f32::to_bits),
+            collision_group: state.collision_group.clone(),
+            mesh_id: state.mesh_id.clone(),
+        }
+    }
+
+    fn matches(&self, state: &BasePartState) -> bool {
+        self.anchored == state.anchored
+            && self.can_collide == state.can_collide
+            && self.can_touch == state.can_touch
+            && self.shape == state.shape as u8
+            && self.size == [state.size.x, state.size.y, state.size.z].map(f32::to_bits)
+            && self.collision_group == state.collision_group
+            && self.mesh_id == state.mesh_id
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct MeshInputs {
+    data: Option<usize>,
+    ready: bool,
+    detail: Option<u16>,
+}
+
+struct MeshStamp {
+    inputs: MeshInputs,
+    generations: (u64, u64),
+    data: Option<std::sync::Weak<crate::mesh::MeshData>>,
+    group: Option<(WeakInstance, u64)>,
+    ignored: bool,
+}
+
+impl MeshStamp {
+    fn read(part: &BasePart) -> Self {
+        let generations = (crate::mesh::mesh_generation(), collider_generation());
+        let instance = part.instance();
+        let meshed = instance.is_a("MeshPart");
+        let ignored = meshed && crate::instance::nanite::ignored(instance);
+        let group = if meshed && !ignored { crate::instance::nanite::innermost_group(instance) } else { None };
+        if let Some(group) = &group {
+            crate::instance::changes::watch(group, crate::instance::changes::PHYSICS);
+        }
+        let detail = crate::nanite::collision_detail(instance);
+        let (data, ready) = part.read(|state| {
+            let data = crate::mesh::registered_mesh(&state.mesh_id);
+            let ready = data.as_ref().is_some_and(|data| {
+                let (key, scale) = collider_key(state, data, detail);
+                let mut cache = COLLIDERS.lock();
+                let ready = cache.ready.contains_key(&key);
+                if !ready && data.positions.len() >= 4 && data.indices.len() >= 3 {
+                    cache.request(key, (state.mesh_id.clone(), state.anchored, key.3), data.clone(), scale);
+                }
+                ready
+            });
+            (data, ready)
+        });
+        Self {
+            inputs: MeshInputs { data: data.as_ref().map(|data| std::sync::Arc::as_ptr(data) as usize), ready, detail },
+            generations,
+            data: data.as_ref().map(std::sync::Arc::downgrade),
+            group: group.map(|group| (group.downgrade(), group.revision())),
+            ignored,
+        }
+    }
+
+    fn settled(&self) -> bool {
+        self.generations == (crate::mesh::mesh_generation(), collider_generation())
+            && self.data.as_ref().is_none_or(|data| data.strong_count() > 0)
+            && self.group.as_ref().is_none_or(|(group, seen)| group.upgrade().is_some_and(|group| group.revision() == *seen))
+    }
+}
+
 struct PartStamp {
     revision: u64,
     objects: Vec<(WeakInstance, u64)>,
-    volatile: bool,
     hash: u64,
+    shape: ShapeKey,
+    mesh: Option<MeshStamp>,
 }
 
-fn part_hash(part: &BasePart, stamps: &mut HashMap<usize, PartStamp>) -> u64 {
+impl PartStamp {
+    fn objects_current(&self) -> bool {
+        self.objects.iter().all(|(object, seen)| object.upgrade().is_some_and(|object| object.revision() == *seen))
+    }
+
+    fn reuse(&mut self, part: &BasePart, revision: u64, check: Check) -> bool {
+        if check == Check::Fresh || !self.objects_current() {
+            return false;
+        }
+        if check == Check::Exact {
+            return self.mesh.is_none() && self.revision == revision;
+        }
+        if self.revision != revision {
+            if !part.read(|state| self.shape.matches(state)) {
+                return false;
+            }
+            if let Some(mesh) = &self.mesh
+                && mesh.ignored != (part.instance().is_a("MeshPart") && crate::instance::nanite::ignored(part.instance()))
+            {
+                return false;
+            }
+        }
+        if let Some(mesh) = &mut self.mesh
+            && !mesh.settled()
+        {
+            let fresh = MeshStamp::read(part);
+            if fresh.inputs != mesh.inputs {
+                return false;
+            }
+            *mesh = fresh;
+        }
+        self.revision = revision;
+        true
+    }
+}
+
+fn part_hash(part: &BasePart, stamps: &mut bevy::platform::collections::HashMap<usize, PartStamp>, check: Check) -> (u64, bool) {
     let revision = part.revision();
-    if let Some(stamp) = stamps.get(&part.ptr_id())
-        && !stamp.volatile
-        && stamp.revision == revision
-        && stamp.objects.iter().all(|(object, seen)| object.upgrade().is_some_and(|object| object.revision() == *seen))
+    if let Some(stamp) = stamps.get_mut(&part.ptr_id())
+        && stamp.reuse(part, revision, check)
     {
-        return stamp.hash;
+        return (stamp.hash, stamp.mesh.is_some());
     }
     let feed = crate::instance::changes::PHYSICS;
     crate::instance::changes::watch(part.instance(), feed);
@@ -243,12 +376,23 @@ fn part_hash(part: &BasePart, stamps: &mut HashMap<usize, PartStamp>) -> u64 {
             (child.downgrade(), child.revision())
         })
         .collect();
-    let volatile = part.read(|state| !state.mesh_id.is_empty() && shape_matters(state));
+    let (shape, volatile) = part.read(|state| (ShapeKey::of(state), !state.mesh_id.is_empty() && shape_matters(state)));
+    let mesh = volatile.then(|| MeshStamp::read(part));
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    hash_part(part, &mut hasher);
+    hash_part(part, mesh.as_ref().map(|mesh| &mesh.inputs), &mut hasher);
     let hash = hasher.finish();
-    stamps.insert(part.ptr_id(), PartStamp { revision, objects, volatile, hash });
-    hash
+    stamps.insert(part.ptr_id(), PartStamp { revision, objects, hash, shape, mesh });
+    (hash, volatile)
+}
+
+static COLLIDER_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn collider_generation() -> u64 {
+    COLLIDER_GENERATION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn bump_collider_generation() {
+    COLLIDER_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }
 
 pub struct ShadePhysicsPlugin;
@@ -333,20 +477,14 @@ fn shape_matters(state: &BasePartState) -> bool {
     needs_collider(state) || !state.anchored
 }
 
-fn hash_part(part: &BasePart, hasher: &mut impl Hasher) {
+fn hash_part(part: &BasePart, mesh: Option<&MeshInputs>, hasher: &mut impl Hasher) {
     part.ptr_id().hash(hasher);
     part.parent().map(|parent| parent.ptr_id()).hash(hasher);
-    let detail = crate::nanite::collision_detail(part.instance());
-    let mesh = part.read(|state| {
+    part.read(|state| {
         (state.anchored, state.can_collide, state.can_touch, state.shape as u8, &state.collision_group).hash(hasher);
         [state.size.x, state.size.y, state.size.z].map(f32::to_bits).hash(hasher);
-        (!state.mesh_id.is_empty() && shape_matters(state)).then(|| (state.mesh_id.clone(), mesh_collider_ready(state, detail)))
     });
-    if let Some((mesh_id, ready)) = mesh {
-        crate::mesh::registered_mesh(&mesh_id).map(|data| std::sync::Arc::as_ptr(&data) as usize).hash(hasher);
-        ready.hash(hasher);
-        detail.hash(hasher);
-    }
+    mesh.hash(hasher);
     if let Some(object) = crate::instance::physics_object::physics_object_of(part.instance()) {
         [object.mass, object.weight, object.bounciness, object.friction, object.drag, object.wind_influence, object.buoyancy].map(f32::to_bits).hash(hasher);
     }
@@ -367,15 +505,87 @@ type ColliderName = (String, bool, u16);
 
 const MAX_CACHED_COLLIDERS: usize = 512;
 
+const MAX_COLLIDER_JOBS: usize = 4;
+
 #[derive(Default)]
 struct ColliderCache {
     ready: HashMap<ColliderKey, Collider>,
     order: std::collections::VecDeque<ColliderKey>,
     latest: HashMap<ColliderName, Collider>,
-    pending: std::collections::HashSet<ColliderName>,
+    pending: HashMap<ColliderKey, ColliderName>,
+    failed: std::collections::HashSet<ColliderKey>,
+    users: HashMap<ColliderKey, usize>,
+}
+
+impl ColliderCache {
+    fn request(&mut self, key: ColliderKey, name: ColliderName, data: std::sync::Arc<crate::mesh::MeshData>, scale: Vec3) {
+        if self.ready.contains_key(&key) || self.pending.contains_key(&key) || self.failed.contains(&key) || self.pending.len() >= MAX_COLLIDER_JOBS {
+            return;
+        }
+        self.pending.insert(key, name.clone());
+        crate::tasks::spawn_blocking(move || {
+            let collider = match key.3 {
+                0 => build_mesh_collider(&data, scale, key.2),
+                detail => build_mesh_collider(&crate::mesh::simplify::simplify(&data, detail as f32 / 1000.0), scale, key.2),
+            };
+            let mut cache = COLLIDERS.lock();
+            if cache.pending.remove(&key).is_none() {
+                return;
+            }
+            match collider {
+                Some(collider) => {
+                    cache.ready.insert(key, collider.clone());
+                    cache.order.push_back(key);
+                    cache.latest.insert(name, collider);
+                    cache.evict();
+                }
+                None => {
+                    cache.failed.insert(key);
+                }
+            }
+            bump_collider_generation();
+        });
+    }
+
+    fn evict(&mut self) {
+        let unused = self.order.iter().filter(|key| !self.users.contains_key(*key)).count();
+        let mut excess = unused.saturating_sub(MAX_CACHED_COLLIDERS);
+        if excess == 0 {
+            return;
+        }
+        let (ready, users) = (&mut self.ready, &self.users);
+        self.order.retain(|key| {
+            if excess == 0 || users.contains_key(key) {
+                return true;
+            }
+            ready.remove(key);
+            excess -= 1;
+            false
+        });
+    }
 }
 
 static COLLIDERS: std::sync::LazyLock<parking_lot::Mutex<ColliderCache>> = std::sync::LazyLock::new(Default::default);
+
+#[derive(Default)]
+struct ColliderUse(Vec<ColliderKey>);
+
+impl Drop for ColliderUse {
+    fn drop(&mut self) {
+        if self.0.is_empty() {
+            return;
+        }
+        let mut cache = COLLIDERS.lock();
+        for key in &self.0 {
+            if let Some(count) = cache.users.get_mut(key) {
+                *count -= 1;
+                if *count == 0 {
+                    cache.users.remove(key);
+                }
+            }
+        }
+    }
+}
 
 fn collider_key(state: &BasePartState, data: &std::sync::Arc<crate::mesh::MeshData>, detail: Option<u16>) -> (ColliderKey, Vec3) {
     let scale = state.size.to_vec3() / data.size.max(Vec3::splat(1e-4));
@@ -392,14 +602,11 @@ fn build_mesh_collider(data: &crate::mesh::MeshData, scale: Vec3, anchored: bool
     }
 }
 
-fn mesh_collider_ready(state: &BasePartState, detail: Option<u16>) -> bool {
-    let Some(data) = crate::mesh::registered_mesh(&state.mesh_id) else {
-        return false;
-    };
-    COLLIDERS.lock().ready.contains_key(&collider_key(state, &data, detail).0)
+fn mesh_collider(state: &BasePartState, detail: Option<u16>) -> Option<Collider> {
+    mesh_collider_claimed(state, detail, None)
 }
 
-fn mesh_collider(state: &BasePartState, detail: Option<u16>) -> Option<Collider> {
+fn mesh_collider_claimed(state: &BasePartState, detail: Option<u16>, claim: Option<&mut ColliderUse>) -> Option<Collider> {
     if state.mesh_id.is_empty() {
         return None;
     }
@@ -410,30 +617,14 @@ fn mesh_collider(state: &BasePartState, detail: Option<u16>) -> Option<Collider>
     let (key, scale) = collider_key(state, &data, detail);
     let name = (state.mesh_id.clone(), state.anchored, key.3);
     let mut cache = COLLIDERS.lock();
-    if let Some(collider) = cache.ready.get(&key) {
-        return Some(collider.clone());
+    if let Some(collider) = cache.ready.get(&key).cloned() {
+        if let Some(claim) = claim {
+            *cache.users.entry(key).or_default() += 1;
+            claim.0.push(key);
+        }
+        return Some(collider);
     }
-    if cache.pending.insert(name.clone()) {
-        let job = name.clone();
-        crate::tasks::spawn_blocking(move || {
-            let collider = match key.3 {
-                0 => build_mesh_collider(&data, scale, key.2),
-                detail => build_mesh_collider(&crate::mesh::simplify::simplify(&data, detail as f32 / 1000.0), scale, key.2),
-            };
-            let mut cache = COLLIDERS.lock();
-            cache.pending.remove(&job);
-            if let Some(collider) = collider {
-                cache.ready.insert(key, collider.clone());
-                cache.order.push_back(key);
-                cache.latest.insert(job, collider);
-                while cache.order.len() > MAX_CACHED_COLLIDERS {
-                    if let Some(old) = cache.order.pop_front() {
-                        cache.ready.remove(&old);
-                    }
-                }
-            }
-        });
-    }
+    cache.request(key, name.clone(), data, scale);
     cache.latest.get(&name).cloned()
 }
 
@@ -446,7 +637,7 @@ pub fn prune_colliders() {
     let stale = {
         let mut guard = COLLIDERS.lock();
         let cache = &mut *guard;
-        let stale: Vec<Collider> = dead.iter().filter(|name| !cache.pending.contains(*name)).filter_map(|name| cache.latest.remove(name)).collect();
+        let stale: Vec<Collider> = dead.iter().filter(|name| !cache.pending.values().any(|pending| pending == *name)).filter_map(|name| cache.latest.remove(name)).collect();
         crate::memory::shrink_map(&mut cache.latest);
         stale
     };
@@ -467,7 +658,11 @@ pub fn collider_for(state: &BasePartState) -> (Collider, Quat) {
 }
 
 pub fn collider_with_detail(state: &BasePartState, detail: Option<u16>) -> (Collider, Quat) {
-    if let Some(collider) = mesh_collider(state, detail) {
+    claimed_collider(state, detail, None)
+}
+
+fn claimed_collider(state: &BasePartState, detail: Option<u16>, claim: Option<&mut ColliderUse>) -> (Collider, Quat) {
+    if let Some(collider) = mesh_collider_claimed(state, detail, claim) {
         return (collider, Quat::IDENTITY);
     }
     let size = state.size;
@@ -530,7 +725,9 @@ fn apply_rebuilt(commands: &mut Commands, world: &mut PhysicsWorld, rebuilt: ass
         world.dynamic = world.dynamic_set.iter().copied().collect();
         world.dynamic.sort_unstable();
     }
-    crate::memory::shrink_map(&mut world.member_bodies);
+    if world.member_bodies.capacity() > 64 && world.member_bodies.len() * 4 < world.member_bodies.capacity() {
+        world.member_bodies.shrink_to(world.member_bodies.len() * 2);
+    }
 }
 
 fn spawn_assembly(commands: &mut Commands, members: &[BasePart], groups: &crate::instance::collision::CollisionGroups) -> Option<Entity> {
@@ -570,6 +767,7 @@ fn spawn_assembly(commands: &mut Commands, members: &[BasePart], groups: &crate:
         commands.entity(body).insert((GravityScale(weight), LinearDamping(drag), AngularDamping(drag)));
     }
     let single = offsets.len() == 1;
+    let mut claims = ColliderUse::default();
     let mut collides = false;
     let mut passive = MassProperties3d::ZERO;
     for ((member, offset), object) in offsets.iter().zip(&objects) {
@@ -581,7 +779,7 @@ fn spawn_assembly(commands: &mut Commands, members: &[BasePart], groups: &crate:
         if !wanted && anchored {
             continue;
         }
-        let (collider, extra) = collider_with_detail(&state, crate::nanite::collision_detail(member.instance()));
+        let (collider, extra) = claimed_collider(&state, crate::nanite::collision_detail(member.instance()), Some(&mut claims));
         let rotation = Quat::from_mat3(&offset.rotation).normalize() * extra;
         if !state.can_collide && !anchored {
             passive += member_mass(&collider, object.as_ref(), Isometry3d::new(offset.position, rotation));
@@ -642,7 +840,7 @@ fn spawn_assembly(commands: &mut Commands, members: &[BasePart], groups: &crate:
             Some(Floater { part: member.clone(), object: crate::instance::physics_object::physics_object_instance(member.instance())?, offset: *offset, buoyancy: object.buoyancy })
         })
         .collect();
-    commands.entity(body).insert(AssemblyBody { root, members: offsets, dynamic: !anchored, written: root_cframe, written_velocity: velocity, written_force: force, wind_factor, floaters, seen: None });
+    commands.entity(body).insert(AssemblyBody { root, members: offsets, dynamic: !anchored, written: root_cframe, written_velocity: velocity, written_force: force, wind_factor, floaters, seen: None, _colliders: claims });
     Some(body)
 }
 
@@ -711,7 +909,19 @@ pub fn push_to_physics(settings: Res<SimulationSettings>, wind: Res<WindForce>, 
             continue;
         }
         body.seen = Some(revision);
-        let spin = body.members.iter().fold(Vector3::ZERO, |total, (member, _)| total + member.take_angular_impulse());
+        let mut root_state = None;
+        let (spin, force, impulse) = body.members.iter().fold((Vector3::ZERO, Vector3::ZERO, Vector3::ZERO), |(spin, force, impulse), (member, _)| {
+            let is_root = *member == body.root;
+            let (angular, pushed, kicked) = member
+                .with_state_quiet(|state: &mut BasePartState| {
+                    if is_root {
+                        root_state = Some((state.cframe, state.velocity));
+                    }
+                    (std::mem::replace(&mut state.angular_impulse, Vector3::ZERO), state.force, std::mem::replace(&mut state.impulse, Vector3::ZERO))
+                })
+                .unwrap_or((Vector3::ZERO, Vector3::ZERO, Vector3::ZERO));
+            (spin + angular, force + pushed, impulse + kicked)
+        });
         if body.dynamic
             && spin != Vector3::ZERO
             && let Some(mut angular) = angular
@@ -724,10 +934,6 @@ pub fn push_to_physics(settings: Res<SimulationSettings>, wind: Res<WindForce>, 
             };
             angular.0 += world * local_change;
         }
-        let (force, impulse) = body
-            .members
-            .iter()
-            .fold((Vector3::ZERO, Vector3::ZERO), |(force, impulse), (member, _)| (force + member.force(), impulse + member.take_impulse()));
         if body.dynamic && body.wind_factor > 0.0 && wind.0 != Vec3::ZERO {
             let relative = wind.0 - velocity.0;
             constant.0 = force.to_vec3() + relative * relative.length() * body.wind_factor;
@@ -740,7 +946,7 @@ pub fn push_to_physics(settings: Res<SimulationSettings>, wind: Res<WindForce>, 
             let inverse_mass = mass.map(|mass| mass.inverse()).filter(|inverse| inverse.is_finite()).unwrap_or(1.0);
             velocity.0 += impulse.to_vec3() * inverse_mass;
         }
-        let (current, current_velocity) = body.root.read(|state| (state.cframe, state.velocity));
+        let (current, current_velocity) = root_state.unwrap_or_else(|| body.root.read(|state| (state.cframe, state.velocity)));
         if current != body.written {
             let target = current.to_transform();
             position.0 = target.translation;
@@ -797,6 +1003,7 @@ pub fn sync_assemblies(
     if world.game != Some(game.ptr_id()) {
         world.game = Some(game.ptr_id());
         let previous = std::mem::take(&mut *COLLIDERS.lock());
+        bump_collider_generation();
         drop(previous);
     }
     let service = game.find_first_child_of_class("VoxelService");
@@ -934,23 +1141,61 @@ pub fn apply_buoyancy(settings: Res<SimulationSettings>, time: Res<Time<Virtual>
     }
 }
 
-pub fn solve_welds(settings: Res<SimulationSettings>, game: Res<ActiveGame>, mut world: ResMut<PhysicsWorld>) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct WeldGate {
+    game: usize,
+    simulating: bool,
+    writes: u64,
+    structure: u64,
+    welds: u64,
+    count: usize,
+    assemblies: u64,
+}
+
+impl WeldGate {
+    fn of(game: &Instance, simulating: bool, lists: [&[Weld]; 2], assemblies: u64) -> Self {
+        let welds = lists.iter().flat_map(|list| list.iter()).fold(0u64, |total, weld| total.wrapping_add(weld.revision()));
+        Self {
+            game: game.ptr_id(),
+            simulating,
+            writes: crate::raycast::write_sequence(),
+            structure: crate::instance::structure_revision(),
+            welds,
+            count: lists.iter().map(|list| list.len()).sum(),
+            assemblies,
+        }
+    }
+}
+
+pub fn solve_welds(settings: Res<SimulationSettings>, game: Res<ActiveGame>, mut world: ResMut<PhysicsWorld>, mut gate: Local<Option<WeldGate>>) {
     let Some(game) = &game.0 else {
         return;
     };
-    if !settings.enabled || !world.index.covers(game) {
-        solve_kinematic_welds(game, settings.enabled);
+    if settings.enabled && !world.index.covers(game) {
+        *gate = None;
+        solve_kinematic_welds(game, true);
         return;
     }
-    let welds = world.index.welds().to_vec();
-    if welds.is_empty() {
+    if !settings.enabled {
+        let welds = workspace_welds(game);
+        if welds.is_empty() || *gate == Some(WeldGate::of(game, false, [&welds, &[]], 0)) {
+            return;
+        }
+        let settled = solve_weld_passes(&welds, |_| true);
+        *gate = settled.then(|| WeldGate::of(game, false, [&welds, &[]], 0));
+        return;
+    }
+    let welds = world.index.moving_welds();
+    let epoch = world.index.epoch();
+    if welds.is_empty() || *gate == Some(WeldGate::of(game, true, [&welds, &[]], epoch)) {
         return;
     }
     let index = &world.index;
-    solve_weld_passes(&welds, |part| index.anchored(part.ptr_id()));
+    let settled = solve_weld_passes(&welds, |part| index.anchored(part.ptr_id()));
+    *gate = settled.then(|| WeldGate::of(game, true, [&welds, &[]], epoch));
 }
 
-fn solve_weld_passes(welds: &[Weld], kinematic: impl Fn(&BasePart) -> bool) {
+fn solve_weld_passes(welds: &[Weld], kinematic: impl Fn(&BasePart) -> bool) -> bool {
     for _ in 0..WELD_PASSES {
         let mut moved = false;
         for weld in welds {
@@ -963,9 +1208,10 @@ fn solve_weld_passes(welds: &[Weld], kinematic: impl Fn(&BasePart) -> bool) {
             }
         }
         if !moved {
-            break;
+            return true;
         }
     }
+    false
 }
 
 pub fn workspace_welds(game: &Instance) -> Vec<Weld> {
@@ -980,7 +1226,7 @@ pub fn solve_kinematic_welds(game: &Instance, simulating: bool) {
         return;
     }
     if !simulating {
-        solve_weld_passes(&welds, |_| true);
+        let _ = solve_weld_passes(&welds, |_| true);
         return;
     }
     let (parts, all_welds) = workspace_parts(game);
@@ -990,7 +1236,7 @@ pub fn solve_kinematic_welds(game: &Instance, simulating: bool) {
         .flatten()
         .map(|index| parts[index].uuid())
         .collect();
-    solve_weld_passes(&all_welds, |part| kinematic.contains(&part.uuid()));
+    let _ = solve_weld_passes(&all_welds, |part| kinematic.contains(&part.uuid()));
 }
 
 #[cfg(test)]
@@ -1430,6 +1676,45 @@ mod tests {
         assert!(ghost_touches.lock().contains(&dropper.ptr_id()), "an anchored CanTouch part still notices a falling part");
         assert!(!ghost_touches.lock().contains(&floor.ptr_id()), "two anchored parts never touch");
         assert!(!floor_touches.lock().contains(&ghost.ptr_id()));
+    }
+
+    #[test]
+    fn idle_mesh_parts_pick_up_late_meshes_and_colliders() {
+        let _serial = SIMULATION.lock();
+        let game = DataModel::new(None);
+        let workspace = game.workspace().unwrap();
+        let id = "late-test/Ball.fbx#Ball";
+        let part = crate::instance::MeshPart::new();
+        part.update(|state| {
+            state.set_mesh_id(id.to_string());
+            state.mesh_size = Vector3::new(2.0, 2.0, 2.0);
+            state.size = Vector3::new(4.0, 4.0, 4.0);
+            state.anchored = true;
+        });
+        part.set_parent(Some(workspace.instance())).unwrap();
+        let mut app = physics_app(&game);
+        let shape = |app: &mut App| {
+            let world = app.world_mut();
+            let mut query = world.query::<(&PartCollider, &Collider)>();
+            query.iter(world).find(|(owner, _)| owner.0.ptr_id() == part.ptr_id()).map(|(_, collider)| collider.shape().as_trimesh().is_some())
+        };
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(shape(&mut app), Some(false), "a mesh that isn't loaded yet collides as a block");
+        let data = ball_mesh(12);
+        crate::mesh::register_mesh(id, &data);
+        let ready = (0..400).any(|_| {
+            app.update();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            shape(&mut app) == Some(true)
+        });
+        assert!(ready, "registering the mesh and finishing its collider rebuild the idle part's body");
+        let body = body_entity(&mut app, part.instance());
+        for _ in 0..10 {
+            app.update();
+        }
+        assert_eq!(body_entity(&mut app, part.instance()), body, "an idle mesh part keeps its body once settled");
     }
 
     #[test]
