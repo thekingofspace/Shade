@@ -16,12 +16,14 @@ use bevy::render::camera::ExtractedCamera;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer_sized};
+use bevy::render::render_resource::binding_types::{
+    sampler, storage_buffer_read_only_sized, storage_buffer_sized, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer_sized,
+};
 use bevy::render::render_resource::{
-    AddressMode, AsBindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId,
-    ColorTargetState, ColorWrites, FilterMode, FragmentState, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor,
-    Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType, SpecializedMeshPipelineError, TextureFormat, TextureSampleType, TextureUsages, TextureView,
-    VertexState,
+    AddressMode, AsBindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferDescriptor, BufferInitDescriptor, BufferUsages,
+    CachedComputePipelineId, CachedRenderPipelineId, ColorTargetState, ColorWrites, ComputePassDescriptor, ComputePipelineDescriptor, FilterMode, FragmentState, Operations,
+    PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType,
+    SpecializedMeshPipelineError, TextureFormat, TextureSampleType, TextureUsages, TextureView, VertexState,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::texture::{FallbackImage, GpuImage};
@@ -42,6 +44,8 @@ use crate::scene::ActiveProject;
 use crate::shading::post::{COMMON, MULTISAMPLED_DEF};
 
 const VOLUME_SHADER: Handle<Shader> = uuid_handle!("1fa1219a-8d3f-477e-8257-2596568daa70");
+const TILE_SHADER: Handle<Shader> = uuid_handle!("5c0b7e2d-91a4-4f63-b8d2-3e6f0a9c4b17");
+const TILE: u32 = 16;
 const MASK_SHADER: Handle<Shader> = uuid_handle!("db826e7a-1966-4b14-96ce-10660e1c1d13");
 const MASK_OVERLAP_SHADER: Handle<Shader> = uuid_handle!("b4393035-17b5-48bd-8857-a0a50051c001");
 const MASK_SOURCE: &str = include_str!("post_mask.wesl");
@@ -56,6 +60,7 @@ pub const KIND_POSTERIZE: f32 = 3.0;
 pub const KIND_PIXELATE: f32 = 4.0;
 pub const KIND_GRADE: f32 = 5.0;
 pub const KIND_BLUR: f32 = 6.0;
+pub const MAX_LAYERS: usize = crate::post_volume::MAX_EFFECTS;
 
 #[derive(Clone, Copy, Debug, Default, ShaderType)]
 pub struct PostMaskUniform {
@@ -133,8 +138,29 @@ pub struct ShaderStep {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct BuiltinLayer {
+    pub reach: f32,
+    pub data: Vec<[f32; 4]>,
+}
+
+impl BuiltinLayer {
+    fn reads_neighbours(&self) -> bool {
+        self.data[..SLOTS].iter().any(|kind| kind[0] == KIND_PIXELATE || kind[0] == KIND_BLUR)
+    }
+
+    pub fn outline_slots(&self) -> u32 {
+        self.data[..SLOTS].iter().enumerate().filter(|(slot, kind)| *slot > 0 && kind[0] == KIND_OUTLINE).fold(0, |slots, (slot, _)| slots | (1 << slot))
+    }
+
+    fn header(&self) -> [f32; 4] {
+        let slots = self.outline_slots();
+        [self.reach, (slots & 0xFFFF) as f32, (slots >> 16) as f32, 0.0]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum PassStep {
-    Builtin { reach: f32, data: Vec<[f32; 4]> },
+    Builtin(Vec<BuiltinLayer>),
     Shader(ShaderStep),
 }
 
@@ -182,6 +208,21 @@ pub fn pack(effect: &Effect) -> Option<[[f32; 4]; 4]> {
         }
         EffectKind::Shader { .. } => return None,
     })
+}
+
+pub fn fuse(steps: Vec<PassStep>) -> Vec<PassStep> {
+    let mut fused: Vec<PassStep> = Vec::with_capacity(steps.len());
+    for step in steps {
+        match (fused.last_mut(), step) {
+            (Some(PassStep::Builtin(layers)), PassStep::Builtin(next))
+                if layers.len() + next.len() <= MAX_LAYERS && next.iter().all(|layer| !layer.reads_neighbours()) =>
+            {
+                layers.extend(next)
+            }
+            (_, step) => fused.push(step),
+        }
+    }
+    fused
 }
 
 pub fn plan_steps<'a>(stacks: &[(u8, &'a [Effect])]) -> Vec<Planned<'a>> {
@@ -332,7 +373,7 @@ pub fn render_post_volumes(
     if has_parts {
         for planned in plan_steps(&stacks) {
             match planned {
-                Planned::Builtin { reach, data } => steps.push(PassStep::Builtin { reach, data }),
+                Planned::Builtin { reach, data } => steps.push(PassStep::Builtin(vec![BuiltinLayer { reach, data }])),
                 Planned::Shader { slot, effect } => {
                     if let Some(step) = shader_step(&mut shading, &mut renderer.warned, slot, effect) {
                         steps.push(PassStep::Shader(step));
@@ -341,6 +382,7 @@ pub fn render_post_volumes(
             }
         }
     }
+    let steps = fuse(steps);
     let active = has_parts && !steps.is_empty();
     let mut seen = HashSet::new();
     let mut live_masks = HashSet::new();
@@ -488,6 +530,8 @@ struct PostVolumePipelines {
     sampler: Sampler,
     vertex: VertexState,
     pipelines: HashMap<PipelineKey, CachedRenderPipelineId>,
+    tiles: CachedComputePipelineId,
+    tile_layout: BindGroupLayoutDescriptor,
 }
 
 impl PostVolumePipelines {
@@ -549,12 +593,15 @@ fn layouts(custom: bool) -> [BindGroupLayoutDescriptor; 2] {
                 ),
             )
         } else {
-            BindGroupLayoutDescriptor::new("shade_post_volume_layout", &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (color(), filtering(), mask(), depth(), uniform())))
+            BindGroupLayoutDescriptor::new(
+                "shade_post_volume_layout",
+                &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (color(), filtering(), mask(), depth(), uniform(), storage_buffer_read_only_sized(false, None))),
+            )
         }
     })
 }
 
-fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<FullscreenShader>) {
+fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCache>, fullscreen: Res<FullscreenShader>) {
     let sampler = device.create_sampler(&SamplerDescriptor {
         label: Some("shade_post_volume_sampler"),
         min_filter: FilterMode::Linear,
@@ -563,7 +610,26 @@ fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, fullscreen:
         address_mode_v: AddressMode::ClampToEdge,
         ..Default::default()
     });
-    commands.insert_resource(PostVolumePipelines { builtin: layouts(false), custom: layouts(true), sampler, vertex: fullscreen.to_vertex_state(), pipelines: HashMap::new() });
+    let tile_layout = BindGroupLayoutDescriptor::new(
+        "shade_post_volume_tiles_layout",
+        &BindGroupLayoutEntries::sequential(ShaderStages::COMPUTE, (texture_2d(TextureSampleType::Float { filterable: false }), storage_buffer_sized(false, None))),
+    );
+    let tiles = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+        label: Some("shade_post_volume_tiles".into()),
+        layout: vec![tile_layout.clone()],
+        shader: TILE_SHADER,
+        entry_point: Some("tiles".into()),
+        ..default()
+    });
+    commands.insert_resource(PostVolumePipelines {
+        builtin: layouts(false),
+        custom: layouts(true),
+        sampler,
+        vertex: fullscreen.to_vertex_state(),
+        pipelines: HashMap::new(),
+        tiles,
+        tile_layout,
+    });
 }
 
 struct PreparedPass {
@@ -577,6 +643,8 @@ struct PreparedPass {
 struct PreparedVolumes {
     passes: Vec<PreparedPass>,
     mask: TextureView,
+    tiles: Buffer,
+    tile_groups: Option<UVec2>,
 }
 
 fn view_values(view: &ExtractedView, camera: &ExtractedCamera, time: f32) -> Vec<[f32; 4]> {
@@ -626,13 +694,22 @@ fn prepare_post_volumes(
         let multisampled = msaa.samples() > 1;
         let format = target.main_texture_format();
         let base = view_values(view, camera, volumes.time);
+        let extent = mask.texture_descriptor.size;
+        let groups = UVec2::new(extent.width.div_ceil(TILE), extent.height.div_ceil(TILE)).max(UVec2::ONE);
+        let silhouettes = volumes.steps.iter().any(|step| matches!(step, PassStep::Builtin(layers) if layers.iter().any(|layer| layer.reach > 0.0)));
+        let tile_count = if silhouettes { groups.x * groups.y } else { 1 };
+        let tiles = device.create_buffer(&BufferDescriptor { label: Some("shade_post_volume_tiles"), size: u64::from(tile_count) * 4, usage: BufferUsages::STORAGE, mapped_at_creation: false });
         let mut passes = Vec::with_capacity(volumes.steps.len());
         for step in &volumes.steps {
             let mut values = base.clone();
             let (pipeline, layout, textures) = match step {
-                PassStep::Builtin { reach, data } => {
-                    values.push([*reach, 0.0, 0.0, 0.0]);
-                    values.extend(data.iter().copied());
+                PassStep::Builtin(layers) => {
+                    values.push([layers.len() as f32, 0.0, 0.0, 0.0]);
+                    for layer in layers {
+                        values.push(layer.header());
+                        values.extend(layer.data.iter().copied());
+                    }
+                    values.resize(VIEW_VECS + 1 + MAX_LAYERS * (1 + SLOTS * 4), [0.0; 4]);
                     (pipelines.pipeline(&cache, &VOLUME_SHADER, format, multisampled, false), pipelines.layout(multisampled, false).clone(), None)
                 }
                 PassStep::Shader(shader) => {
@@ -652,12 +729,12 @@ fn prepare_post_volumes(
             let buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("shade_post_volume_pass"), contents: &bytes(&values), usage: BufferUsages::UNIFORM });
             passes.push(PreparedPass { pipeline, layout, buffer, textures });
         }
-        commands.entity(entity).insert(PreparedVolumes { passes, mask: mask.texture_view.clone() });
+        commands.entity(entity).insert(PreparedVolumes { passes, mask: mask.texture_view.clone(), tiles, tile_groups: silhouettes.then_some(groups) });
     }
     if pipelines.pipelines.len() > 64 {
         let used: HashSet<AssetId<Shader>> = views.iter().flat_map(|(_, volumes, ..)| volumes.steps.iter()).filter_map(|step| match step {
             PassStep::Shader(shader) => Some(shader.shader.id()),
-            PassStep::Builtin { .. } => None,
+            PassStep::Builtin(_) => None,
         }).chain(std::iter::once(VOLUME_SHADER.id())).collect();
         pipelines.pipelines.retain(|key, _| used.contains(&key.shader));
     }
@@ -678,6 +755,17 @@ fn post_volumes(view: ViewQuery<(&ViewTarget, &ViewDepthStencilTexture, &Prepare
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "post_volumes");
+    if let (Some(groups), Some(tiles)) = (prepared.tile_groups, cache.get_compute_pipeline(pipelines.tiles)) {
+        let group = device.create_bind_group(
+            "shade_post_volume_tiles",
+            &cache.get_bind_group_layout(&pipelines.tile_layout),
+            &BindGroupEntries::sequential((&prepared.mask, prepared.tiles.as_entire_binding())),
+        );
+        let mut pass = ctx.command_encoder().begin_compute_pass(&ComputePassDescriptor { label: Some("shade_post_volume_tiles"), timestamp_writes: None });
+        pass.set_pipeline(tiles);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(groups.x, groups.y, 1);
+    }
     for pass in &prepared.passes {
         let Some(pipeline) = cache.get_render_pipeline(pass.pipeline) else {
             continue;
@@ -688,7 +776,7 @@ fn post_volumes(view: ViewQuery<(&ViewTarget, &ViewDepthStencilTexture, &Prepare
             None => device.create_bind_group(
                 "shade_post_volume",
                 &layout,
-                &BindGroupEntries::sequential((post.source, &pipelines.sampler, &prepared.mask, depth_view, pass.buffer.as_entire_binding())),
+                &BindGroupEntries::sequential((post.source, &pipelines.sampler, &prepared.mask, depth_view, pass.buffer.as_entire_binding(), prepared.tiles.as_entire_binding())),
             ),
             Some(textures) => device.create_bind_group(
                 "shade_post_shader",
@@ -735,6 +823,7 @@ impl Plugin for PostVolumePlugin {
                 .insert(VOLUME_SHADER.id(), Shader::from_wesl(format!("{COMMON}{}", include_str!("post_volume.wesl")), "shade/post_volume.wesl"))
                 .expect("post volume shader handle is free");
             shaders.insert(MASK_SHADER.id(), Shader::from_wesl(String::from(MASK_SOURCE), "shade/post_mask.wesl")).expect("post mask shader handle is free");
+            shaders.insert(TILE_SHADER.id(), Shader::from_wesl(String::from(include_str!("post_tiles.wesl")), "shade/post_tiles.wesl")).expect("post tile shader handle is free");
             shaders
                 .insert(MASK_OVERLAP_SHADER.id(), Shader::from_wesl(format!("{MASK_SOURCE}{}", super::overlap_box::basic_module(MASK_DATA_BINDING)), "shade/overlap_post_mask.wesl"))
                 .expect("post mask overlap shader handle is free");
@@ -795,6 +884,45 @@ mod tests {
         assert_eq!(kinds(&steps[3], 1), KIND_BLUR);
         assert!(plan_steps(&[]).is_empty());
         assert_eq!(plan_steps(&[(3, &[shader("x.shadcode"), shader("y.shadcode")])]).len(), 2);
+    }
+
+    #[test]
+    fn pointwise_layers_share_a_pass_until_a_neighbour_read_or_shader() {
+        let layer = |kind: f32, reach: f32| {
+            let mut data = vec![[0.0f32; 4]; SLOTS * 4];
+            data[1][0] = kind;
+            PassStep::Builtin(vec![BuiltinLayer { reach, data }])
+        };
+        let shader = PassStep::Shader(ShaderStep {
+            shader: Handle::default(),
+            slot: 1,
+            intensity: 1.0,
+            texture_mask: 0.0,
+            params: [[0.0; 4]; crate::shading::parameters::MAX_PARAMETERS],
+            textures: Default::default(),
+        });
+        let steps = vec![
+            layer(KIND_CEL, 0.0),
+            layer(KIND_OUTLINE, 3.0),
+            layer(KIND_BLUR, 0.0),
+            layer(KIND_POSTERIZE, 0.0),
+            shader,
+            layer(KIND_GRADE, 0.0),
+            layer(KIND_PIXELATE, 0.0),
+        ];
+        let fused = fuse(steps);
+        let kinds: Vec<Vec<f32>> = fused
+            .iter()
+            .map(|step| match step {
+                PassStep::Builtin(layers) => layers.iter().map(|layer| layer.data[1][0]).collect(),
+                PassStep::Shader(_) => Vec::new(),
+            })
+            .collect();
+        assert_eq!(kinds, vec![vec![KIND_CEL, KIND_OUTLINE], vec![KIND_BLUR, KIND_POSTERIZE], vec![], vec![KIND_GRADE], vec![KIND_PIXELATE]]);
+        let PassStep::Builtin(group) = &fused[0] else { panic!("the first pass is built in") };
+        assert_eq!((group[0].reach, group[1].reach), (0.0, 3.0));
+        let many = fuse((0..MAX_LAYERS + 2).map(|_| layer(KIND_CEL, 0.0)).collect());
+        assert_eq!(many.len(), 2);
     }
 
     #[test]
