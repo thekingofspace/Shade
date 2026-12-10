@@ -408,11 +408,20 @@ pub fn prepare_world_gui(
     }
 }
 
-pub fn settle_world_gui(mut renderer: ResMut<WorldGuiRenderer>, mut changes: ResMut<WorldGuiChanges>, mut cameras: Query<&mut Camera>) {
+pub fn settle_world_gui(
+    mut renderer: ResMut<WorldGuiRenderer>,
+    mut changes: ResMut<WorldGuiChanges>,
+    mut cameras: Query<&mut Camera>,
+    mut image_events: MessageReader<AssetEvent<Image>>,
+    mut font_events: MessageReader<AssetEvent<Font>>,
+) {
     let rendered = super::view_gate::rendered_frames();
     let changes = std::mem::take(&mut changes.0);
+    let images = image_events.read().fold(false, |seen, event| seen || matches!(event, AssetEvent::Added { .. } | AssetEvent::Modified { .. }));
+    let fonts = font_events.read().fold(false, |seen, event| seen || matches!(event, AssetEvent::Added { .. } | AssetEvent::Modified { .. } | AssetEvent::LoadedWithDependencies { .. }));
+    let assets = images || fonts;
     for surface in renderer.surfaces.values_mut() {
-        if std::mem::take(&mut surface.fresh) || changes.contains(&surface.camera) {
+        if std::mem::take(&mut surface.fresh) || assets || changes.contains(&surface.camera) {
             surface.changed_at = Some(rendered);
         }
         let pending = surface.changed_at.is_some_and(|at| !super::view_gate::ready(at));
