@@ -1184,7 +1184,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let sample = medium(input);
         var density = max(sample.density, 0.0) * shad.settings.y;
         @if(SHADE_OVERLAP)
-        density = density * shade_overlap_weight_encoded(shad.size.w, input.world);
+        if (density > 0.0) {
+            density = density * shade_overlap_weight_encoded(shad.size.w, input.world);
+        }
         let absorbed = 1.0 - exp(-density * world_span);
         light += transmittance * (absorbed * sample.color + max(sample.emissive, vec3<f32>(0.0)) * world_span);
         transmittance *= 1.0 - absorbed;
@@ -1236,13 +1238,16 @@ pub const MEDIUM_TEMPLATE: &str = r#"@parameter("Speed") 0.6
 @parameter("Scale") 0.8
 fn medium(input: MediumInput) -> MediumSample {
     var sample = shade_medium(input);
-    let drift = vec3<f32>(0.0, input.time * parameter("Speed").x, 0.0);
-    let warp = shade_fbm3(input.position * parameter("Scale").x * 0.5 + drift * 0.3, 3);
-    let noise = shade_fbm3(input.position * parameter("Scale").x - drift + vec3<f32>(warp * 2.0), 5);
     let edge = 1.0 - smoothstep(0.25, 0.5, length(input.uvw - vec3<f32>(0.5)));
-    let puff = smoothstep(0.48, 0.68, noise) * edge;
-    sample.density = puff * 3.0;
-    sample.color = input.color * mix(0.45, 1.0, clamp(input.uvw.y + noise * 0.5, 0.0, 1.0));
+    sample.density = 0.0;
+    if (edge > 0.0) {
+        let drift = vec3<f32>(0.0, input.time * parameter("Speed").x, 0.0);
+        let warp = shade_fbm3(input.position * parameter("Scale").x * 0.5 + drift * 0.3, 3);
+        let noise = shade_fbm3(input.position * parameter("Scale").x - drift + vec3<f32>(warp * 2.0), 5);
+        let puff = smoothstep(0.48, 0.68, noise) * edge;
+        sample.density = puff * 3.0;
+        sample.color = input.color * mix(0.45, 1.0, clamp(input.uvw.y + noise * 0.5, 0.0, 1.0));
+    }
     return sample;
 }
 "#;
