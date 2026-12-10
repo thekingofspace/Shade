@@ -141,6 +141,8 @@ pub fn dispatch_touches(
 }
 
 mod assembly_index;
+#[cfg(test)]
+mod bench;
 
 pub use assembly_index::{Assembly, AssemblyIndex};
 
@@ -1245,7 +1247,7 @@ mod tests {
     use super::*;
     use crate::instance::{ClassHandle, DataModel, Part};
 
-    static SIMULATION: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    pub(super) static SIMULATION: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
     #[test]
     fn welds_and_children_form_assemblies() {
