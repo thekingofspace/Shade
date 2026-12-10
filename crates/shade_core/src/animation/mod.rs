@@ -111,6 +111,7 @@ pub struct TrackShared {
     pub did_loop: GameBindableInput,
     pub keyframe_reached: GameBindableInput,
     pub markers: Mutex<HashMap<String, GameBindableInput>>,
+    bones: Mutex<Option<(Weak<Rig>, Arc<[u32]>)>>,
 }
 
 impl TrackShared {
@@ -134,7 +135,24 @@ impl TrackShared {
             did_loop: GameBindableInput::new("DidLoop"),
             keyframe_reached: GameBindableInput::new("KeyframeReached"),
             markers: Mutex::new(HashMap::new()),
+            bones: Mutex::new(None),
         })
+    }
+
+    pub fn bone_tracks(&self, rig: &Arc<Rig>) -> Arc<[u32]> {
+        let mut cache = self.bones.lock();
+        if let Some((owner, targets)) = cache.as_ref()
+            && std::ptr::eq(owner.as_ptr(), Arc::as_ptr(rig))
+        {
+            return targets.clone();
+        }
+        let targets: Arc<[u32]> = rig
+            .bones
+            .iter()
+            .map(|bone| self.data.tracks.iter().position(|track| track.target == bone.name).map_or(u32::MAX, |index| index as u32))
+            .collect();
+        *cache = Some((Arc::downgrade(rig), targets.clone()));
+        targets
     }
 
     pub fn marker(&self, name: &str) -> GameBindableInput {
@@ -332,6 +350,8 @@ pub fn step_animator(animator: &Instance, delta: f32) {
     }
 }
 
+type Active<'a> = Vec<(&'a Arc<TrackShared>, f32, f32)>;
+
 fn pose_animator(animator: &Instance, tracks: &[Arc<TrackShared>], rest: &HashMap<String, Rest>, rig: Option<&Arc<Rig>>, delta: f32) {
     for track in tracks {
         advance(track, delta);
@@ -339,57 +359,72 @@ fn pose_animator(animator: &Instance, tracks: &[Arc<TrackShared>], rest: &HashMa
     let Ok((model, root)) = rig_of(animator) else {
         return;
     };
-    let mut active: Vec<&Arc<TrackShared>> = tracks.iter().filter(|track| track.state.lock().playing).collect();
-    active.sort_by_key(|track| track.state.lock().priority);
-    let parts = rig_parts(&model, &root);
-    let root_cframe = root.cframe();
+    let mut active: Active = Vec::new();
+    let mut priorities: Vec<AnimationPriority> = Vec::new();
+    for track in tracks {
+        let state = track.state.lock();
+        if state.playing {
+            active.push((track, state.time, state.weight));
+            priorities.push(state.priority);
+        }
+    }
+    if priorities.windows(2).any(|pair| pair[0] > pair[1]) {
+        let mut order: Vec<usize> = (0..active.len()).collect();
+        order.sort_by_key(|index| priorities[*index]);
+        active = order.into_iter().map(|index| active[index]).collect();
+    }
+    if let Some(rig) = rig.filter(|rig| !rig.is_empty()) {
+        let mut poses = vec![Pose::default(); rig.bones.len()];
+        for (track, time, weight) in &active {
+            let targets = track.bone_tracks(rig);
+            for (pose, target) in poses.iter_mut().zip(targets.iter()) {
+                if let Some(source) = track.data.tracks.get(*target as usize)
+                    && let Some(sampled) = source.sample(*time)
+                {
+                    *pose = sampled.blend_over(pose, *weight);
+                }
+            }
+        }
+        let transforms: Vec<CFrame> = poses.iter().map(pose_cframe).collect();
+        rig.pose_animated(&transforms);
+    }
+    if !rest.is_empty() {
+        pose_rest_parts(&active, rest, &rig_parts(&model, &root), root.cframe());
+    }
+}
+
+fn pose_rest_parts(active: &Active<'_>, rest: &HashMap<String, Rest>, parts: &HashMap<String, BasePart>, root_cframe: CFrame) {
     let sample = |name: &str| {
         let mut pose = Pose::default();
         let mut space = TrackSpace::Rest;
-        for track in &active {
-            let (time, weight) = {
-                let state = track.state.lock();
-                (state.time, state.weight)
-            };
+        for (track, time, weight) in active {
             if let Some(source) = track.data.track(name)
-                && let Some(sampled) = source.sample(time)
+                && let Some(sampled) = source.sample(*time)
             {
-                pose = sampled.blend_over(&pose, weight);
+                pose = sampled.blend_over(&pose, *weight);
                 space = source.space;
             }
         }
         (pose, space)
     };
-    if let Some(rig) = rig.as_ref().filter(|rig| !rig.is_empty()) {
-        let transforms: Vec<CFrame> = rig.bones.iter().map(|bone| pose_cframe(&sample(&bone.name).0)).collect();
-        rig.pose(&transforms);
-    }
     let mut targets: Vec<(&String, &Rest)> = rest.iter().collect();
-    targets.sort_by_key(|(name, _)| parts.get(*name).map(|part| part.ancestors().count()).unwrap_or(0));
+    targets.sort_by_cached_key(|(name, _)| parts.get(*name).map(|part| part.ancestors().count()).unwrap_or(0));
+    let finished = active.is_empty();
     for (name, rest_pose) in targets {
         let Some(part) = parts.get(name) else {
             continue;
         };
-        let (pose, space) = sample(name);
-        let cframe = rest_pose.posed(root_cframe, space, pose_cframe(&pose));
-        let size = Vector3::new(rest_pose.size.x * pose.scale.x, rest_pose.size.y * pose.scale.y, rest_pose.size.z * pose.scale.z);
+        let (cframe, size) = if finished {
+            (root_cframe * rest_pose.offset, rest_pose.size)
+        } else {
+            let (pose, space) = sample(name);
+            (rest_pose.posed(root_cframe, space, pose_cframe(&pose)), Vector3::new(rest_pose.size.x * pose.scale.x, rest_pose.size.y * pose.scale.y, rest_pose.size.z * pose.scale.z))
+        };
         if part.cframe() != cframe {
             part.set_cframe(cframe);
         }
         if part.size() != size {
             part.set_size(size);
-        }
-    }
-    let finished = tracks.iter().all(|track| !track.state.lock().playing);
-    if finished {
-        if let Some(rig) = rig.as_ref().filter(|rig| !rig.is_empty()) {
-            rig.pose(&vec![CFrame::IDENTITY; rig.bones.len()]);
-        }
-        for (name, rest_pose) in rest {
-            if let Some(part) = parts.get(name) {
-                part.set_cframe(root_cframe * rest_pose.offset);
-                part.set_size(rest_pose.size);
-            }
         }
     }
 }
