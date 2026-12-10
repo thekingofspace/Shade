@@ -274,6 +274,7 @@ struct MeshStamp {
     data: Option<std::sync::Weak<crate::mesh::MeshData>>,
     group: Option<(WeakInstance, u64)>,
     ignored: bool,
+    collider: Option<(ColliderKey, Vec3)>,
 }
 
 impl MeshStamp {
@@ -287,18 +288,22 @@ impl MeshStamp {
             crate::instance::changes::watch(group, crate::instance::changes::PHYSICS);
         }
         let detail = crate::nanite::collision_detail(instance);
-        let (data, ready) = part.read(|state| {
+        let (data, ready, collider) = part.read(|state| {
             let data = crate::mesh::registered_mesh(&state.mesh_id);
-            let ready = data.as_ref().is_some_and(|data| {
-                let (key, scale) = collider_key(state, data, detail);
-                let mut cache = COLLIDERS.lock();
-                let ready = cache.ready.contains_key(&key);
-                if !ready && data.positions.len() >= 4 && data.indices.len() >= 3 {
-                    cache.request(key, (state.mesh_id.clone(), state.anchored, key.3), data.clone(), scale);
+            let collider = data.as_ref().filter(|data| data.positions.len() >= 4 && data.indices.len() >= 3).map(|data| collider_key(state, data, detail));
+            let ready = match (&data, collider) {
+                (Some(data), Some((key, scale))) => {
+                    let mut cache = COLLIDERS.lock();
+                    let ready = cache.ready.contains_key(&key);
+                    if !ready && cache.can_request(&key) {
+                        cache.request(key, (state.mesh_id.clone(), state.anchored, key.3), data.clone(), scale);
+                    }
+                    ready
                 }
-                ready
-            });
-            (data, ready)
+                (Some(data), None) => COLLIDERS.lock().ready.contains_key(&collider_key(state, data, detail).0),
+                _ => false,
+            };
+            (data, ready, collider)
         });
         Self {
             inputs: MeshInputs { data: data.as_ref().map(|data| std::sync::Arc::as_ptr(data) as usize), ready, detail },
@@ -306,13 +311,47 @@ impl MeshStamp {
             data: data.as_ref().map(std::sync::Arc::downgrade),
             group: group.map(|group| (group.downgrade(), group.revision())),
             ignored,
+            collider,
         }
     }
 
     fn settled(&self) -> bool {
-        self.generations == (crate::mesh::mesh_generation(), collider_generation())
-            && self.data.as_ref().is_none_or(|data| data.strong_count() > 0)
+        self.generations == (crate::mesh::mesh_generation(), collider_generation()) && self.inputs_alive()
+    }
+
+    fn inputs_alive(&self) -> bool {
+        self.data.as_ref().is_none_or(|data| data.strong_count() > 0)
             && self.group.as_ref().is_none_or(|(group, seen)| group.upgrade().is_some_and(|group| group.revision() == *seen))
+    }
+
+    fn refresh(&mut self, part: &BasePart) -> bool {
+        let generations = (crate::mesh::mesh_generation(), collider_generation());
+        if generations.0 == self.generations.0 && self.inputs_alive() {
+            let Some((key, scale)) = self.collider else {
+                self.generations = generations;
+                return true;
+            };
+            let (ready, wanted) = {
+                let cache = COLLIDERS.lock();
+                let ready = cache.ready.contains_key(&key);
+                (ready, !ready && cache.can_request(&key))
+            };
+            if ready != self.inputs.ready {
+                return false;
+            }
+            if wanted && let Some(data) = self.data.as_ref().and_then(std::sync::Weak::upgrade) {
+                let name = part.read(|state| (state.mesh_id.clone(), state.anchored, key.3));
+                COLLIDERS.lock().request(key, name, data, scale);
+            }
+            self.generations = generations;
+            return true;
+        }
+        let fresh = MeshStamp::read(part);
+        if fresh.inputs != self.inputs {
+            return false;
+        }
+        *self = fresh;
+        true
     }
 }
 
@@ -348,12 +387,9 @@ impl PartStamp {
         }
         if let Some(mesh) = &mut self.mesh
             && !mesh.settled()
+            && !mesh.refresh(part)
         {
-            let fresh = MeshStamp::read(part);
-            if fresh.inputs != mesh.inputs {
-                return false;
-            }
-            *mesh = fresh;
+            return false;
         }
         self.revision = revision;
         true
@@ -520,8 +556,12 @@ struct ColliderCache {
 }
 
 impl ColliderCache {
+    fn can_request(&self, key: &ColliderKey) -> bool {
+        self.pending.len() < MAX_COLLIDER_JOBS && !self.ready.contains_key(key) && !self.pending.contains_key(key) && !self.failed.contains(key)
+    }
+
     fn request(&mut self, key: ColliderKey, name: ColliderName, data: std::sync::Arc<crate::mesh::MeshData>, scale: Vec3) {
-        if self.ready.contains_key(&key) || self.pending.contains_key(&key) || self.failed.contains(&key) || self.pending.len() >= MAX_COLLIDER_JOBS {
+        if !self.can_request(&key) {
             return;
         }
         self.pending.insert(key, name.clone());
