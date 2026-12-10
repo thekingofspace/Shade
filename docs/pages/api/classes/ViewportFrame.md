@@ -7,7 +7,13 @@ Shows 3D parts inside a GUI.
 
 Put [BaseParts](BasePart.md) (or models of parts) inside the ViewportFrame and set `CurrentCamera` to a [Camera](Camera.md). The frame renders its own descendants with that camera, with one directional light and an ambient light. Parts in Workspace are not shown. Nothing is drawn until `CurrentCamera` is set. The background shows through where no part covers it.
 
-Only ViewportFrames under [GameUI](GameUI.md) render.
+ViewportFrames render under [GameUI](GameUI.md), and inside a [SurfaceGui](SurfaceGui.md) or [BillboardGui](BillboardGui.md) on a part in Workspace.
+
+**Simple lighting by design.** A ViewportFrame draws a cheap 3D scene: its only light is its own `Ambient`, `LightColor` and `LightDirection`, without shadows. Nothing from the game's lighting reaches it (no sun or moon, part lights, sky or environment lighting, fog, atmosphere, bloom, glow, Highlight or post effects).
+
+**No physics, no hitbox, still animatable.** Parts inside a ViewportFrame are never simulated and never hit: raycasts, `Mouse.Hit`, area queries, input detectors and sound occlusion skip them. They can still move and animate (scripts setting `CFrame`, Bone rigs).
+
+**Drawn only when needed.** A ViewportFrame renders only while it is actually visible (its ancestors are visible, its layer is enabled and it is on screen), and only when something it shows changed: its parts, its camera, its lighting or its size. Otherwise the last image is kept, so a still viewport costs almost nothing.
 
 Also has everything from [GuiObject](GuiObject.md): the properties, methods and events of GuiObject and the classes above it work on ViewportFrame too. They are listed on those pages and not repeated here. ViewportFrame adds no methods or events of its own.
 
