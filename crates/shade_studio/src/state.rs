@@ -9,7 +9,6 @@ use shade_core::instance::{DataModel, Instance};
 use shade_core::shading::CompiledShader;
 use shade_core::layout::{apply_source_paths, execute_moves, plan_script_layout, template_map};
 use shade_core::net::NetworkHub;
-use shade_core::output::OutputEntry;
 use shade_core::project::{MODEL_EXTENSION, Project, ProjectError, ProjectSettings, encode_file_storage, populate_file_storage, write_atomic};
 use shade_core::scripting::ScriptRuntime;
 use shade_core::tasks::spawn_blocking;
@@ -360,7 +359,7 @@ pub struct StudioState {
     pub compile_job: Option<std::sync::Arc<crate::compile::CompileJob>>,
     pub compile_window: bool,
     pub status: String,
-    pub output_cache: (u64, Vec<OutputEntry>),
+    pub output_log: crate::ui::output::LogCache,
     pub output_filter: OutputFilter,
     pub looking: bool,
     pub game_focus: bool,
@@ -495,7 +494,7 @@ impl StudioState {
             compile_job: None,
             compile_window: false,
             status: String::from("Ready"),
-            output_cache: (u64::MAX, Vec::new()),
+            output_log: Default::default(),
             output_filter: OutputFilter::default(),
             looking: false,
             game_focus: false,
