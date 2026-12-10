@@ -1,4 +1,9 @@
-import bevy_pbr::render::{forward_io::VertexOutput, mesh_view_bindings::view};
+import bevy_pbr::render::{
+    forward_io::{Vertex, VertexOutput, decompress_vertex},
+    mesh_functions,
+    mesh_view_bindings::view,
+    view_transformations::position_world_to_clip,
+};
 
 struct SkyUniform {
     sun_direction: vec4<f32>,
@@ -39,8 +44,23 @@ struct CloudLayer {
 
 struct SkyOutput {
     @location(0) color: vec4<f32>,
+    @if(SKY_DEPTH)
     @builtin(frag_depth) depth: f32,
 };
+
+@vertex
+fn vertex(vertex_in: Vertex) -> VertexOutput {
+    var out: VertexOutput;
+    let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
+    let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
+    out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
+    out.position = position_world_to_clip(out.world_position.xyz);
+    @if(!SKY_DEPTH)
+    out.position.z = 0.0;
+    @if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    out.instance_index = vertex_in.instance_index;
+    return out;
+}
 
 fn hash_cell(p: vec3<f32>) -> vec4<f32> {
     var q = fract(p * vec3<f32>(0.1031, 0.1030, 0.0973));
@@ -246,6 +266,7 @@ fn fragment(in: VertexOutput) -> SkyOutput {
 
     var output: SkyOutput;
     output.color = vec4<f32>(max(color, vec3<f32>(0.0)), 1.0);
+    @if(SKY_DEPTH)
     output.depth = select(select(0.0, sky.cloud_motion.z, physical && height < 0.0), sky.cloud_motion.z, fog_mode);
     return output;
 }
