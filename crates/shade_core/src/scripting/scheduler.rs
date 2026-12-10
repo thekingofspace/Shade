@@ -253,6 +253,7 @@ struct SchedulerInner {
     parked: AtomicBool,
     halted: AtomicBool,
     graveyard: Mutex<Vec<Box<dyn std::any::Any + Send>>>,
+    running: Mutex<Vec<(usize, Option<crate::instance::Instance>)>>,
 }
 
 #[derive(Clone)]
@@ -279,6 +280,7 @@ impl Scheduler {
             parked: AtomicBool::new(false),
             halted: AtomicBool::new(false),
             graveyard: Mutex::new(Vec::new()),
+            running: Mutex::new(Vec::new()),
         }))
     }
 
@@ -350,9 +352,9 @@ impl Scheduler {
         self.0.closed.load(Ordering::Acquire)
     }
 
-    fn owners(&self, lua: &Lua) -> mlua::Result<Table> {
+    fn owners(&self, lua: &Lua) -> mlua::Result<&Table> {
         if let Some(owners) = self.0.owners.get() {
-            return Ok(owners.clone());
+            return Ok(owners);
         }
         let owners = match lua.named_registry_value::<Option<Table>>(OWNERS_KEY)? {
             Some(owners) => owners,
@@ -365,11 +367,12 @@ impl Scheduler {
                 owners
             }
         };
-        Ok(self.0.owners.get_or_init(|| owners).clone())
+        Ok(self.0.owners.get_or_init(|| owners))
     }
 
     pub fn tracked_threads(&self, lua: &Lua) -> usize {
-        self.owners(lua).map(|owners| owners.pairs::<Value, Value>().count()).unwrap_or(0) + self.0.epochs.lock().len()
+        let running = self.0.running.lock().iter().filter(|(_, owner)| owner.is_some()).count();
+        self.owners(lua).map(|owners| owners.pairs::<Value, Value>().count()).unwrap_or(0) + running + self.0.epochs.lock().len()
     }
 
     pub fn set_execution_budget(&self, budget: Duration) {
@@ -420,7 +423,7 @@ impl Scheduler {
     fn thread_for(&self, lua: &Lua, target: Target) -> mlua::Result<Thread> {
         match target {
             Target::Function(function) => {
-                let owner = function.environment().and_then(|environment| environment.raw_get::<Option<crate::instance::Instance>>("script").ok().flatten());
+                let owner = function_owner(&function);
                 let thread = lua.create_thread(function)?;
                 if let Some(owner) = owner {
                     self.owners(lua)?.raw_set(&thread, owner)?;
@@ -432,7 +435,18 @@ impl Scheduler {
     }
 
     pub(crate) fn thread_owner(&self, lua: &Lua, thread: &Thread) -> Option<crate::instance::Instance> {
+        let key = thread_key(thread);
+        let running = self.0.running.lock().iter().rev().find(|(running, _)| *running == key).map(|(_, owner)| owner.clone());
+        if let Some(owner) = running {
+            return owner;
+        }
         self.owners(lua).ok()?.raw_get::<Option<crate::instance::Instance>>(thread).ok().flatten()
+    }
+
+    fn take_running(&self, key: usize) -> Option<crate::instance::Instance> {
+        let mut running = self.0.running.lock();
+        let index = running.iter().rposition(|(running, _)| *running == key)?;
+        running.remove(index).1
     }
 
     fn owner_destroyed(&self, lua: &Lua, thread: &Thread) -> bool {
@@ -444,6 +458,9 @@ impl Scheduler {
     }
 
     fn forget_thread(&self, lua: &Lua, thread: &Thread) {
+        let key = thread_key(thread);
+        let forgotten: Vec<crate::instance::Instance> = self.0.running.lock().iter_mut().filter(|(running, _)| *running == key).filter_map(|(_, owner)| owner.take()).collect();
+        drop(forgotten);
         if let Ok(owners) = self.owners(lua) {
             let _ = owners.raw_set(thread, Value::Nil);
         }
@@ -476,7 +493,17 @@ impl Scheduler {
     }
 
     pub fn spawn(&self, lua: &Lua, target: Target, args: ResumeArgs) -> mlua::Result<Thread> {
-        let thread = self.thread_for(lua, target)?;
+        let thread = match target {
+            Target::Function(function) => {
+                let owner = function_owner(&function);
+                let thread = lua.create_thread(function)?;
+                if !owner.as_ref().is_some_and(crate::instance::Instance::is_destroyed) {
+                    self.resume_fresh(lua, &thread, owner, args);
+                }
+                return Ok(thread);
+            }
+            Target::Thread(thread) => thread,
+        };
         if thread.status() != ThreadStatus::Resumable {
             return Err(Error::runtime("cannot spawn a coroutine that is running or dead"));
         }
@@ -642,20 +669,25 @@ impl Scheduler {
         {
             return;
         }
-        let existing = matches!(pending.target, Target::Thread(_));
         let epoch = pending.epoch;
-        let thread = match self.thread_for(lua, pending.target) {
-            Ok(thread) => thread,
-            Err(error) => return self.0.output.error(error_message(&error)),
+        let thread = match pending.target {
+            Target::Function(function) => {
+                let owner = function_owner(&function);
+                match lua.create_thread(function) {
+                    Ok(thread) => return self.resume_fresh(lua, &thread, owner, pending.args),
+                    Err(error) => return self.0.output.error(error_message(&error)),
+                }
+            }
+            Target::Thread(thread) => thread,
         };
         if thread.status() != ThreadStatus::Resumable {
             self.forget_thread(lua, &thread);
             return;
         }
-        if existing && self.owner_destroyed(lua, &thread) {
+        if self.owner_destroyed(lua, &thread) {
             return;
         }
-        if existing && !self.advance_epoch(&thread, epoch.as_ref()) {
+        if !self.advance_epoch(&thread, epoch.as_ref()) {
             return;
         }
         drop(epoch);
@@ -677,6 +709,34 @@ impl Scheduler {
         }
     }
 
+    fn resume_fresh(&self, lua: &Lua, thread: &Thread, owner: Option<crate::instance::Instance>, args: ResumeArgs) {
+        let args = match args.into_multi(lua) {
+            Ok(args) => args,
+            Err(error) => return self.report(lua, thread, &error),
+        };
+        let key = thread_key(thread);
+        let tracked = owner.is_some();
+        if tracked {
+            self.0.running.lock().push((key, owner));
+        }
+        self.begin_resume();
+        let result = thread.resume::<MultiValue>(args);
+        let outermost = self.end_resume();
+        let owner = if tracked { self.take_running(key) } else { None };
+        if let Some(owner) = owner
+            && thread.status() == ThreadStatus::Resumable
+            && let Ok(owners) = self.owners(lua)
+        {
+            let _ = owners.raw_set(thread, owner);
+        }
+        if let Err(error) = result {
+            self.report(lua, thread, &error);
+        }
+        if outermost {
+            self.flush_deferred(lua);
+        }
+    }
+
     pub fn report(&self, lua: &Lua, thread: &Thread, error: &Error) {
         let message = error_message(error);
         if self.is_halted() && message.contains(HALTED) {
@@ -691,6 +751,10 @@ impl Scheduler {
             .and_then(|(chunk, line)| super::runtime_handle(lua).ok().map(|runtime| runtime.locate(chunk, line)));
         self.0.output.write(crate::output::OutputLevel::Error, traceback.unwrap_or(message), false, location);
     }
+}
+
+fn function_owner(function: &Function) -> Option<crate::instance::Instance> {
+    function.environment().and_then(|environment| environment.raw_get::<Option<crate::instance::Instance>>("script").ok().flatten())
 }
 
 pub fn after(seconds: f64) -> Instant {
