@@ -926,3 +926,60 @@ fn open_location(context: &mut StudioContext, location: &OutputLocation) {
     let command = context.settings.output.editor_command.trim().to_string();
     context.state.open_in_editor(&command, absolute, location.line);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn next(seed: &mut u64) -> u64 {
+        *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *seed >> 33
+    }
+
+    fn key(variant: u64) -> GroupKey {
+        let mut filter = crate::state::OutputFilter::default();
+        filter.info = variant % 5 != 1;
+        filter.warnings = variant % 7 != 2;
+        if variant % 3 == 0 {
+            filter.hidden_sources.insert(String::from("Client"));
+        }
+        let needle = if variant % 4 == 3 { "b" } else { "" };
+        GroupKey::new(&filter, needle, variant % 6 != 5)
+    }
+
+    #[test]
+    fn incremental_output_matches_a_fresh_scan() {
+        for variant in 0..24u64 {
+            let sink = OutputSink::with_limits(40, usize::MAX);
+            let sources = [sink.clone(), sink.with_source("Client"), sink.with_source("Server")];
+            let mut seed = variant + 1;
+            let mut cache = LogCache::default();
+            let mut open = HashSet::new();
+            for _ in 0..400 {
+                let roll = next(&mut seed) % 100;
+                if roll < 2 {
+                    sink.clear();
+                } else {
+                    for _ in 0..next(&mut seed) % 9 {
+                        let level = match next(&mut seed) % 6 {
+                            0 => OutputLevel::Warning,
+                            1 => OutputLevel::Error,
+                            _ => OutputLevel::Info,
+                        };
+                        let message = ["a", "b", "ab"][(next(&mut seed) % 3) as usize];
+                        sources[(next(&mut seed) % 3) as usize].push(level, message);
+                    }
+                }
+                cache.refresh(&sink, &mut open);
+                cache.regroup(key(variant));
+                let mut fresh = LogCache::default();
+                fresh.refresh(&sink, &mut HashSet::new());
+                fresh.regroup(key(variant));
+                assert_eq!(cache.groups, fresh.groups);
+                assert_eq!(cache.heights.len(), cache.groups.len());
+                assert_eq!((cache.tally.warnings, cache.tally.errors), (fresh.tally.warnings, fresh.tally.errors));
+                assert_eq!(cache.tally.sources, fresh.tally.sources);
+            }
+        }
+    }
+}
