@@ -86,6 +86,7 @@ fn skin_for(mesh: &ufbx::Mesh, corner_vertices: &[u32], node_index: &HashMap<u32
         bones.push(node);
         inverse_bind.push(matrix(&cluster.geometry_to_bone));
     }
+    let bind = deformer.clusters.iter().next().map(|cluster| matrix(&cluster.geometry_to_world)).unwrap_or(Mat4::IDENTITY);
     let mut joints = Vec::with_capacity(corner_vertices.len());
     let mut weights = Vec::with_capacity(corner_vertices.len());
     for vertex in corner_vertices {
@@ -108,10 +109,14 @@ fn skin_for(mesh: &ufbx::Mesh, corner_vertices: &[u32], node_index: &HashMap<u32
                 }
             }
         }
+        if weight.iter().sum::<f32>() <= 0.0 {
+            joint = [0; 4];
+            weight = [1.0, 0.0, 0.0, 0.0];
+        }
         joints.push(joint);
         weights.push(weight);
     }
-    Some(SkinData { joints, weights, bones, inverse_bind })
+    Some(SkinData { joints, weights, bones, inverse_bind, bind })
 }
 
 fn convert_mesh(node: &ufbx::Node, mesh: &ufbx::Mesh, node_index: &HashMap<u32, usize>) -> Option<(MeshData, Mat4)> {

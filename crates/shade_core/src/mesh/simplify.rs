@@ -74,7 +74,7 @@ pub fn copy(data: &MeshData) -> MeshData {
         size: data.size,
         color: data.color,
         texture: data.texture.clone(),
-        skin: data.skin.as_ref().map(|skin| SkinData { joints: skin.joints.clone(), weights: skin.weights.clone(), bones: skin.bones.clone(), inverse_bind: skin.inverse_bind.clone() }),
+        skin: data.skin.as_ref().map(|skin| SkinData { joints: skin.joints.clone(), weights: skin.weights.clone(), bones: skin.bones.clone(), inverse_bind: skin.inverse_bind.clone(), bind: skin.bind }),
         colors: data.colors.clone(),
     }
 }
@@ -330,7 +330,7 @@ pub fn simplify(data: &MeshData, ratio: f32) -> MeshData {
         size: data.size,
         color: data.color,
         texture: data.texture.clone(),
-        skin: data.skin.as_ref().zip(joints.zip(weights)).map(|(skin, (joints, weights))| SkinData { joints, weights, bones: skin.bones.clone(), inverse_bind: skin.inverse_bind.clone() }),
+        skin: data.skin.as_ref().zip(joints.zip(weights)).map(|(skin, (joints, weights))| SkinData { joints, weights, bones: skin.bones.clone(), inverse_bind: skin.inverse_bind.clone(), bind: skin.bind }),
         colors,
     }
 }

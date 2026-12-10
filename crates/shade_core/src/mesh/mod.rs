@@ -20,6 +20,7 @@ pub struct SkinData {
     pub weights: Vec<[f32; 4]>,
     pub bones: Vec<usize>,
     pub inverse_bind: Vec<Mat4>,
+    pub bind: Mat4,
 }
 
 #[derive(Debug)]
@@ -45,9 +46,13 @@ impl MeshData {
         if let Some(colors) = &self.colors {
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors.clone());
         }
-        if let Some(skin) = &self.skin {
+        if let Some(skin) = self.skin.as_ref().filter(|skin| skin.bones.len() <= crate::animation::MAX_SKIN_JOINTS && skin.joints.len() == self.positions.len()) {
             mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(skin.joints.clone()));
             mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, skin.weights.clone());
+            if mesh.generate_skinned_mesh_bounds().is_err() {
+                mesh.remove_attribute(Mesh::ATTRIBUTE_JOINT_INDEX);
+                mesh.remove_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT);
+            }
         }
         let _ = mesh.generate_tangents();
         mesh

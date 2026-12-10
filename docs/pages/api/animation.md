@@ -271,9 +271,20 @@ In Studio, double-click the file in the Assets panel to insert the Model (see [I
 - A mesh moves when its own object moves or when any object above it in the file's hierarchy does. Animating an empty object or a bone moves the meshes under it, so rigid meshes parented to bones follow those bones.
 - Each track holds the mesh's movement relative to the `RootPart` Shade builds at the bottom center of the mesh bounds, so the clip reproduces the file's motion exactly wherever the file's origin is. Shade applies it in the frame of the model's `PrimaryPart`, so you can move and turn the whole model while it plays. Making a different part the `PrimaryPart` moves the pivot the clip turns around.
 - Animated scale changes the part's `Size`.
-- Tracks never pose [Bone](#bone) instances. FBX bones don't become Bones, and Shade doesn't deform skinned meshes: a character whose mesh is bent by an armature doesn't animate. Build animated models from rigid pieces, or rebuild them with Bones and animate them in Studio's editor.
+- Tracks never pose [Bone](#bone) instances. FBX bones don't become Bones. A mesh bent by an armature (a skinned mesh) gets no track; the clip bends it on the GPU instead, see [Skinned meshes](#skinned-meshes).
 - FBX clips have `Looped` on, `Priority` `"Movement"`, and no events: `KeyframeReached` and marker signals never fire, and `GetTimeOfKeyframe` raises an error.
 - The first time a loaded clip targets a part, the Animator records the part's offset from the `PrimaryPart` and its `Size`. When every track has stopped, it puts the part back there.
+
+### Skinned meshes
+
+A skinned mesh is bent by the bones of an armature: each vertex follows up to four bones by weight. Shade reads the weights and the bind pose from the FBX file, and while a clip from the same file plays, the GPU bends the mesh every frame. A playing character costs tens of microseconds of main-thread time however many vertices it has (24 characters of 15,000 triangles each add about 1.5 ms per frame), which is far cheaper than moving the vertices of an [EditableMesh](editable.md#editablemesh) from a script.
+
+- The skinned MeshPart itself doesn't move: its `CFrame`, `Size` and the rest of its properties keep their values, and only the drawn mesh bends. Move or turn the model to move the character.
+- Several clips blend by weight and priority like other tracks, starting from the bind pose. When every clip has stopped, the mesh goes back to its bind pose.
+- A clip bends the mesh only if it moves at least one of the mesh's bones; otherwise it treats the mesh like any other.
+- Collisions, raycasts, `GetTriangles`, Highlights, PostProcessingVolume masks and Shadable overlays use the bind pose.
+- A mesh with more than 256 bones isn't bent and shows its bind pose.
+- Only clips stored in the same FBX file as the mesh bend it. A clip from an animation-only file (for example `Robot@Run.fbx`) doesn't.
 
 ### Playing an FBX clip
 
@@ -326,7 +337,7 @@ Studio's [animation editor](../studio.md#animation-editor) only opens `.shadanim
 | --- | --- |
 | `LoadAnimation` raises "... has no animation named ..." | The name after `#anim:` must match the clip's name exactly, case included. List the names as shown in [Clips in an FBX file](#clips-in-an-fbx-file). |
 | `LoadAnimation` raises an error about the Animator, the `PrimaryPart` or anchoring | The Animator must be inside an AnimationController inside the Model, and the Model's `PrimaryPart` must be anchored. Models inserted from an FBX file have an anchored `RootPart` as their `PrimaryPart`. |
-| The track plays but nothing moves | Tracks find MeshParts by name, so renamed parts aren't moved. Parts inside a Bone follow the Bone instead. A mesh bent by an armature has no track. |
+| The track plays but nothing moves | Tracks find MeshParts by name, so renamed parts aren't moved. Parts inside a Bone follow the Bone instead. A skinned mesh bends instead of moving; see [Skinned meshes](#skinned-meshes). |
 | Pieces move too far or not far enough after scaling the model | Movement in a clip is in the file's own studs and doesn't scale with the Model. Get the size right in the export. If you do set the Model's `Scale`, set it before the first `LoadAnimation`, because the Animator keeps the offsets and sizes it recorded then. |
 | The model is far too big or too small | The file's unit is converted at 1 stud = 0.28 m. See [Units, axes and size](../models.md#units-axes-and-size). |
 | The model walks off and jumps back each loop | There is no root motion. The `PrimaryPart` never moves, so a clip that moves the whole model only carries the pieces away from it. Export the clip in place, and move the model from a script, for example with `PivotTo`. |

@@ -30,6 +30,7 @@ mod part_tracking;
 pub mod preload;
 pub mod shad;
 pub mod shadow_dither;
+pub mod skinning;
 pub mod display;
 pub mod splash;
 pub mod capture;
@@ -220,6 +221,7 @@ impl Plugin for ShadeCorePlugin {
                 )
                     .chain(),
             )
+            .add_systems(PostUpdate, skinning::sync_skins.before(bevy::transform::TransformSystems::Propagate))
             .add_systems(Last, (close_on_exit, display::limit_frame_rate));
     }
 }
