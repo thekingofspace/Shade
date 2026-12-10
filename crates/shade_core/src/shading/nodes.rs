@@ -433,7 +433,7 @@ pub fn builtin_nodes() -> Vec<NodeDef> {
                 "Samples the Material's own maps (ColorMap, NormalMap, RoughnessMap, MetalnessMap, EmissiveMap, OcclusionMap) with its Repeat. A map that isn't set reads as white; Normal reads as straight up. The SurfaceOutput defaults already include these maps.",
                 &[("UV", V2, &[])],
                 &[("Color", V4), ("Normal", V3), ("Roughness", F), ("Metalness", F), ("Emissive", V3), ("Occlusion", F)],
-                "{out.Color} = shade_material_map(0u, {in.UV});\n{out.Normal} = select(vec3<f32>(0.0, 0.0, 1.0), shade_material_map(1u, {in.UV}).rgb * 2.0 - 1.0, shade_has_material_map(1u));\n{out.Roughness} = shade_material_map(5u, {in.UV}).r;\n{out.Metalness} = shade_material_map(6u, {in.UV}).r;\n{out.Emissive} = shade_material_map(3u, {in.UV}).rgb;\n{out.Occlusion} = shade_material_map(4u, {in.UV}).r;",
+                "{out.Color} = shade_material_map(0u, {in.UV});\n{out.Normal} = select(vec3<f32>(0.0, 0.0, 1.0), shade_material_map(1u, {in.UV}).rgb * 2.0 - 1.0, shade_has_material_map(1u));\nlet shade_surface_map = shade_material_map(2u, {in.UV});\n{out.Roughness} = shade_surface_map.g;\n{out.Metalness} = shade_surface_map.b;\n{out.Emissive} = shade_material_map(3u, {in.UV}).rgb;\n{out.Occlusion} = shade_material_map(4u, {in.UV}).r;",
             ),
             "UV",
             "{uv}",

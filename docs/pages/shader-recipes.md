@@ -392,11 +392,14 @@ Rising smoke over flowing lava, and water ripples under a ball with the post sha
 
 fn medium(input: MediumInput) -> MediumSample {
     var sample = shade_medium(input);
-    let drift = vec3<f32>(0.0, input.time * parameter("Rise").x, 0.0);
-    let noise = shade_fbm3(input.position * parameter("Scale").x - drift, 4);
     let column = 1.0 - smoothstep(0.2, 0.5, length(input.uvw.xz - vec2<f32>(0.5)));
     let fade = 1.0 - smoothstep(0.6, 1.0, input.uvw.y);
-    sample.density = smoothstep(0.35, 0.65, noise) * column * fade * 2.0;
+    sample.density = 0.0;
+    if (column * fade > 0.0) {
+        let drift = vec3<f32>(0.0, input.time * parameter("Rise").x, 0.0);
+        let noise = shade_fbm3(input.position * parameter("Scale").x - drift, 4);
+        sample.density = smoothstep(0.35, 0.65, noise) * column * fade * 2.0;
+    }
     sample.color = input.color * mix(0.5, 1.0, input.uvw.y);
     return sample;
 }

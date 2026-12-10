@@ -67,7 +67,13 @@ pub struct SkyUniform {
     pub clouds: [CloudLayerUniform; MAX_CLOUD_LAYERS],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SkyKey {
+    pub depth: bool,
+}
+
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug, Default)]
+#[bind_group_data(SkyKey)]
 pub struct SkyMaterial {
     #[uniform(0)]
     pub sky: SkyUniform,
@@ -85,7 +91,17 @@ pub struct SkyMaterial {
     pub sky_image: Option<Handle<Image>>,
 }
 
+impl From<&SkyMaterial> for SkyKey {
+    fn from(material: &SkyMaterial) -> Self {
+        Self { depth: material.sky.haze.w > 0.5 }
+    }
+}
+
 impl Material for SkyMaterial {
+    fn vertex_shader() -> ShaderRef {
+        embedded(embedded_path!("sky.wesl"))
+    }
+
     fn fragment_shader() -> ShaderRef {
         embedded(embedded_path!("sky.wesl"))
     }
@@ -102,11 +118,17 @@ impl Material for SkyMaterial {
         _pipeline: &MaterialPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         _layout: &MeshVertexBufferLayoutRef,
-        _key: MaterialPipelineKey<Self>,
+        key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         descriptor.primitive.cull_mode = None;
         if let Some(depth) = descriptor.depth_stencil.as_mut() {
             depth.depth_write_enabled = Some(true);
+        }
+        if key.bind_group_data.depth {
+            descriptor.vertex.shader_defs.push("SKY_DEPTH".into());
+            if let Some(fragment) = descriptor.fragment.as_mut() {
+                fragment.shader_defs.push("SKY_DEPTH".into());
+            }
         }
         Ok(())
     }

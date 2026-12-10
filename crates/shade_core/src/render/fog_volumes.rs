@@ -17,6 +17,15 @@ pub const NOISE_SIZE: usize = 32;
 pub const NOISE_LEVELS: f32 = 10.0;
 const NOISE_OCTAVES: u32 = 4;
 const MAX_LIGHT_COMPENSATION: f32 = 64.0;
+const FOG_SHADER: &str = include_str!("volumetric_fog.wesl");
+const BEVY_FOG_SHADER: &str = "bevy_pbr/volumetric_fog/volumetric_fog.wesl";
+
+pub fn override_fog_shader(app: &mut App) {
+    if let Some(registry) = app.world().get_resource::<bevy::asset::io::embedded::EmbeddedAssetRegistry>() {
+        let source = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src/render/volumetric_fog.wesl"));
+        registry.insert_asset(source, std::path::Path::new(BEVY_FOG_SHADER), FOG_SHADER.as_bytes());
+    }
+}
 
 #[derive(Component)]
 pub struct FogVolumeVisual;

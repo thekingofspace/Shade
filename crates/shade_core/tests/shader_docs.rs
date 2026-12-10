@@ -324,6 +324,19 @@ fn templates_compile_and_type_errors_are_caught() {
 }
 
 #[test]
+fn built_in_post_volume_shaders_validate() {
+    let volume = format!("{}{}", shade_core::shading::post::COMMON, include_str!("../src/render/post_volume.wesl"));
+    for features in [&[][..], &["MULTISAMPLED"][..]] {
+        if let Err(error) = compose(&volume, features, false) {
+            panic!("post_volume.wesl {features:?}: {error}");
+        }
+    }
+    if let Err(error) = compose(include_str!("../src/render/post_tiles.wesl"), &[], false) {
+        panic!("post_tiles.wesl: {error}");
+    }
+}
+
+#[test]
 fn the_node_reference_page_is_current() {
     let page = std::fs::read_to_string(docs_root().join("shader-nodes.md")).expect("docs/pages/shader-nodes.md exists");
     assert!(

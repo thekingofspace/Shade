@@ -1,6 +1,4 @@
-
-struct PostPass {
-    view: PostView,
+struct PostLayer {
     info: vec4<f32>,
     kinds: array<vec4<f32>, 32>,
     a: array<vec4<f32>, 32>,
@@ -8,7 +6,14 @@ struct PostPass {
     c: array<vec4<f32>, 32>,
 };
 
+struct PostPass {
+    view: PostView,
+    info: vec4<f32>,
+    layers: array<PostLayer, 8>,
+};
+
 @group(0) @binding(4) var<uniform> shade_post: PostPass;
+@group(0) @binding(5) var<storage, read> post_tiles: array<u32>;
 
 const KIND_OUTLINE: i32 = 1;
 const KIND_CEL: i32 = 2;
@@ -17,9 +22,11 @@ const KIND_PIXELATE: i32 = 4;
 const KIND_GRADE: i32 = 5;
 const KIND_BLUR: i32 = 6;
 const BLUR_TAPS: i32 = 32;
+const STORED_LIMIT: f32 = 65504.0;
+const TILE: i32 = 16;
 
-fn kind_of(slot: i32) -> i32 {
-    return i32(round(shade_post.kinds[slot].x));
+fn kind_of(layer: u32, slot: i32) -> i32 {
+    return i32(round(shade_post.layers[layer].kinds[slot].x));
 }
 
 fn edge_ramp(value: f32, threshold: f32) -> f32 {
@@ -30,9 +37,9 @@ fn in_front_of(scene: f32, surface: f32) -> bool {
     return scene < surface - (0.25 + surface * 0.01);
 }
 
-fn crease(pixel: vec2<i32>, slot: i32, texel: vec4<f32>) -> f32 {
-    let settings = shade_post.b[slot];
-    let reach = max(i32(round(shade_post.a[slot].w * 0.5)), 1);
+fn crease(layer: u32, pixel: vec2<i32>, slot: i32, texel: vec4<f32>) -> f32 {
+    let settings = shade_post.layers[layer].b[slot];
+    let reach = max(i32(round(shade_post.layers[layer].a[slot].w * 0.5)), 1);
     let center = post_distance(pixel);
     let normal = post_decode_normal(texel.ba);
     var edge = 0.0;
@@ -62,13 +69,34 @@ fn crease(pixel: vec2<i32>, slot: i32, texel: vec4<f32>) -> f32 {
     return edge;
 }
 
-fn outline_inside(pixel: vec2<i32>, slot: i32, texel: vec4<f32>, color: vec3<f32>) -> vec3<f32> {
-    return mix(color, shade_post.a[slot].rgb, crease(pixel, slot, texel));
+fn outline_inside(layer: u32, pixel: vec2<i32>, slot: i32, texel: vec4<f32>, color: vec3<f32>) -> vec3<f32> {
+    return mix(color, shade_post.layers[layer].a[slot].rgb, crease(layer, pixel, slot, texel));
 }
 
-fn silhouette(pixel: vec2<i32>, own: i32, visible: bool, scene: f32, color: vec3<f32>) -> vec3<f32> {
-    let limit = shade_post.info.x;
+fn silhouette_possible(layer: u32, pixel: vec2<i32>, reach: i32, own: i32, visible: bool) -> bool {
+    let info = shade_post.layers[layer].info;
+    var candidates = u32(info.y) | (u32(info.z) << 16u);
+    if (visible) {
+        candidates = candidates & ~(1u << u32(own));
+    }
+    let tiles = (vec2<i32>(textureDimensions(post_mask)) + vec2<i32>(TILE - 1)) / TILE;
+    let low = clamp((pixel - vec2<i32>(reach)) / TILE, vec2<i32>(0), tiles - vec2<i32>(1));
+    let high = clamp((pixel + vec2<i32>(reach)) / TILE, vec2<i32>(0), tiles - vec2<i32>(1));
+    var present = 0u;
+    for (var y = low.y; y <= high.y; y++) {
+        for (var x = low.x; x <= high.x; x++) {
+            present = present | post_tiles[y * tiles.x + x];
+        }
+    }
+    return (present & candidates) != 0u;
+}
+
+fn silhouette(layer: u32, pixel: vec2<i32>, own: i32, visible: bool, scene: f32, color: vec3<f32>) -> vec3<f32> {
+    let limit = shade_post.layers[layer].info.x;
     let reach = i32(ceil(limit));
+    if (!silhouette_possible(layer, pixel, reach, own, visible)) {
+        return color;
+    }
     var best = 0.0;
     var line = vec3<f32>(0.0);
     for (var y = -reach; y <= reach; y++) {
@@ -80,13 +108,13 @@ fn silhouette(pixel: vec2<i32>, own: i32, visible: bool, scene: f32, color: vec3
             let other = pixel + vec2<i32>(x, y);
             let texel = post_mask_texel(other);
             let slot = post_raw_slot(texel);
-            if (slot <= 0 || slot >= 32 || kind_of(slot) != KIND_OUTLINE) {
+            if (slot <= 0 || slot >= 32 || kind_of(layer, slot) != KIND_OUTLINE) {
                 continue;
             }
             if (visible && own == slot) {
                 continue;
             }
-            let coverage = clamp(shade_post.a[slot].w + 0.5 - distance, 0.0, 1.0) * shade_post.kinds[slot].y;
+            let coverage = clamp(shade_post.layers[layer].a[slot].w + 0.5 - distance, 0.0, 1.0) * shade_post.layers[layer].kinds[slot].y;
             if (coverage <= best) {
                 continue;
             }
@@ -94,14 +122,14 @@ fn silhouette(pixel: vec2<i32>, own: i32, visible: bool, scene: f32, color: vec3
                 continue;
             }
             best = coverage;
-            line = shade_post.a[slot].rgb;
+            line = shade_post.layers[layer].a[slot].rgb;
         }
     }
     return mix(color, line, best);
 }
 
-fn cel(color: vec3<f32>, slot: i32) -> vec3<f32> {
-    let settings = shade_post.a[slot];
+fn cel(layer: u32, color: vec3<f32>, slot: i32) -> vec3<f32> {
+    let settings = shade_post.layers[layer].a[slot];
     let bands = max(settings.x, 2.0);
     let width = max(settings.y, 0.0001);
     let luminance = post_luminance(color);
@@ -113,17 +141,17 @@ fn cel(color: vec3<f32>, slot: i32) -> vec3<f32> {
     let level = (stepped + 1.0) / bands;
     let ratio = min(pow(level, 2.2) / max(luminance, 0.0001), 8.0);
     let shadow = 1.0 - stepped / (bands - 1.0);
-    return color * ratio * mix(vec3<f32>(1.0), shade_post.b[slot].rgb, clamp(shadow, 0.0, 1.0));
+    return color * ratio * mix(vec3<f32>(1.0), shade_post.layers[layer].b[slot].rgb, clamp(shadow, 0.0, 1.0));
 }
 
-fn posterize(color: vec3<f32>, slot: i32) -> vec3<f32> {
-    let steps = max(shade_post.a[slot].x - 1.0, 1.0);
+fn posterize(layer: u32, color: vec3<f32>, slot: i32) -> vec3<f32> {
+    let steps = max(shade_post.layers[layer].a[slot].x - 1.0, 1.0);
     let gamma = clamp(post_to_gamma(color), vec3<f32>(0.0), vec3<f32>(1.0));
     return post_to_linear(floor(gamma * steps + vec3<f32>(0.5)) / steps);
 }
 
-fn pixelate(pixel: vec2<i32>, slot: i32, color: vec3<f32>) -> vec3<f32> {
-    let size = max(shade_post.a[slot].x, 1.0);
+fn pixelate(layer: u32, pixel: vec2<i32>, slot: i32, color: vec3<f32>) -> vec3<f32> {
+    let size = max(shade_post.layers[layer].a[slot].x, 1.0);
     let origin = shade_post.view.viewport.xy;
     let block = floor((vec2<f32>(pixel) - origin) / size) * size + origin;
     let taps = i32(min(size, 4.0));
@@ -145,8 +173,8 @@ fn pixelate(pixel: vec2<i32>, slot: i32, color: vec3<f32>) -> vec3<f32> {
     return sum / count;
 }
 
-fn blur(pixel: vec2<i32>, slot: i32, color: vec3<f32>) -> vec3<f32> {
-    let radius = shade_post.a[slot].x;
+fn blur(layer: u32, pixel: vec2<i32>, slot: i32, color: vec3<f32>) -> vec3<f32> {
+    let radius = shade_post.layers[layer].a[slot].x;
     let size = vec2<f32>(textureDimensions(post_source));
     let rotation = 6.2831853 * fract(52.9829189 * fract(dot(vec2<f32>(pixel), vec2<f32>(0.06711056, 0.00583715))));
     var sum = color;
@@ -174,9 +202,9 @@ fn hue_rotate(color: vec3<f32>, angle: f32) -> vec3<f32> {
     return color * cosine + cross(axis, color) * sin(angle) + axis * dot(axis, color) * (1.0 - cosine);
 }
 
-fn grade(color: vec3<f32>, slot: i32) -> vec3<f32> {
-    let a = shade_post.a[slot];
-    let b = shade_post.b[slot];
+fn grade(layer: u32, color: vec3<f32>, slot: i32) -> vec3<f32> {
+    let a = shade_post.layers[layer].a[slot];
+    let b = shade_post.layers[layer].b[slot];
     var result = color * exp2(a.x);
     let warm = vec3<f32>(1.0 + 0.25 * b.x, 1.0, 1.0 - 0.25 * b.x);
     let tint = vec3<f32>(1.0 + 0.1 * b.y, 1.0 - 0.2 * b.y, 1.0 + 0.1 * b.y);
@@ -187,7 +215,14 @@ fn grade(color: vec3<f32>, slot: i32) -> vec3<f32> {
     let luminance = post_luminance(result);
     result = mix(vec3<f32>(luminance), result, 1.0 + a.w);
     result = hue_rotate(result, b.z);
-    return max(result * shade_post.c[slot].rgb, vec3<f32>(0.0));
+    return max(result * shade_post.layers[layer].c[slot].rgb, vec3<f32>(0.0));
+}
+
+fn stored(color: vec3<f32>) -> vec3<f32> {
+    let limited = clamp(color, vec3<f32>(-STORED_LIMIT), vec3<f32>(STORED_LIMIT));
+    let truncated = bitcast<vec3<f32>>(bitcast<vec3<u32>>(limited) & vec3<u32>(0xFFFFE000u));
+    let tiny = trunc(limited * 16777216.0) / 16777216.0;
+    return select(truncated, tiny, abs(limited) < vec3<f32>(0.00006103515625));
 }
 
 @fragment
@@ -199,34 +234,40 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let own = post_raw_slot(texel);
     let scene = post_distance(pixel);
     let visible = own > 0 && own < 32 && texel.r <= scene * 1.003 + 0.03;
-    if (visible) {
-        let kind = kind_of(own);
-        var result = color;
-        switch kind {
-            case 1: {
-                result = outline_inside(pixel, own, texel, color);
-            }
-            case 2: {
-                result = cel(color, own);
-            }
-            case 3: {
-                result = posterize(color, own);
-            }
-            case 4: {
-                result = pixelate(pixel, own, color);
-            }
-            case 5: {
-                result = grade(color, own);
-            }
-            case 6: {
-                result = blur(pixel, own, color);
-            }
-            default: {}
+    let count = u32(shade_post.info.x);
+    for (var layer = 0u; layer < count; layer++) {
+        if (layer > 0u) {
+            color = stored(color);
         }
-        color = mix(color, result, clamp(shade_post.kinds[own].y, 0.0, 1.0));
-    }
-    if (shade_post.info.x > 0.0) {
-        color = silhouette(pixel, own, visible, scene, color);
+        if (visible) {
+            let kind = kind_of(layer, own);
+            var result = color;
+            switch kind {
+                case 1: {
+                    result = outline_inside(layer, pixel, own, texel, color);
+                }
+                case 2: {
+                    result = cel(layer, color, own);
+                }
+                case 3: {
+                    result = posterize(layer, color, own);
+                }
+                case 4: {
+                    result = pixelate(layer, pixel, own, color);
+                }
+                case 5: {
+                    result = grade(layer, color, own);
+                }
+                case 6: {
+                    result = blur(layer, pixel, own, color);
+                }
+                default: {}
+            }
+            color = mix(color, result, clamp(shade_post.layers[layer].kinds[own].y, 0.0, 1.0));
+        }
+        if (shade_post.layers[layer].info.x > 0.0) {
+            color = silhouette(layer, pixel, own, visible, scene, color);
+        }
     }
     return vec4<f32>(color, source.a);
 }
